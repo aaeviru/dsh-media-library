@@ -1,33 +1,35 @@
 import type { Volatile } from '@deepseek-ai/cordis';
 import Schema from '@deepseek-ai/schemastery';
 
+export const HTTP_BASE_URL_PATTERN = /^(https?):\/\/[^@/?#\s]+(?:\/[^\s]*)?$/i;
+
 export interface Config {
   uncRoot: Volatile<string>;
-  tagstudioCopyPath: Volatile<string>;
+  tagstudioCopyPath: Volatile<string | undefined>;
   dataDir: string;
-  probeTimeoutMs: number;
-  nasBackupDir: Volatile<string>;
-  backupRetentionCount: number;
-  preMigrateRetentionCount: number;
-  autoDailyBackup: boolean;
-  stagingDir: Volatile<string>;
-  allowCrossDeviceCopy: boolean;
+  probeTimeoutMs: Volatile<number>;
+  nasBackupDir: Volatile<string | undefined>;
+  backupRetentionCount: Volatile<number>;
+  preMigrateRetentionCount: Volatile<number>;
+  autoDailyBackup: Volatile<boolean>;
+  stagingDir: Volatile<string | undefined>;
+  allowCrossDeviceCopy: Volatile<boolean>;
   ingestionTargetSubdir: Volatile<string>;
   ingestionAutoDateSubdir: Volatile<boolean>;
-  cmadbBaseUrl: string;
-  ppvdbBaseUrl: string;
+  cmadbBaseUrl: Volatile<string>;
+  ppvdbBaseUrl: Volatile<string>;
   avWikiBaseUrl: Volatile<string>;
-  cmadbCookie: Volatile<string>;
-  ppvdbCookie: Volatile<string>;
+  cmadbCookie: Volatile<string | undefined>;
+  ppvdbCookie: Volatile<string | undefined>;
 }
 
 export const Config = Schema.object({
   uncRoot: Schema.string()
+    .pattern(/\S/)
     .default('\\\\NAS\\MediaTest')
     .description('Canonical Windows UNC root path for NAS media share (e.g. \\\\SynologyNAS\\Media\\Library).')
     .volatile(),
   tagstudioCopyPath: Schema.string()
-    .default('')
     .description('Optional local path to a read-only TagStudio ts_library.sqlite copy for one-click import.')
     .volatile(),
   dataDir: Schema.string()
@@ -35,32 +37,36 @@ export const Config = Schema.object({
     .description('Subdirectory under the local DSH data directory (%DSH_HOME%/media-library) used for local SQLite storage.'),
   probeTimeoutMs: Schema.number()
     .min(100)
+    .max(120000)
     .default(5000)
-    .description('Maximum milliseconds to wait when probing NAS file reachability before launching native opener.'),
+    .description('Maximum milliseconds to wait when probing NAS file reachability before launching native opener.')
+    .volatile(),
   nasBackupDir: Schema.string()
-    .default('')
     .description('Optional NAS/archive directory where verified local SQLite backups are copied for cold retention.')
     .volatile(),
   backupRetentionCount: Schema.number()
     .min(1)
     .max(100)
     .default(14)
-    .description('Number of recent daily/manual library-backup-*.sqlite3 files to retain.'),
+    .description('Number of recent daily/manual library-backup-*.sqlite3 files to retain.')
+    .volatile(),
   preMigrateRetentionCount: Schema.number()
     .min(1)
     .max(50)
     .default(5)
-    .description('Number of recent pre-migrate-*.sqlite3 backups to retain.'),
+    .description('Number of recent pre-migrate-*.sqlite3 backups to retain.')
+    .volatile(),
   autoDailyBackup: Schema.boolean()
     .default(true)
-    .description('Automatically create at most one verified backup per 24h when new writes/imports occurred.'),
+    .description('Automatically create at most one verified backup per 24h when new writes/imports occurred.')
+    .volatile(),
   stagingDir: Schema.string()
-    .default('')
     .description('Staging temp folder holding video files awaiting metadata lookup, review, and ingestion.')
     .volatile(),
   allowCrossDeviceCopy: Schema.boolean()
     .default(false)
-    .description('Allow media copy only when rename fails with EXDEV; verified before source cleanup. Disabled by default.'),
+    .description('Allow media copy only when rename fails with EXDEV; verified before source cleanup. Disabled by default.')
+    .volatile(),
   ingestionTargetSubdir: Schema.string()
     .default('ingested')
     .description('Fixed target subdirectory under uncRoot where reviewed files are moved (keeping original filename).')
@@ -70,21 +76,24 @@ export const Config = Schema.object({
     .description('Automatically archive ingested files into YYYY/MM subdirectories based on media_date (falls back to current year/month when missing or invalid).')
     .volatile(),
   cmadbBaseUrl: Schema.string()
+    .pattern(HTTP_BASE_URL_PATTERN)
     .default('https://fc2cmadb.com')
-    .description('Primary metadata provider base URL.'),
+    .description('Primary metadata provider base URL.')
+    .volatile(),
   ppvdbBaseUrl: Schema.string()
+    .pattern(HTTP_BASE_URL_PATTERN)
     .default('https://fc2ppvdb.com')
-    .description('Fallback metadata provider base URL.'),
+    .description('Fallback metadata provider base URL.')
+    .volatile(),
   avWikiBaseUrl: Schema.string()
+    .pattern(HTTP_BASE_URL_PATTERN)
     .default('https://av-wiki.net')
     .description('Metadata provider base URL for standard maker product codes (av-wiki.net).')
     .volatile(),
   cmadbCookie: Schema.string()
-    .default('')
     .description('Optional Cookie header for primary metadata provider.')
     .volatile(),
   ppvdbCookie: Schema.string()
-    .default('')
     .description('Optional Cookie header for fallback metadata provider.')
     .volatile(),
 });

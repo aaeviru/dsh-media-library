@@ -6,6 +6,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client';
 import { MediaLibraryIcon } from './MediaLibraryIcon.tsx';
 import { MediaLibraryPanel } from './MediaLibraryPanel.tsx';
+import { MEDIA_LIBRARY_ROW_CONFIG_KEY, SettingsPage } from './SettingsPage.tsx';
 import { NS, en, zh } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
 
@@ -21,6 +22,17 @@ export function mountMediaLibrary(ctx: Context, mediaLibrary: MediaLibraryNamesp
         inject: () => ({ t, mediaLibrary }),
       },
       MediaLibraryPanel,
+    ),
+  );
+  ctx.slots.inject('plugins.row.config', () =>
+    ctx.slots.register(
+      {
+        name: 'plugins.row.config',
+        key: MEDIA_LIBRARY_ROW_CONFIG_KEY,
+        locale: NS,
+        inject: () => ({ t }),
+      },
+      SettingsPage,
     ),
   );
   ctx.slots.inject('sidebar.panellist', () =>

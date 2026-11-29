@@ -134,6 +134,7 @@ fi
 echo "==> [Web 3/3] Running Playwright headless Chromium E2E click & RPC verification..."
 node --input-type=module -e '
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { chromium } from "'"${HARNESS_DIR}"'/apps/web/node_modules/playwright/index.mjs";
@@ -669,6 +670,73 @@ try {
   const first100kMs = performance.now() - first100kStart;
   console.log(`100k UI first page search/render (warm Host): ${first100kMs.toFixed(1)}ms; target <1000ms`);
   assert.ok(first100kMs < 1000, `100k result rendering took ${first100kMs.toFixed(1)}ms`);
+
+  // Issue #70: Native DSH plugins.row.config Settings Page E2E
+  const patchPath = path.join(process.env.DSH_HOME, "profiles/web/cordis.patch.yml");
+  await page.locator("button[aria-label=\"Plugins\"], button[aria-label=\"插件\"]").first().click();
+  const bundleCardBtn = page.locator("[data-plugin-package=\"@deepseek-ai/dsh-experimental-media-library\"] button").first();
+  await bundleCardBtn.waitFor({ timeout: 10000 });
+  await bundleCardBtn.click();
+  await page.locator("[data-plugin-detail=\"@deepseek-ai/dsh-experimental-media-library\"]").waitFor({ timeout: 10000 });
+  await page.locator("[data-plugin-rows] li button").first().click();
+  await page.locator("[data-plugin-row-detail=\"@deepseek-ai/dsh-experimental-media-library#media-library\"]").waitFor({ timeout: 10000 });
+  await page.locator("[data-testid=\"media-library-settings-page\"]").waitFor({ timeout: 10000 });
+
+  // B1/B2/B5: No dataDir input, zero native <select>, Cookie inputs masked as password
+  assert.equal(await page.locator("[data-testid=\"settings-input-dataDir\"]").count(), 0, "dataDir must not be editable in SettingsPage");
+  assert.equal(await page.locator("[data-testid=\"media-library-settings-page\"] select").count(), 0, "Zero native <select> in SettingsPage");
+  assert.equal(await page.locator("[data-testid=\"settings-input-cmadbCookie\"]").getAttribute("type"), "password");
+  assert.equal(await page.locator("[data-testid=\"settings-input-ppvdbCookie\"]").getAttribute("type"), "password");
+
+  // Capture optional settings screenshot if requested
+  if (process.env.VERIFY_SAVE_SETTINGS_SCREENSHOT) {
+    fs.mkdirSync(path.dirname(process.env.VERIFY_SAVE_SETTINGS_SCREENSHOT), { recursive: true });
+    await page.screenshot({ path: process.env.VERIFY_SAVE_SETTINGS_SCREENSHOT, fullPage: true });
+  }
+
+  // B3: Inline validation blocks save, Cancel resets draft without mutating cordis.patch.yml
+  const patchBeforeCancel = fs.readFileSync(patchPath, "utf8");
+  await page.fill("[data-testid=\"settings-input-probeTimeoutMs\"]", "50");
+  await page.click("[data-testid=\"settings-save-btn\"]");
+  await page.locator("[data-testid=\"settings-error-probeTimeoutMs\"]").waitFor({ timeout: 5000 });
+  await page.click("[data-testid=\"settings-cancel-btn\"]");
+  assert.equal(await page.locator("[data-testid=\"settings-input-probeTimeoutMs\"]").inputValue(), "5000");
+  assert.equal(await page.locator("[data-testid=\"settings-error-probeTimeoutMs\"]").count(), 0);
+  assert.equal(fs.readFileSync(patchPath, "utf8"), patchBeforeCancel, "Cancel must not mutate cordis.patch.yml");
+
+  // B3/B4: Incremental set persists to cordis.patch.yml and hot-reloads in Ops panel without restart
+  await page.fill("[data-testid=\"settings-input-backupRetentionCount\"]", "21");
+  await page.fill("[data-testid=\"settings-input-nasBackupDir\"]", "\\\\NAS\\ColdBackups");
+  await page.click("[data-testid=\"settings-save-btn\"]");
+  await page.locator("[data-testid=\"settings-feedback\"]").waitFor({ timeout: 10000 });
+  await page.waitForFunction(() => {
+    const saveBtn = document.querySelector("[data-testid=\"settings-save-btn\"]");
+    return Boolean(saveBtn && saveBtn.disabled);
+  });
+  const patchAfterSet = fs.readFileSync(patchPath, "utf8");
+  assert.ok(patchAfterSet.includes("backupRetentionCount: 21"), `Expected backupRetentionCount: 21 in patch:\n${patchAfterSet}`);
+  assert.ok(patchAfterSet.includes("ColdBackups"), `Expected nasBackupDir in patch:\n${patchAfterSet}`);
+
+  // B3: Clearing optional string field emits unset and removes key from cordis.patch.yml
+  await page.fill("[data-testid=\"settings-input-nasBackupDir\"]", "");
+  await page.click("[data-testid=\"settings-save-btn\"]");
+  await page.waitForFunction(() => {
+    const saveBtn = document.querySelector("[data-testid=\"settings-save-btn\"]");
+    return Boolean(saveBtn && saveBtn.disabled);
+  });
+  const patchAfterUnset = fs.readFileSync(patchPath, "utf8");
+  assert.ok(!patchAfterUnset.includes("nasBackupDir"), `Expected nasBackupDir removed after unset:\n${patchAfterUnset}`);
+
+  // B4: Switch back to Media Library -> Ops tab and verify backupRetentionCount: 21 applied live
+  await page.locator("button[aria-label=\"Media Library\"], button[aria-label=\"媒体库\"]").first().click();
+  await page.locator("[data-testid=\"tab-ops-btn\"]").waitFor({ timeout: 10000 });
+  await page.click("[data-testid=\"tab-ops-btn\"]");
+  await page.waitForFunction(() => {
+    const text = document.querySelector("[data-testid=\"ops-panel\"]")?.textContent ?? "";
+    return text.includes("21");
+  }, undefined, { timeout: 10000 });
+  console.log("Issue #70 native plugins.row.config Settings Page E2E + hot-reload: PASS");
+
   assert.deepEqual(errors, []);
   console.log(`Playwright Web E2E verification passed (firstResultDisplayMs=${firstResultDisplayMs.toFixed(1)}ms): import, search filter, context menu openMedia, missing badge, and M1 diagnostics verified.`);
 } catch (error) {

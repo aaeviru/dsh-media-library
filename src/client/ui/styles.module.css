@@ -896,3 +896,127 @@
   gap: 10px;
   flex-wrap: wrap;
 }
+
+/* Issue #70: Native DSH plugins.row.config Settings Page */
+.settingsSummary {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+
+.settingsPage {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 820px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.settingsHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settingsNote {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.settingsSection {
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settingsGroupTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.settingsGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+@media (max-width: 720px) {
+  .settingsGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.settingsField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.settingsFieldLabel {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.settingsFieldHint {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.settingsFieldError {
+  font-size: 11px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.settingsInputInvalid {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+.settingsToggleField {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+  padding-top: 4px;
+}
+
+.settingsToggleBody {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settingsFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.settingsActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settingsFeedback {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.settingsFeedbackOk {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.settingsFeedbackErr {
+  color: var(--dsw-alias-state-error-primary);
+}
