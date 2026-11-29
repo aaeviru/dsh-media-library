@@ -48,12 +48,17 @@ export function SettingsPage({ view, form, t }: SettingsPageProps) {
 
   const syncKey = `${form?.state.status ?? 'none'}:${form?.state.revision ?? 'none'}:${JSON.stringify(baseline)}`;
   const lastSyncKeyRef = useRef<string>(syncKey);
+  const preserveDraftRef = useRef<boolean>(false);
+  const latestBaselineRef = useRef<SettingsDraft>(baseline);
+  latestBaselineRef.current = baseline;
 
   useEffect(() => {
     if (syncKey !== lastSyncKeyRef.current) {
       lastSyncKeyRef.current = syncKey;
-      setDraft(baseline);
-      setErrors({});
+      if (!preserveDraftRef.current) {
+        setDraft(baseline);
+        setErrors({});
+      }
     }
   }, [syncKey, baseline]);
 
@@ -120,6 +125,7 @@ export function SettingsPage({ view, form, t }: SettingsPageProps) {
     }
 
     setSaving(true);
+    preserveDraftRef.current = true;
     setErrors({});
     setFeedback(null);
     try {
@@ -127,12 +133,15 @@ export function SettingsPage({ view, form, t }: SettingsPageProps) {
         form.state.revision === undefined
           ? await form.mutate(ops)
           : await form.mutate(ops, form.state.revision);
+      preserveDraftRef.current = false;
       if (!accepted) {
         setFeedback({ tone: 'error', message: t('settingsSaveFailed') });
         return;
       }
+      setDraft(latestBaselineRef.current);
       setFeedback({ tone: 'ok', message: t('settingsSaved') });
     } catch (err) {
+      preserveDraftRef.current = false;
       setFeedback({
         tone: 'error',
         message: err instanceof Error && err.message ? err.message : t('settingsSaveFailed'),

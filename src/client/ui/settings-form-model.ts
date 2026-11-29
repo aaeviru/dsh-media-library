@@ -52,7 +52,20 @@ export type SettingsMutationOp =
   | { op: 'set'; path: string[]; value: string | number | boolean }
   | { op: 'unset'; path: string[] };
 
-const HTTP_BASE_URL_RE = /^(https?):\/\/[^@/?#\s]+(?:\/[^\s]*)?$/i;
+function isValidHttpBaseUrl(raw: string): boolean {
+  if (!raw || /\s/.test(raw)) return false;
+  try {
+    const parsed = new URL(raw);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      !parsed.username &&
+      !parsed.password &&
+      parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
 
 const OPTIONAL_UNSET_STRING_FIELDS = [
   'stagingDir',
@@ -166,7 +179,10 @@ export function validateSettingsDraft(draft: SettingsDraft): SettingsValidationE
 
   for (const key of URL_FIELDS) {
     const trimmed = draft[key].trim();
-    if (!HTTP_BASE_URL_RE.test(trimmed)) {
+    if (key === 'avWikiBaseUrl' && trimmed.length === 0) {
+      continue;
+    }
+    if (!isValidHttpBaseUrl(trimmed)) {
       errors[key] = { code: 'invalidUrl' };
     }
   }

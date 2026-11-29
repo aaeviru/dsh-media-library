@@ -119,6 +119,22 @@ describe('Issue #70: Plugin settings schema, form model, hot-reload, and cookie 
     assert.equal(errors.probeTimeoutMs?.code, 'invalidIntRange');
     assert.equal(isSettingsDraftDirty(baseline, invalidDraft), true);
 
+    // Validation rejects invalid ports and allows legacy empty avWikiBaseUrl without blocking unrelated edits
+    assert.equal(
+      validateSettingsDraft({ ...baseline, cmadbBaseUrl: 'https://example.com:99999' }).cmadbBaseUrl?.code,
+      'invalidUrl',
+    );
+    const legacyEmptyAvWiki = readSettingsDraft({
+      uncRoot: '\\\\NAS\\Media',
+      avWikiBaseUrl: '',
+      backupRetentionCount: 14,
+    });
+    const editedRetention = { ...legacyEmptyAvWiki, backupRetentionCount: '21' };
+    assert.deepEqual(validateSettingsDraft(editedRetention), {});
+    assert.deepEqual(buildSettingsMutationOps(legacyEmptyAvWiki, editedRetention), [
+      { op: 'set', path: ['backupRetentionCount'], value: 21 },
+    ]);
+
     // Incremental diff: raw path preserved, optional strings emit unset, ingestionTargetSubdir emits set ""
     const nextDraft = {
       ...baseline,
