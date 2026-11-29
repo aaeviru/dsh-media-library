@@ -76,11 +76,11 @@ const BOOLEAN_FIELDS = [
 
 const NUMBER_FIELD_RULES: Record<
   'backupRetentionCount' | 'preMigrateRetentionCount' | 'probeTimeoutMs',
-  { readonly min: number; readonly max: number; readonly fallback: number }
+  { readonly min: number; readonly max?: number; readonly fallback: number }
 > = {
   backupRetentionCount: { min: 1, max: 100, fallback: 14 },
   preMigrateRetentionCount: { min: 1, max: 50, fallback: 5 },
-  probeTimeoutMs: { min: 100, max: 120000, fallback: 5000 },
+  probeTimeoutMs: { min: 100, fallback: 5000 },
 };
 
 const ALL_DRAFT_KEYS: readonly SettingsFieldKey[] = [
@@ -174,8 +174,11 @@ export function validateSettingsDraft(draft: SettingsDraft): SettingsValidationE
   for (const key of ['backupRetentionCount', 'preMigrateRetentionCount', 'probeTimeoutMs'] as const) {
     const rule = NUMBER_FIELD_RULES[key];
     const parsed = parseStrictInt(draft[key]);
-    if (parsed === null || parsed < rule.min || parsed > rule.max) {
-      errors[key] = { code: 'invalidIntRange', min: rule.min, max: rule.max };
+    if (parsed === null || parsed < rule.min || (rule.max !== undefined && parsed > rule.max)) {
+      errors[key] =
+        rule.max !== undefined
+          ? { code: 'invalidIntRange', min: rule.min, max: rule.max }
+          : { code: 'invalidIntRange', min: rule.min };
     }
   }
 

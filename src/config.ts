@@ -1,8 +1,6 @@
 import type { Volatile } from '@deepseek-ai/cordis';
 import Schema from '@deepseek-ai/schemastery';
 
-export const HTTP_BASE_URL_PATTERN = /^(https?):\/\/[^@/?#\s]+(?:\/[^\s]*)?$/i;
-
 export interface Config {
   uncRoot: Volatile<string>;
   tagstudioCopyPath: Volatile<string | undefined>;
@@ -25,7 +23,6 @@ export interface Config {
 
 export const Config = Schema.object({
   uncRoot: Schema.string()
-    .pattern(/\S/)
     .default('\\\\NAS\\MediaTest')
     .description('Canonical Windows UNC root path for NAS media share (e.g. \\\\SynologyNAS\\Media\\Library).')
     .volatile(),
@@ -37,7 +34,6 @@ export const Config = Schema.object({
     .description('Subdirectory under the local DSH data directory (%DSH_HOME%/media-library) used for local SQLite storage.'),
   probeTimeoutMs: Schema.number()
     .min(100)
-    .max(120000)
     .default(5000)
     .description('Maximum milliseconds to wait when probing NAS file reachability before launching native opener.')
     .volatile(),
@@ -76,17 +72,14 @@ export const Config = Schema.object({
     .description('Automatically archive ingested files into YYYY/MM subdirectories based on media_date (falls back to current year/month when missing or invalid).')
     .volatile(),
   cmadbBaseUrl: Schema.string()
-    .pattern(HTTP_BASE_URL_PATTERN)
     .default('https://fc2cmadb.com')
     .description('Primary metadata provider base URL.')
     .volatile(),
   ppvdbBaseUrl: Schema.string()
-    .pattern(HTTP_BASE_URL_PATTERN)
     .default('https://fc2ppvdb.com')
     .description('Fallback metadata provider base URL.')
     .volatile(),
   avWikiBaseUrl: Schema.string()
-    .pattern(HTTP_BASE_URL_PATTERN)
     .default('https://av-wiki.net')
     .description('Metadata provider base URL for standard maker product codes (av-wiki.net).')
     .volatile(),

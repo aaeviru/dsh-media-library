@@ -720,6 +720,7 @@ try {
   // B3: Clearing optional string field emits unset and removes key from cordis.patch.yml
   await page.fill("[data-testid=\"settings-input-nasBackupDir\"]", "");
   await page.click("[data-testid=\"settings-save-btn\"]");
+  await page.locator("[data-testid=\"settings-feedback\"]").waitFor({ timeout: 10000 });
   await page.waitForFunction(() => {
     const saveBtn = document.querySelector("[data-testid=\"settings-save-btn\"]");
     return Boolean(saveBtn && saveBtn.disabled);
@@ -729,11 +730,11 @@ try {
 
   // B4: Switch back to Media Library -> Ops tab and verify backupRetentionCount: 21 applied live
   await page.locator("button[aria-label=\"Media Library\"], button[aria-label=\"媒体库\"]").first().click();
-  await page.locator("[data-testid=\"tab-ops-btn\"]").waitFor({ timeout: 10000 });
-  await page.click("[data-testid=\"tab-ops-btn\"]");
+  await page.locator("[data-testid=\"toggle-ops-panel-btn\"]").waitFor({ timeout: 10000 });
+  await page.click("[data-testid=\"toggle-ops-panel-btn\"]");
   await page.waitForFunction(() => {
     const text = document.querySelector("[data-testid=\"ops-panel\"]")?.textContent ?? "";
-    return text.includes("21");
+    return /21 \//.test(text);
   }, undefined, { timeout: 10000 });
   console.log("Issue #70 native plugins.row.config Settings Page E2E + hot-reload: PASS");
 

@@ -54,31 +54,23 @@ describe('Issue #70: Plugin settings schema, form model, hot-reload, and cookie 
       assert.equal(val, undefined, `Expected ${optionalField} default to be undefined`);
     }
 
-    // Schema rejects invalid values
-    assert.throws(() => Config({ uncRoot: '   ' }), 'Blank uncRoot must be rejected');
+    // Existing bounds still apply
     assert.throws(() => Config({ probeTimeoutMs: 50 }), 'probeTimeoutMs < 100 must be rejected');
-    assert.throws(() => Config({ probeTimeoutMs: 120001 }), 'probeTimeoutMs > 120000 must be rejected');
     assert.throws(() => Config({ backupRetentionCount: 0 }), 'backupRetentionCount < 1 must be rejected');
     assert.throws(() => Config({ backupRetentionCount: 101 }), 'backupRetentionCount > 100 must be rejected');
     assert.throws(() => Config({ preMigrateRetentionCount: 0 }), 'preMigrateRetentionCount < 1 must be rejected');
     assert.throws(() => Config({ preMigrateRetentionCount: 51 }), 'preMigrateRetentionCount > 50 must be rejected');
-    assert.throws(() => Config({ cmadbBaseUrl: 'javascript:alert(1)' }), 'javascript: URL must be rejected');
-    assert.throws(() => Config({ ppvdbBaseUrl: 'ftp://example.com' }), 'ftp: URL must be rejected');
-    assert.throws(() => Config({ avWikiBaseUrl: 'https://user:pass@av-wiki.net' }), 'URL with credentials must be rejected');
 
-    // Valid values pass
-    const valid = Config({
+    // Backward compatibility: profiles valid before #70 stay valid
+    const legacy = Config({
       uncRoot: '\\\\SynologyNAS\\Media',
-      probeTimeoutMs: 120000,
-      backupRetentionCount: 21,
-      preMigrateRetentionCount: 10,
-      cmadbBaseUrl: 'http://127.0.0.1:18080',
-      ppvdbBaseUrl: 'https://fc2ppvdb.com',
-      avWikiBaseUrl: 'https://av-wiki.net',
+      probeTimeoutMs: 180000,
+      avWikiBaseUrl: '',
     });
-    const live = valid as unknown as Record<string, { get(): unknown }>;
+    const live = legacy as unknown as Record<string, { get(): unknown }>;
     assert.equal(live.uncRoot?.get(), '\\\\SynologyNAS\\Media');
-    assert.equal(live.probeTimeoutMs?.get(), 120000);
+    assert.equal(live.probeTimeoutMs?.get(), 180000);
+    assert.equal(live.avWikiBaseUrl?.get(), '');
   });
 
   it('B3 & B5: settings-form-model excludes dataDir, validates fields, preserves raw paths, and emits minimal set/unset ops', () => {

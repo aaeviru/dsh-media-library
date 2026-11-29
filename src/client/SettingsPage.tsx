@@ -30,7 +30,9 @@ function formatFieldError(error: SettingsFieldError, t: Translate): string {
     case 'invalidUrl':
       return t('settingsErrInvalidUrl');
     case 'invalidIntRange':
-      return `${t('settingsErrRangePrefix')} ${error.min ?? 1} - ${error.max ?? 100}`;
+      return error.max !== undefined
+        ? `${t('settingsErrRangePrefix')} ${error.min ?? 1} - ${error.max}`
+        : `${t('settingsErrRangePrefix')} >= ${error.min ?? 100}`;
   }
 }
 
@@ -319,7 +321,6 @@ export function SettingsPage({ view, form, t }: SettingsPageProps) {
             <input
               type="number"
               min={100}
-              max={120000}
               step={100}
               data-testid="settings-input-probeTimeoutMs"
               className={cx(css.input, errors.probeTimeoutMs && css.settingsInputInvalid)}
