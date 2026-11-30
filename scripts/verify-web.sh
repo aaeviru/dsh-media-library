@@ -134,6 +134,7 @@ fi
 echo "==> [Web 3/3] Running Playwright headless Chromium E2E click & RPC verification..."
 node --input-type=module -e '
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { chromium } from "'"${HARNESS_DIR}"'/apps/web/node_modules/playwright/index.mjs";
@@ -631,6 +632,122 @@ try {
 
   const { verifyIngestionWeb } = await import(`${process.env.VERIFY_REPO_ROOT}/scripts/verify-ingestion-web.mjs`);
   await verifyIngestionWeb(page);
+
+  const cordisPatchPath = path.join(process.env.DSH_HOME, "profiles/web/cordis.patch.yml");
+  const openMediaLibrarySettings = async () => {
+    const pluginsBtn = page.locator("button[aria-label=\"Plugins\"], button[aria-label=\"插件\"]").first();
+    await pluginsBtn.click({ force: true });
+    const settingsRoot = page.locator("[data-testid=\"media-library-settings-page\"]");
+    if (await settingsRoot.isVisible().catch(() => false)) {
+      return;
+    }
+    const pkgRowBtn = page.locator(
+      "li[data-plugin-package=\"@deepseek-ai/dsh-experimental-media-library\"] button[type=\"button\"]:not([role=\"switch\"])",
+    ).first();
+    if (await pkgRowBtn.isVisible().catch(() => false)) {
+      await pkgRowBtn.click();
+    } else {
+      await pkgRowBtn.waitFor({ timeout: 10000 });
+      await pkgRowBtn.click();
+    }
+    await page.locator("div[data-plugin-detail=\"@deepseek-ai/dsh-experimental-media-library\"]").waitFor({ timeout: 10000 });
+    const configRowBtn = page.locator(
+      "li[data-plugin-row$=\"media-library\"] button[type=\"button\"]:not([role=\"switch\"])",
+    ).first();
+    await configRowBtn.waitFor({ timeout: 10000 });
+    await configRowBtn.click();
+    await settingsRoot.waitFor({ timeout: 10000 });
+  };
+
+  await openMediaLibrarySettings();
+  assert.equal(
+    await page.locator("[data-testid=\"media-library-settings-page\"] select").count(),
+    0,
+    "Zero native <select> elements allowed in SettingsPage",
+  );
+  assert.equal(
+    await page.locator("[data-testid=\"settings-input-dataDir\"]").count(),
+    0,
+    "Non-volatile dataDir must not be exposed on SettingsPage",
+  );
+  assert.equal(
+    await page.locator("[data-testid=\"settings-input-cmadbCookie\"]").getAttribute("type"),
+    "password",
+    "cmadbCookie input must default to type=password",
+  );
+  assert.equal(
+    await page.locator("[data-testid=\"settings-input-ppvdbCookie\"]").getAttribute("type"),
+    "password",
+    "ppvdbCookie input must default to type=password",
+  );
+
+  await page.fill("[data-testid=\"settings-input-cmadbBaseUrl\"]", "ftp://bad.example");
+  await page.locator("[data-testid=\"settings-error-cmadbBaseUrl\"]").waitFor({ timeout: 5000 });
+  assert.equal(
+    await page.locator("[data-testid=\"settings-save-btn\"]").isDisabled(),
+    true,
+    "Save button must be disabled while validation errors exist",
+  );
+
+  const patchBeforeCancel = fs.readFileSync(cordisPatchPath, "utf8");
+  await page.click("[data-testid=\"settings-cancel-btn\"]");
+  assert.equal(
+    await page.locator("[data-testid=\"settings-input-cmadbBaseUrl\"]").inputValue(),
+    "https://fc2cmadb.com",
+    "Cancel must reset edited field back to baseline",
+  );
+  await page.locator("[data-testid=\"settings-error-cmadbBaseUrl\"]").waitFor({ state: "detached", timeout: 5000 });
+  assert.equal(
+    fs.readFileSync(cordisPatchPath, "utf8"),
+    patchBeforeCancel,
+    "Cancel must not modify cordis.patch.yml",
+  );
+
+  await page.fill("[data-testid=\"settings-input-backupRetentionCount\"]", "21");
+  await page.fill("[data-testid=\"settings-input-cmadbCookie\"]", "session=verify-secret");
+  await page.click("[data-testid=\"settings-save-btn\"]");
+  await page.locator("[data-testid=\"settings-status-banner\"][role=\"status\"]").waitFor({ timeout: 10000 });
+  const patchAfterSave = fs.readFileSync(cordisPatchPath, "utf8");
+  assert.match(patchAfterSave, /backupRetentionCount:\s*21\b/, `Expected backupRetentionCount: 21 in patch:\n${patchAfterSave}`);
+  assert.ok(
+    patchAfterSave.includes("cmadbCookie:") && patchAfterSave.includes("session=verify-secret"),
+    `Expected cmadbCookie: session=verify-secret in patch:\n${patchAfterSave}`,
+  );
+  assert.equal(patchAfterSave.includes("probeTimeoutMs:"), false, "Unedited probeTimeoutMs default must not be pinned");
+  assert.equal(patchAfterSave.includes("cmadbBaseUrl:"), false, "Unedited cmadbBaseUrl default must not be pinned");
+  assert.equal(patchAfterSave.includes("preMigrateRetentionCount:"), false, "Unedited preMigrateRetentionCount default must not be pinned");
+  assert.equal(fs.existsSync(path.join(process.env.DSH_HOME, "media-library", "settings.json")), false, "Must not create local settings.json");
+  assert.equal(fs.existsSync(path.join(process.env.DSH_HOME, "profiles/web/settings.json")), false, "Must not create profile settings.json");
+
+  await mediaBtn.click({ force: true });
+  await page.locator("[data-testid=\"toggle-ops-panel-btn\"]").waitFor({ timeout: 10000 });
+  if (!await page.locator("[data-testid=\"ops-panel\"]").isVisible().catch(() => false)) {
+    await page.click("[data-testid=\"toggle-ops-panel-btn\"]");
+  }
+  await page.locator("[data-testid=\"ops-panel\"]").waitFor({ timeout: 10000 });
+  const opsTextInitial = await page.locator("[data-testid=\"ops-panel\"]").innerText();
+  if (!opsTextInitial.includes("21 /")) {
+    await page.getByRole("button", { name: /^Refresh$|^刷新$/ }).first().click();
+  }
+  await page.waitForFunction(
+    () => (document.querySelector("[data-testid=\"ops-panel\"]")?.textContent ?? "").includes("21 /"),
+    undefined,
+    { timeout: 10000 },
+  );
+
+  await openMediaLibrarySettings();
+  await page.fill("[data-testid=\"settings-input-cmadbCookie\"]", "");
+  await page.click("[data-testid=\"settings-save-btn\"]");
+  await page.locator("[data-testid=\"settings-status-banner\"][role=\"status\"]").waitFor({ timeout: 10000 });
+  const patchAfterUnset = fs.readFileSync(cordisPatchPath, "utf8");
+  assert.equal(patchAfterUnset.includes("cmadbCookie"), false, `Expected cmadbCookie unset from patch:\n${patchAfterUnset}`);
+  assert.match(patchAfterUnset, /backupRetentionCount:\s*21\b/, `Expected backupRetentionCount: 21 preserved in patch:\n${patchAfterUnset}`);
+  console.log("Issue #70 native SettingsPage E2E (validation, cancel, incremental patch, live hot-reload, unset): PASS");
+
+  await mediaBtn.click({ force: true });
+  await page.locator("[data-testid=\"tab-library-btn\"]").waitFor({ timeout: 10000 });
+  await page.click("[data-testid=\"tab-library-btn\"]");
+  await page.locator("[data-testid=\"search-reset-btn\"]").waitFor({ timeout: 10000 });
 
   // Measure actual 100k result rendering separately from the six-row import.
   // This is a warm Host/UI search; cold Host initialization is measured in B5.
