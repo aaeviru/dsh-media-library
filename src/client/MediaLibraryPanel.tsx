@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { normalizePath } from '../paths.ts';
 import type {
   AmbiguousAliasWarning,
   CatalogMatchMode,
@@ -45,10 +46,27 @@ type ActiveTab = 'library' | 'ingestion' | 'tags' | 'ops' | 'diagnostics';
 let persistedActiveTab: ActiveTab = 'library';
 
 interface ContextMenuState {
+  readonly item: MediaSearchItem;
   readonly mediaId: string;
   readonly filename: string;
   readonly x: number;
   readonly y: number;
+}
+
+const WINDOWS_ILLEGAL_DIR_CHARS_RE = /[<>:"|?*\u0000-\u001f\u007f]/;
+
+function extractParentSubdir(relativePath: string): string {
+  const norm = normalizePath(relativePath);
+  const p = norm.ok ? norm.path : relativePath;
+  const lastSlash = p.lastIndexOf('/');
+  return lastSlash > 0 ? p.slice(0, lastSlash) : '';
+}
+
+function extractLeafFilename(relativePath: string, fallback: string): string {
+  const norm = normalizePath(relativePath);
+  const p = norm.ok ? norm.path : relativePath;
+  const idx = p.lastIndexOf('/');
+  return idx >= 0 ? p.slice(idx + 1) : p || fallback;
 }
 
 function mapErrorCodeToMediaStatus(code: MediaActionErrorCode): MediaFileStatus | null {
@@ -160,8 +178,18 @@ export function MediaLibraryPanel({
   // Action & Context Menu state
   const [pendingMediaId, setPendingMediaId] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<MediaActionResult | null>(null);
+  const [mediaOpStatus, setMediaOpStatus] = useState<{ readonly ok: boolean; readonly message: string } | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+
+  const [moveTarget, setMoveTarget] = useState<MediaSearchItem | null>(null);
+  const [moveSubdirInput, setMoveSubdirInput] = useState('');
+  const [moveSubmitting, setMoveSubmitting] = useState(false);
+  const [moveError, setMoveError] = useState<string | null>(null);
+
+  const [deleteTarget, setDeleteTarget] = useState<MediaSearchItem | null>(null);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const loadTags = useCallback(
     async (queryText: string) => {
@@ -501,6 +529,7 @@ export function MediaLibraryPanel({
     (ev: ReactMouseEvent<HTMLTableRowElement>, item: MediaSearchItem) => {
       ev.preventDefault();
       setContextMenu({
+        item,
         mediaId: item.mediaId,
         filename: item.filename,
         x: ev.clientX,
@@ -509,6 +538,188 @@ export function MediaLibraryPanel({
     },
     [],
   );
+
+  const isDegraded = Boolean(opsStatus?.degradedState.degraded);
+
+  const openMoveDialog = useCallback((item: MediaSearchItem) => {
+    setContextMenu(null);
+    setDeleteTarget(null);
+    setDeleteError(null);
+    setMoveTarget(item);
+    setMoveSubdirInput(extractParentSubdir(item.relativePath));
+    setMoveError(null);
+  }, []);
+
+  const closeMoveDialog = useCallback(() => {
+    if (moveSubmitting) return;
+    setMoveTarget(null);
+    setMoveError(null);
+  }, [moveSubmitting]);
+
+  const openDeleteDialog = useCallback((item: MediaSearchItem) => {
+    setContextMenu(null);
+    setMoveTarget(null);
+    setMoveError(null);
+    setDeleteTarget(item);
+    setDeleteError(null);
+  }, []);
+
+  const closeDeleteDialog = useCallback(() => {
+    if (deleteSubmitting) return;
+    setDeleteTarget(null);
+    setDeleteError(null);
+  }, [deleteSubmitting]);
+
+  useEffect(() => {
+    if (!moveTarget && !deleteTarget) return;
+    const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      if (moveTarget && !moveSubmitting) {
+        setMoveTarget(null);
+        setMoveError(null);
+      } else if (deleteTarget && !deleteSubmitting) {
+        setDeleteTarget(null);
+        setDeleteError(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [moveTarget, moveSubmitting, deleteTarget, deleteSubmitting]);
+
+  const moveNorm = normalizePath(moveSubdirInput.trim());
+  const moveHasRootOrDrive =
+    moveNorm.ok && (moveNorm.path.startsWith('/') || /^[A-Za-z]:/.test(moveNorm.path));
+  const moveSegments = moveNorm.ok && moveNorm.path ? moveNorm.path.split('/') : [];
+  const moveHasHiddenSeg = moveSegments.some((seg) => seg.startsWith('.'));
+  const moveHasIllegalSeg = moveSegments.some(
+    (seg) => WINDOWS_ILLEGAL_DIR_CHARS_RE.test(seg) || seg.endsWith('.'),
+  );
+  const moveSubdirValid =
+    moveNorm.ok &&
+    moveNorm.path.length > 0 &&
+    !moveHasRootOrDrive &&
+    !moveHasHiddenSeg &&
+    !moveHasIllegalSeg;
+  const moveNormalizedSubdir = moveSubdirValid ? moveNorm.path : '';
+  const moveCurrentParent = moveTarget ? extractParentSubdir(moveTarget.relativePath) : '';
+  const moveIsSameTarget = Boolean(
+    moveTarget && moveSubdirValid && moveNormalizedSubdir === moveCurrentParent,
+  );
+  const moveInlineError = !moveSubdirValid
+    ? (!moveNorm.ok && moveNorm.code === 'PATH_TRAVERSAL_REJECTED') ||
+      moveHasRootOrDrive ||
+      moveHasHiddenSeg
+      ? t('moveMediaErrTraversal')
+      : t('moveMediaErrInvalidSubdir')
+    : moveIsSameTarget
+      ? t('moveMediaErrSameTarget')
+      : null;
+  const moveTargetPreview =
+    moveTarget && moveSubdirValid
+      ? `${moveNormalizedSubdir}/${extractLeafFilename(moveTarget.relativePath, moveTarget.filename)}`
+      : null;
+  const canConfirmMove = Boolean(
+    moveTarget && moveSubdirValid && !moveIsSameTarget && !moveSubmitting && !isDegraded,
+  );
+
+  const handleConfirmMove = useCallback(async () => {
+    if (!moveTarget || !moveSubdirValid || moveIsSameTarget || moveSubmitting || isDegraded) return;
+    setMoveSubmitting(true);
+    setMoveError(null);
+    try {
+      const res = await mediaLibrary.moveMedia({
+        mediaId: moveTarget.mediaId,
+        targetSubdir: moveNormalizedSubdir,
+        expectedRevision: moveTarget.revision,
+      });
+      if (!res.ok) {
+        setMoveError(res.error.message || t('rpcError'));
+        return;
+      }
+      const val = res.value;
+      if (!val.ok) {
+        if (val.code === 'REVISION_CONFLICT') {
+          setMoveError(t('errRevisionConflict'));
+          void executeSearch({ preserveAppliedFilters: true });
+        } else if (val.code === 'TARGET_EXISTS') {
+          setMoveError(val.message || t('moveMediaErrTargetExists'));
+        } else if (val.code === 'READ_ONLY_DEGRADED') {
+          setMoveError(t('errReadOnlyDegraded'));
+        } else {
+          setMoveError(val.message || t('errGeneric'));
+        }
+        return;
+      }
+      setMoveTarget(null);
+      setMoveError(null);
+      setMediaOpStatus({
+        ok: true,
+        message: `${t('moveMediaSuccessPrefix')} ${val.relativePath ?? moveNormalizedSubdir}`,
+      });
+      await Promise.all([
+        executeSearch({ preserveAppliedFilters: true }),
+        mediaLibrary.getLibraryOverview().then((ov) => {
+          if (ov.ok) setOverview(ov.value);
+        }),
+      ]);
+    } catch (err) {
+      setMoveError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMoveSubmitting(false);
+    }
+  }, [moveTarget, moveSubdirValid, moveNormalizedSubdir, moveIsSameTarget, moveSubmitting, isDegraded, mediaLibrary, t, executeSearch]);
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!deleteTarget || deleteSubmitting || isDegraded) return;
+    setDeleteSubmitting(true);
+    setDeleteError(null);
+    try {
+      const res = await mediaLibrary.deleteMedia({
+        mediaId: deleteTarget.mediaId,
+        expectedRevision: deleteTarget.revision,
+      });
+      if (!res.ok) {
+        setDeleteError(res.error.message || t('rpcError'));
+        return;
+      }
+      const val = res.value;
+      if (!val.ok) {
+        if (val.code === 'REVISION_CONFLICT') {
+          setDeleteError(t('errRevisionConflict'));
+          void executeSearch({ preserveAppliedFilters: true });
+        } else if (val.code === 'READ_ONLY_DEGRADED') {
+          setDeleteError(t('errReadOnlyDegraded'));
+        } else {
+          setDeleteError(val.message || t('errGeneric'));
+        }
+        return;
+      }
+      const deletedId = deleteTarget.mediaId;
+      setDeleteTarget(null);
+      setDeleteError(null);
+      setSelectedMediaIds((prev) => {
+        if (!prev.has(deletedId)) return prev;
+        const next = new Set(prev);
+        next.delete(deletedId);
+        return next;
+      });
+      setMediaOpStatus({
+        ok: true,
+        message: `${t('deleteMediaSuccessPrefix')} ${val.trashRelativePath ?? '.trash'}`,
+      });
+      await Promise.all([
+        executeSearch({ preserveAppliedFilters: true }),
+        mediaLibrary.getLibraryOverview().then((ov) => {
+          if (ov.ok) setOverview(ov.value);
+        }),
+        loadTags(coordinator.getDraft().tagSearchInput),
+      ]);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeleteSubmitting(false);
+    }
+  }, [deleteTarget, deleteSubmitting, isDegraded, mediaLibrary, t, executeSearch, loadTags, coordinator]);
 
   const handleRowKeyDown = useCallback(
     (ev: ReactKeyboardEvent<HTMLTableRowElement>, item: MediaSearchItem) => {
@@ -660,6 +871,16 @@ export function MediaLibraryPanel({
       {loadError ? (
         <div role="alert" data-testid="media-library-error-banner" className={cx(css.banner, css.bannerDanger)}>
           {loadError}
+        </div>
+      ) : null}
+
+      {mediaOpStatus ? (
+        <div
+          role="status"
+          data-testid="media-op-status-banner"
+          className={cx(css.banner, mediaOpStatus.ok ? css.bannerSuccess : css.bannerDanger)}
+        >
+          {mediaOpStatus.message}
         </div>
       ) : null}
 
@@ -1215,6 +1436,24 @@ export function MediaLibraryPanel({
                             >
                               {t('revealBtn')}
                             </button>
+                            <button
+                              type="button"
+                              data-testid={`move-media-btn-${item.mediaId}`}
+                              disabled={isDegraded || isOpening || isRevealing || moveSubmitting || deleteSubmitting}
+                              onClick={() => openMoveDialog(item)}
+                              className={cx(css.btn, css.btnSm)}
+                            >
+                              {t('moveBtn')}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`delete-media-btn-${item.mediaId}`}
+                              disabled={isDegraded || isOpening || isRevealing || moveSubmitting || deleteSubmitting}
+                              onClick={() => openDeleteDialog(item)}
+                              className={cx(css.btn, css.btnSm, css.btnDanger)}
+                            >
+                              {t('deleteBtn')}
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -1276,6 +1515,182 @@ export function MediaLibraryPanel({
           >
             {t('contextMenuReveal')}
           </button>
+          <div className={css.contextMenuDivider} />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="ctx-move-media"
+            disabled={isDegraded || moveSubmitting || deleteSubmitting}
+            onClick={() => openMoveDialog(contextMenu.item)}
+            className={css.contextMenuItem}
+          >
+            {t('contextMenuMove')}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="ctx-delete-media"
+            disabled={isDegraded || moveSubmitting || deleteSubmitting}
+            onClick={() => openDeleteDialog(contextMenu.item)}
+            className={cx(css.contextMenuItem, css.contextMenuItemDanger)}
+          >
+            {t('contextMenuDelete')}
+          </button>
+        </div>
+      ) : null}
+
+      {moveTarget ? (
+        <div
+          className={css.modalBackdrop}
+          onClick={() => closeMoveDialog()}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="media-move-dialog-title"
+            data-testid="media-move-dialog"
+            className={css.modalDialog}
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            <h3 id="media-move-dialog-title" className={css.sectionTitle}>
+              {t('moveMediaDialogTitle')}
+            </h3>
+            <div className={css.modalMetaBox}>
+              <div>
+                <strong>{moveTarget.filename}</strong>
+              </div>
+              <div className={css.muted}>
+                {t('moveMediaCurrentPath')}: <code className={css.pathCode}>{moveTarget.relativePath}</code>
+              </div>
+              <div className={css.muted}>
+                {t('moveMediaTagsPreserved')}: <strong>{moveTarget.tags.length}</strong>
+              </div>
+            </div>
+
+            <div className={css.stackSm}>
+              <label htmlFor="media-move-subdir-input" className={css.fieldLabel}>
+                {t('moveMediaSubdirLabel')}
+              </label>
+              <input
+                id="media-move-subdir-input"
+                type="text"
+                autoFocus
+                data-testid="media-move-subdir-input"
+                value={moveSubdirInput}
+                disabled={moveSubmitting}
+                onChange={(ev) => {
+                  setMoveSubdirInput(ev.target.value);
+                  setMoveError(null);
+                }}
+                onKeyDown={(ev) => {
+                  if (ev.key === 'Enter' && canConfirmMove) {
+                    ev.preventDefault();
+                    void handleConfirmMove();
+                  }
+                }}
+                placeholder={t('moveMediaSubdirPlaceholder')}
+                className={cx(css.control, css.controlFull, moveInlineError && css.settingsInputError)}
+              />
+              {moveInlineError ? (
+                <p role="alert" data-testid="media-move-validation-error" className={css.settingsError}>
+                  {moveInlineError}
+                </p>
+              ) : null}
+              {moveTargetPreview ? (
+                <div data-testid="media-move-target-preview" className={css.mutedSm}>
+                  {t('moveMediaTargetPreview')}: <code className={css.pathCode}>{moveTargetPreview}</code>
+                </div>
+              ) : null}
+            </div>
+
+            {moveError ? (
+              <div role="alert" data-testid="media-move-error" className={cx(css.banner, css.bannerDanger)}>
+                {moveError}
+              </div>
+            ) : null}
+
+            <div className={css.modalFooter}>
+              <button
+                type="button"
+                data-testid="media-move-cancel-btn"
+                disabled={moveSubmitting}
+                onClick={() => closeMoveDialog()}
+                className={css.btn}
+              >
+                {t('moveMediaCancelBtn')}
+              </button>
+              <button
+                type="button"
+                data-testid="media-move-confirm-btn"
+                disabled={!canConfirmMove}
+                onClick={() => void handleConfirmMove()}
+                className={cx(css.btn, css.btnPrimary)}
+              >
+                {moveSubmitting ? t('moveMediaMovingBtn') : t('moveMediaConfirmBtn')}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {deleteTarget ? (
+        <div
+          className={css.modalBackdrop}
+          onClick={() => closeDeleteDialog()}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="media-delete-dialog-title"
+            data-testid="media-delete-dialog"
+            className={css.modalDialog}
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            <h3 id="media-delete-dialog-title" className={css.sectionTitle}>
+              {t('deleteMediaDialogTitle')}
+            </h3>
+            <div className={css.modalMetaBox}>
+              <div>
+                <strong>{deleteTarget.filename}</strong>
+              </div>
+              <div className={css.muted}>
+                {t('deleteMediaCurrentPath')}: <code className={css.pathCode}>{deleteTarget.relativePath}</code>
+              </div>
+              <div className={css.muted}>
+                {t('deleteMediaBoundTags')}: <strong>{deleteTarget.tags.length}</strong>
+              </div>
+            </div>
+            <div className={cx(css.banner, css.bannerWarn)}>
+              {t('deleteMediaDialogWarning')}
+            </div>
+
+            {deleteError ? (
+              <div role="alert" data-testid="media-delete-error" className={cx(css.banner, css.bannerDanger)}>
+                {deleteError}
+              </div>
+            ) : null}
+
+            <div className={css.modalFooter}>
+              <button
+                type="button"
+                data-testid="media-delete-cancel-btn"
+                disabled={deleteSubmitting}
+                onClick={() => closeDeleteDialog()}
+                className={css.btn}
+              >
+                {t('deleteMediaCancelBtn')}
+              </button>
+              <button
+                type="button"
+                data-testid="media-delete-confirm-btn"
+                disabled={deleteSubmitting || isDegraded}
+                onClick={() => void handleConfirmDelete()}
+                className={cx(css.btn, css.btnDanger)}
+              >
+                {deleteSubmitting ? t('deleteMediaDeletingBtn') : t('deleteMediaConfirmBtn')}
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
     </div>

@@ -592,7 +592,7 @@
 }
 
 .tdActions {
-  width: 150px;
+  min-width: 190px;
   white-space: nowrap;
 }
 
@@ -710,7 +710,7 @@
 }
 
 .contextMenuItem {
-  padding: 6px 8px;
+  padding: 5px 8px;
   border-radius: 6px;
   border: none;
   background: transparent;
@@ -720,10 +720,78 @@
   font-size: 12px;
 }
 
+.contextMenuItem:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
 @media (hover: hover) {
-  .contextMenuItem:hover {
+  .contextMenuItem:hover:not(:disabled) {
     background: var(--dsw-alias-interactive-bg-hover);
   }
+}
+
+.contextMenuDivider {
+  height: 1px;
+  background: var(--dsw-alias-border-l2);
+  margin: 2px 4px;
+}
+
+.contextMenuItemDanger {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+@media (hover: hover) {
+  .contextMenuItemDanger:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover-danger);
+  }
+}
+
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 72%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.modalDialog {
+  width: min(480px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-panel);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.modalMetaBox {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-module-platform);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.modalFooter {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
 }
 
 .performerCard {
