@@ -2,9 +2,10 @@ import { existsSync, mkdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
+import { normalizePath } from '../paths.ts'
 import { APP_VERSION } from '../version.ts'
 
-export const CURRENT_SCHEMA_VERSION = 7
+export const CURRENT_SCHEMA_VERSION = 8
 
 export interface SchemaMigration {
   readonly version: number
@@ -410,6 +411,56 @@ export const V7_INGESTION_PROGRESS_MIGRATION: SchemaMigration = {
   },
 }
 
+export const V8_CANONICAL_SLASH_PATHS_MIGRATION: SchemaMigration = {
+  version: 8,
+  description: 'Normalize stored media_roots, media_files, and ingestion_manifests paths to canonical forward slashes (Issue #84)',
+  up(db): void {
+    const collisions = db
+      .prepare(
+        `SELECT root_id, REPLACE(relative_path, '\\', '/') AS norm, COUNT(*) AS c
+         FROM media_files
+         GROUP BY root_id, norm
+         HAVING c > 1`,
+      )
+      .all() as Array<{ root_id: string; norm: string; c: number }>
+
+    if (collisions.length > 0) {
+      const details = collisions
+        .map(row => `(${row.root_id}, ${row.norm}) x${row.c}`)
+        .join(', ')
+      throw new Error(
+        `Schema v8 path normalization aborted due to colliding media_files rows after '\\' -> '/': ${details}`,
+      )
+    }
+
+    const roots = db
+      .prepare('SELECT id, canonical_unc_root FROM media_roots')
+      .all() as Array<{ id: string; canonical_unc_root: string }>
+    const updateRootStmt = db.prepare('UPDATE media_roots SET canonical_unc_root = ? WHERE id = ?')
+    for (const row of roots) {
+      const raw = String(row.canonical_unc_root)
+      const norm = normalizePath(raw.trim())
+      if (norm.ok && norm.path !== raw) {
+        updateRootStmt.run(norm.path, row.id)
+      }
+    }
+
+    db.exec(`
+      UPDATE media_files
+      SET relative_path = REPLACE(relative_path, '\\', '/')
+      WHERE INSTR(relative_path, '\\') > 0;
+
+      UPDATE ingestion_manifests
+      SET target_relative_path = REPLACE(target_relative_path, '\\', '/')
+      WHERE INSTR(target_relative_path, '\\') > 0;
+
+      UPDATE ingestion_manifests
+      SET temp_path = REPLACE(temp_path, '\\', '/')
+      WHERE INSTR(temp_path, '\\') > 0;
+    `)
+  },
+}
+
 export const DEFAULT_MIGRATIONS: readonly SchemaMigration[] = [
   V1_SCHEMA_MIGRATION,
   V2_MEDIA_STATUS_MIGRATION,
@@ -418,6 +469,7 @@ export const DEFAULT_MIGRATIONS: readonly SchemaMigration[] = [
   V5_INGESTION_TASKS_MIGRATION,
   V6_PERFORMER_ALIASES_MIGRATION,
   V7_INGESTION_PROGRESS_MIGRATION,
+  V8_CANONICAL_SLASH_PATHS_MIGRATION,
 ]
 
 function ensureSchemaVersionsTable(db: DatabaseSync): void {

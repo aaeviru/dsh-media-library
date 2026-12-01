@@ -488,7 +488,7 @@ test('completed move cannot register through a disabled Media Root', async () =>
 
 test('schema v6 tasks survive additive migration and restart is interrupted without replay', async () => {
   const { DatabaseSync } = await import('node:sqlite');
-  const { DEFAULT_MIGRATIONS, migrateDatabase } = await import('../../src/db/schema.ts');
+  const { CURRENT_SCHEMA_VERSION, DEFAULT_MIGRATIONS, migrateDatabase } = await import('../../src/db/schema.ts');
   const f = fixture({ rename() { assert.fail('restart must not replay'); }, readRange() { assert.fail('restart must not reconcile'); } });
   const dbPath = path.join(f.dir, 'media-library/library.sqlite3');
   fs.mkdirSync(path.dirname(dbPath));
@@ -504,7 +504,7 @@ test('schema v6 tasks survive additive migration and restart is interrupted with
   assert.equal(tasks[0]!.phase, 'validation');
   assert.equal(tasks[0]!.phaseStartedAt, tasks[0]!.startedAt);
   const ops = await f.service.getOpsStatus();
-  assert.equal(ops.degradedState.schemaVersion, 7);
+  assert.equal(ops.degradedState.schemaVersion, CURRENT_SCHEMA_VERSION);
   assert.equal(ops.degradedState.healthOk, true);
   assert.ok(ops.backups.some(b => b.kind === 'pre-migrate'));
   assert.equal((await f.service.searchMedia({})).items.length, 0);

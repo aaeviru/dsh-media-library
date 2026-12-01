@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_MIGRATIONS, migrateDatabase } from '../../src/db/schema.ts';
+import { CURRENT_SCHEMA_VERSION, DEFAULT_MIGRATIONS, migrateDatabase } from '../../src/db/schema.ts';
 import {
   commitIngestionManifest,
   defaultIngestionFileOps,
@@ -69,7 +69,7 @@ describe('Recoverable Media Ingestion & Metadata Fetcher (Issue #7 B1..B5)', () 
       const db = new DatabaseSync(dbPath);
       try {
         const mig = await migrateDatabase(db, { dbPath, appVersion: '0.6.0' });
-        assert.equal(mig.currentVersion, 7);
+        assert.equal(mig.currentVersion, CURRENT_SCHEMA_VERSION);
 
         const dryRun = await previewStagingPlan({
           stagingDir: tempDir,
@@ -459,7 +459,7 @@ describe('Recoverable Media Ingestion & Metadata Fetcher (Issue #7 B1..B5)', () 
         const versionRow = dbAfter
           .prepare(`SELECT MAX(version) AS v FROM schema_versions`)
           .get() as { v: number };
-        assert.equal(versionRow.v, 7);
+        assert.equal(versionRow.v, CURRENT_SCHEMA_VERSION);
       } finally {
         dbAfter.close();
       }

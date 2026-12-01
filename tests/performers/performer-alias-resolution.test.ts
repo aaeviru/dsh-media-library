@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_MIGRATIONS, migrateDatabase } from '../../src/db/schema.ts';
+import { CURRENT_SCHEMA_VERSION, DEFAULT_MIGRATIONS, migrateDatabase } from '../../src/db/schema.ts';
 import {
   commitIngestionManifest,
   defaultIngestionFileOps,
@@ -561,7 +561,7 @@ describe('Performer Alias Resolution & Human Review Queue (Issue #8 B1..B7)', ()
       const dbAfter = new DatabaseSync(dbPath);
       try {
         const vRow = dbAfter.prepare('SELECT MAX(version) AS v FROM schema_versions').get() as { v: number };
-        assert.equal(vRow.v, 7);
+        assert.equal(vRow.v, CURRENT_SCHEMA_VERSION);
         const cols = dbAfter.prepare('PRAGMA table_info(ingestion_manifests)').all() as Array<{ name: string }>;
         assert.ok(cols.some((c) => c.name === 'actresses_json'));
       } finally {

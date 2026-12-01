@@ -6,7 +6,7 @@ A Windows-first DSH Desktop plugin (`@deepseek-ai/dsh-experimental-media-library
 
 ## Status
 
-**M1–M4 implemented** (current baseline: `v0.7.10`, SQLite schema `v7`).
+**M1–M4 implemented** (current baseline: `v0.7.10`, SQLite schema `v8`).
 
 - **M1 (Host/UNC & Inventory)**: Allowlisted Windows UNC path resolution, native default-app open & Explorer `/select` reveal, and read-only TagStudio SQLite inventory.
 - **M2 (Migration, Search & Open)**: Lossless read-only import from TagStudio `ts_library.sqlite` (SHA-256 verified unchanged), local SQLite schema migrations, keyset-paginated search by tag/alias, catalog number (exact/prefix), date range, and keyword, plus context-menu/keyboard native actions.
@@ -22,7 +22,7 @@ React UI (DSH Web / Desktop Client)
    │  Typert Remote (mediaId, tagId, structured filters only — never raw UNC paths)
    ▼
 DSH Host (single trusted boundary & sole SQLite writer)
-   ├─ Local SQLite (%DSH_HOME%/media-library/library.sqlite3, schema v7)
+   ├─ Local SQLite (%DSH_HOME%/media-library/library.sqlite3, schema v8)
    ├─ Allowlisted Media Roots (root_id + relative_path -> //NAS/Share/...)
    ├─ Async Ingestion & Reconcile (process-wide exclusion, rename-first, opt-in EXDEV copy)
    └─ DSH native-command (open in default player / reveal in Windows Explorer)
