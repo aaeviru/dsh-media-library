@@ -5,17 +5,17 @@ export interface Config {
   uncRoot: Volatile<string>;
   tagstudioCopyPath: Volatile<string>;
   dataDir: string;
-  probeTimeoutMs: number;
+  probeTimeoutMs: Volatile<number>;
   nasBackupDir: Volatile<string>;
-  backupRetentionCount: number;
-  preMigrateRetentionCount: number;
-  autoDailyBackup: boolean;
+  backupRetentionCount: Volatile<number>;
+  preMigrateRetentionCount: Volatile<number>;
+  autoDailyBackup: Volatile<boolean>;
   stagingDir: Volatile<string>;
-  allowCrossDeviceCopy: boolean;
+  allowCrossDeviceCopy: Volatile<boolean>;
   ingestionTargetSubdir: Volatile<string>;
   ingestionAutoDateSubdir: Volatile<boolean>;
-  cmadbBaseUrl: string;
-  ppvdbBaseUrl: string;
+  cmadbBaseUrl: Volatile<string>;
+  ppvdbBaseUrl: Volatile<string>;
   avWikiBaseUrl: Volatile<string>;
   cmadbCookie: Volatile<string>;
   ppvdbCookie: Volatile<string>;
@@ -36,7 +36,8 @@ export const Config = Schema.object({
   probeTimeoutMs: Schema.number()
     .min(100)
     .default(5000)
-    .description('Maximum milliseconds to wait when probing NAS file reachability before launching native opener.'),
+    .description('Maximum milliseconds to wait when probing NAS file reachability before launching native opener.')
+    .volatile(),
   nasBackupDir: Schema.string()
     .default('')
     .description('Optional NAS/archive directory where verified local SQLite backups are copied for cold retention.')
@@ -45,22 +46,26 @@ export const Config = Schema.object({
     .min(1)
     .max(100)
     .default(14)
-    .description('Number of recent daily/manual library-backup-*.sqlite3 files to retain.'),
+    .description('Number of recent daily/manual library-backup-*.sqlite3 files to retain.')
+    .volatile(),
   preMigrateRetentionCount: Schema.number()
     .min(1)
     .max(50)
     .default(5)
-    .description('Number of recent pre-migrate-*.sqlite3 backups to retain.'),
+    .description('Number of recent pre-migrate-*.sqlite3 backups to retain.')
+    .volatile(),
   autoDailyBackup: Schema.boolean()
     .default(true)
-    .description('Automatically create at most one verified backup per 24h when new writes/imports occurred.'),
+    .description('Automatically create at most one verified backup per 24h when new writes/imports occurred.')
+    .volatile(),
   stagingDir: Schema.string()
     .default('')
     .description('Staging temp folder holding video files awaiting metadata lookup, review, and ingestion.')
     .volatile(),
   allowCrossDeviceCopy: Schema.boolean()
     .default(false)
-    .description('Allow media copy only when rename fails with EXDEV; verified before source cleanup. Disabled by default.'),
+    .description('Allow media copy only when rename fails with EXDEV; verified before source cleanup. Disabled by default.')
+    .volatile(),
   ingestionTargetSubdir: Schema.string()
     .default('ingested')
     .description('Fixed target subdirectory under uncRoot where reviewed files are moved (keeping original filename).')
@@ -71,10 +76,12 @@ export const Config = Schema.object({
     .volatile(),
   cmadbBaseUrl: Schema.string()
     .default('https://fc2cmadb.com')
-    .description('Primary metadata provider base URL.'),
+    .description('Primary metadata provider base URL.')
+    .volatile(),
   ppvdbBaseUrl: Schema.string()
     .default('https://fc2ppvdb.com')
-    .description('Fallback metadata provider base URL.'),
+    .description('Fallback metadata provider base URL.')
+    .volatile(),
   avWikiBaseUrl: Schema.string()
     .default('https://av-wiki.net')
     .description('Metadata provider base URL for standard maker product codes (av-wiki.net).')

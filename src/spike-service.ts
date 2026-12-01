@@ -247,20 +247,20 @@ export interface SpikeServiceOptions {
   readonly configuredStagingDir?: string | (() => string) | undefined;
   readonly configuredTargetSubdir?: string | (() => string) | undefined;
   readonly configuredAutoDateSubdir?: boolean | (() => boolean) | undefined;
-  readonly cmadbBaseUrl?: string | undefined;
-  readonly ppvdbBaseUrl?: string | undefined;
+  readonly cmadbBaseUrl?: string | (() => string) | undefined;
+  readonly ppvdbBaseUrl?: string | (() => string) | undefined;
   readonly configuredAvWikiBaseUrl?: string | (() => string) | undefined;
   readonly configuredCmadbCookie?: string | (() => string) | undefined;
   readonly configuredPpvdbCookie?: string | (() => string) | undefined;
   readonly metadataFetcher?: MetadataFetcher | undefined;
-  readonly allowCrossDeviceCopy?: boolean | undefined;
+  readonly allowCrossDeviceCopy?: boolean | (() => boolean) | undefined;
   readonly ingestionFileOps?: IngestionFileOps | undefined;
-  readonly backupRetentionCount?: number | undefined;
-  readonly preMigrateRetentionCount?: number | undefined;
-  readonly autoDailyBackup?: boolean | undefined;
+  readonly backupRetentionCount?: number | (() => number) | undefined;
+  readonly preMigrateRetentionCount?: number | (() => number) | undefined;
+  readonly autoDailyBackup?: boolean | (() => boolean) | undefined;
   readonly supportedMaxVersion?: number | undefined;
   readonly now?: (() => Date) | undefined;
-  readonly probeTimeoutMs?: number | undefined;
+  readonly probeTimeoutMs?: number | (() => number) | undefined;
   readonly roots?: readonly MediaRootConfig[] | undefined;
   readonly items?: readonly M1TestMediaItem[] | undefined;
   readonly opener?: NativeOpener | undefined;
@@ -404,20 +404,20 @@ export class MediaLibrarySpikeService {
   private configuredStagingDir: string | (() => string);
   private configuredTargetSubdir: string | (() => string);
   private configuredAutoDateSubdir: boolean | (() => boolean);
-  private readonly cmadbBaseUrl: string;
-  private readonly ppvdbBaseUrl: string;
+  private readonly cmadbBaseUrl: string | (() => string);
+  private readonly ppvdbBaseUrl: string | (() => string);
   private configuredAvWikiBaseUrl: string | (() => string);
   private configuredCmadbCookie: string | (() => string);
   private configuredPpvdbCookie: string | (() => string);
   private readonly explicitFetcher: MetadataFetcher | undefined;
-  private readonly allowCrossDeviceCopy: boolean;
+  private readonly allowCrossDeviceCopy: boolean | (() => boolean);
   private readonly ingestionFileOps: IngestionFileOps;
-  private readonly backupRetentionCount: number;
-  private readonly preMigrateRetentionCount: number;
-  private readonly autoDailyBackup: boolean;
+  private readonly backupRetentionCount: number | (() => number);
+  private readonly preMigrateRetentionCount: number | (() => number);
+  private readonly autoDailyBackup: boolean | (() => boolean);
   private readonly supportedMaxVersion: number;
   private readonly now: () => Date;
-  private readonly probeTimeoutMs: number;
+  private readonly probeTimeoutMs: number | (() => number);
   private readonly explicitRoots: readonly MediaRootConfig[] | undefined;
   private readonly explicitItems: readonly M1TestMediaItem[] | undefined;
   private readonly opener: NativeOpener;
@@ -453,8 +453,8 @@ export class MediaLibrarySpikeService {
     this.explicitFetcher = options.metadataFetcher;
     this.allowCrossDeviceCopy = options.allowCrossDeviceCopy ?? false;
     this.ingestionFileOps = options.ingestionFileOps ?? defaultIngestionFileOps;
-    this.backupRetentionCount = Math.max(1, options.backupRetentionCount ?? DEFAULT_DAILY_BACKUP_RETENTION);
-    this.preMigrateRetentionCount = Math.max(1, options.preMigrateRetentionCount ?? DEFAULT_PRE_MIGRATE_BACKUP_RETENTION);
+    this.backupRetentionCount = options.backupRetentionCount ?? DEFAULT_DAILY_BACKUP_RETENTION;
+    this.preMigrateRetentionCount = options.preMigrateRetentionCount ?? DEFAULT_PRE_MIGRATE_BACKUP_RETENTION;
     this.autoDailyBackup = options.autoDailyBackup ?? true;
     this.supportedMaxVersion = options.supportedMaxVersion ?? CURRENT_SCHEMA_VERSION;
     this.now = options.now ?? (() => new Date());
@@ -487,17 +487,45 @@ export class MediaLibrarySpikeService {
     return typeof value === 'function' ? value() : value;
   }
 
+  private readBooleanSetting(value: boolean | (() => boolean)): boolean {
+    return Boolean(typeof value === 'function' ? value() : value);
+  }
+
+  private readNumberSetting(
+    value: number | (() => number),
+    fallback: number,
+    min: number,
+  ): number {
+    const raw = typeof value === 'function' ? value() : value;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      return fallback;
+    }
+    return Math.max(min, Math.trunc(raw));
+  }
+
   private readAutoDateSubdir(): boolean {
-    return typeof this.configuredAutoDateSubdir === 'function'
-      ? Boolean(this.configuredAutoDateSubdir())
-      : Boolean(this.configuredAutoDateSubdir);
+    return this.readBooleanSetting(this.configuredAutoDateSubdir);
+  }
+
+  private readBackupRetentionCount(): number {
+    return this.readNumberSetting(this.backupRetentionCount, DEFAULT_DAILY_BACKUP_RETENTION, 1);
+  }
+
+  private readPreMigrateRetentionCount(): number {
+    return this.readNumberSetting(this.preMigrateRetentionCount, DEFAULT_PRE_MIGRATE_BACKUP_RETENTION, 1);
+  }
+
+  private readProbeTimeoutMs(): number {
+    return this.readNumberSetting(this.probeTimeoutMs, 5000, 100);
   }
 
   private createMetadataFetcher(): MetadataFetcher {
     if (this.explicitFetcher) return this.explicitFetcher;
+    const cmadbBaseUrl = this.readStringSetting(this.cmadbBaseUrl).trim() || 'https://fc2cmadb.com';
+    const ppvdbBaseUrl = this.readStringSetting(this.ppvdbBaseUrl).trim() || 'https://fc2ppvdb.com';
     return new MetadataFetcher({
-      cmadbBaseUrl: this.cmadbBaseUrl,
-      ppvdbBaseUrl: this.ppvdbBaseUrl,
+      cmadbBaseUrl,
+      ppvdbBaseUrl,
       avWikiBaseUrl: () => this.readStringSetting(this.configuredAvWikiBaseUrl),
       cmadbCookie: this.readStringSetting(this.configuredCmadbCookie),
       ppvdbCookie: this.readStringSetting(this.configuredPpvdbCookie),
@@ -638,7 +666,7 @@ export class MediaLibrarySpikeService {
   }
 
   private async maybeTriggerDailyAutoBackup(): Promise<void> {
-    if (!this.autoDailyBackup || this.degradedState.degraded) return;
+    if (!this.readBooleanSetting(this.autoDailyBackup) || this.degradedState.degraded) return;
     const existing = dailyBackupInFlightByDb.get(this.localDatabasePath);
     if (existing) {
       await existing;
@@ -654,8 +682,8 @@ export class MediaLibrarySpikeService {
           dbPath: opened.dbPath,
           backupDir: this.backupDir,
           nasBackupDir: this.readConfiguredNasBackupDir(),
-          dailyRetention: this.backupRetentionCount,
-          preMigrateRetention: this.preMigrateRetentionCount,
+          dailyRetention: this.readBackupRetentionCount(),
+          preMigrateRetention: this.readPreMigrateRetentionCount(),
           now: this.now,
         });
       } catch {
@@ -884,9 +912,9 @@ export class MediaLibrarySpikeService {
       localDatabasePath: this.localDatabasePath,
       backupDir: this.backupDir,
       nasBackupDir,
-      dailyRetentionCount: this.backupRetentionCount,
-      preMigrateRetentionCount: this.preMigrateRetentionCount,
-      autoDailyBackup: this.autoDailyBackup,
+      dailyRetentionCount: this.readBackupRetentionCount(),
+      preMigrateRetentionCount: this.readPreMigrateRetentionCount(),
+      autoDailyBackup: this.readBooleanSetting(this.autoDailyBackup),
       lastAutoBackupAt: state?.lastBackupAt ?? null,
       lastBackupSha256: state?.lastSha256 ?? null,
       degradedState: this.degradedState,
@@ -900,8 +928,8 @@ export class MediaLibrarySpikeService {
       dbPath: this.localDatabasePath,
       backupDir: this.backupDir,
       nasBackupDir: this.readConfiguredNasBackupDir(),
-      dailyRetention: this.backupRetentionCount,
-      preMigrateRetention: this.preMigrateRetentionCount,
+      dailyRetention: this.readBackupRetentionCount(),
+      preMigrateRetention: this.readPreMigrateRetentionCount(),
       now: this.now,
     });
   }
@@ -980,7 +1008,7 @@ export class MediaLibrarySpikeService {
         targetSubdir,
         autoDateSubdir,
         roots,
-        timeoutMs: this.probeTimeoutMs,
+        timeoutMs: this.readProbeTimeoutMs(),
         fileOps: this.ingestionFileOps,
         now: this.now,
       });
@@ -1234,7 +1262,7 @@ export class MediaLibrarySpikeService {
       try {
         const commitRes = await commitIngestionManifest(db, {
           manifestId: input.manifestId,
-          allowCrossDeviceCopy: this.allowCrossDeviceCopy,
+          allowCrossDeviceCopy: this.readBooleanSetting(this.allowCrossDeviceCopy),
           stagingDir: this.ingestionStagingDir(),
           targetSubdir: normalizeTargetSubdir(this.readStringSetting(this.configuredTargetSubdir)),
           autoDateSubdir: this.readAutoDateSubdir(),
@@ -1387,7 +1415,7 @@ export class MediaLibrarySpikeService {
       };
     }
 
-    const probe = await this.fileProbe(resolvedPath, this.probeTimeoutMs);
+    const probe = await this.fileProbe(resolvedPath, this.readProbeTimeoutMs());
     if (!probe.ok) {
       return {
         ok: false,
@@ -1989,7 +2017,7 @@ export class MediaLibrarySpikeService {
 
     const { resolvedUncPath } = resolution;
 
-    const probe = await this.fileProbe(resolvedUncPath, this.probeTimeoutMs);
+    const probe = await this.fileProbe(resolvedUncPath, this.readProbeTimeoutMs());
     if (!probe.ok) {
       const code: MediaActionErrorCode = probe.code ?? 'FILE_NOT_FOUND';
       if (code === 'FILE_NOT_FOUND') {
