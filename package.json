@@ -34,6 +34,7 @@
     "bundle": "bash ./scripts/build-bundle.sh",
     "pack:tgz": "bash ./scripts/pack.sh",
     "test": "node --experimental-strip-types --test 'tests/*/*.test.ts'",
+    "test:client": "./node_modules/.bin/vitest run --config vitest.client.config.ts",
     "verify": "bash ./scripts/verify.sh"
   },
   "dependencies": {},

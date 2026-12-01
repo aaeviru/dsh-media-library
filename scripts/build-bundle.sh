@@ -18,13 +18,14 @@ fi
 
 setup_local_node_modules() {
   local nm="$REPO_ROOT/node_modules"
-  mkdir -p "$nm/@deepseek-ai" "$nm/@types"
+  mkdir -p "$nm/@deepseek-ai" "$nm/@types" "$nm/@testing-library" "$nm/.bin"
 
   ln -sfn "$HARNESS_DIR/vendor/cordis" "$nm/@deepseek-ai/cordis"
   ln -sfn "$HARNESS_DIR/vendor/schemastery" "$nm/@deepseek-ai/schemastery"
   ln -sfn "$HARNESS_DIR/packages/client/locale" "$nm/@deepseek-ai/dsh-client-locale"
   ln -sfn "$HARNESS_DIR/packages/client/ui-layout" "$nm/@deepseek-ai/dsh-client-ui-layout"
   ln -sfn "$HARNESS_DIR/packages/client/ui-plugin-manager" "$nm/@deepseek-ai/dsh-client-ui-plugin-manager"
+  ln -sfn "$HARNESS_DIR/packages/client/ui-settings" "$nm/@deepseek-ai/dsh-client-ui-settings"
   ln -sfn "$HARNESS_DIR/packages/client/ui-renderer" "$nm/@deepseek-ai/dsh-client-ui-renderer"
   ln -sfn "$HARNESS_DIR/packages/client/ui-sidebar" "$nm/@deepseek-ai/dsh-client-ui-sidebar"
   ln -sfn "$HARNESS_DIR/packages/client/ui-primitives" "$nm/@deepseek-ai/dsh-client-ui-primitives"
@@ -63,6 +64,26 @@ setup_local_node_modules() {
   local types_react_dom
   types_react_dom="$(find "$pnpm_dir" -maxdepth 5 -path '*/node_modules/@types/react-dom' -type d | head -n 1)"
   [[ -n "$types_react_dom" ]] && ln -sfn "$types_react_dom" "$nm/@types/react-dom"
+
+  local vitest_pkg
+  vitest_pkg="$(realpath "$HARNESS_DIR/node_modules/vitest" 2>/dev/null || true)"
+  [[ -n "$vitest_pkg" && -d "$vitest_pkg" ]] && ln -sfn "$vitest_pkg" "$nm/vitest"
+
+  local jsdom_pkg
+  jsdom_pkg="$(realpath "$HARNESS_DIR/node_modules/jsdom" 2>/dev/null || true)"
+  [[ -n "$jsdom_pkg" && -d "$jsdom_pkg" ]] && ln -sfn "$jsdom_pkg" "$nm/jsdom"
+
+  local tl_react_pkg
+  tl_react_pkg="$(realpath "$HARNESS_DIR/node_modules/@testing-library/react" 2>/dev/null || true)"
+  [[ -n "$tl_react_pkg" && -d "$tl_react_pkg" ]] && ln -sfn "$tl_react_pkg" "$nm/@testing-library/react"
+
+  local tl_dom_pkg
+  tl_dom_pkg="$(realpath "$HARNESS_DIR/node_modules/@testing-library/dom" 2>/dev/null || true)"
+  [[ -n "$tl_dom_pkg" && -d "$tl_dom_pkg" ]] && ln -sfn "$tl_dom_pkg" "$nm/@testing-library/dom"
+
+  if [[ -x "$HARNESS_DIR/node_modules/.bin/vitest" ]]; then
+    ln -sfn "$HARNESS_DIR/node_modules/.bin/vitest" "$nm/.bin/vitest"
+  fi
 }
 
 echo "==> Linking read-only harness dependencies into local node_modules..."

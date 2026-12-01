@@ -1,5 +1,9 @@
 import path from 'node:path';
-import type { MediaActionErrorCode, MediaRootConfig } from './types.ts';
+import {
+  parseCanonicalUncRoot,
+  type MediaActionErrorCode,
+  type MediaRootConfig,
+} from './types.ts';
 
 export type UncResolutionResult =
   | {
@@ -18,7 +22,7 @@ const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:/;
 
 /**
  * Validates and normalizes a canonical Windows UNC root path (`\\server\share` or `\\server\share\subpath`).
- * Uses `path.win32` exclusively so behavior is identical on Windows and Linux/WSL test hosts.
+ * Delegates directly to the pure shared `parseCanonicalUncRoot` helper in `src/types.ts`.
  */
 export function normalizeCanonicalUncRoot(rawRoot: string): {
   ok: true;
@@ -28,79 +32,7 @@ export function normalizeCanonicalUncRoot(rawRoot: string): {
   code: 'INVALID_UNC_ROOT';
   message: string;
 } {
-  const trimmed = rawRoot.trim();
-  if (!trimmed || trimmed.includes('\0')) {
-    return {
-      ok: false,
-      code: 'INVALID_UNC_ROOT',
-      message: 'UNC root must not be empty or contain NUL characters.',
-    };
-  }
-
-  const slashNormalized = trimmed.replace(/\//g, '\\');
-  if (WINDOWS_DRIVE_PREFIX_RE.test(slashNormalized)) {
-    return {
-      ok: false,
-      code: 'INVALID_UNC_ROOT',
-      message: `Mapped drive letters are not allowed as canonical UNC roots: ${rawRoot}`,
-    };
-  }
-
-  let body = '';
-  let prefix = '\\\\';
-  if (slashNormalized.toUpperCase().startsWith('\\\\?\\UNC\\')) {
-    prefix = '\\\\?\\UNC\\';
-    body = slashNormalized.slice('\\\\?\\UNC\\'.length);
-  } else if (slashNormalized.startsWith('\\\\')) {
-    prefix = '\\\\';
-    body = slashNormalized.slice(2);
-  } else {
-    return {
-      ok: false,
-      code: 'INVALID_UNC_ROOT',
-      message: `Root path must start with a Windows UNC prefix (\\\\server\\share): ${rawRoot}`,
-    };
-  }
-
-  if (body.startsWith('\\')) {
-    return {
-      ok: false,
-      code: 'INVALID_UNC_ROOT',
-      message: `Invalid extra leading backslashes in UNC root: ${rawRoot}`,
-    };
-  }
-
-  const rawSegments = body.split('\\').filter((seg) => seg.length > 0);
-  if (rawSegments.length < 2) {
-    return {
-      ok: false,
-      code: 'INVALID_UNC_ROOT',
-      message: `UNC root must include both server and share name (\\\\server\\share): ${rawRoot}`,
-    };
-  }
-
-  for (const seg of rawSegments) {
-    if (seg === '.' || seg === '..') {
-      return {
-        ok: false,
-        code: 'INVALID_UNC_ROOT',
-        message: `UNC root must not contain traversal segments (. or ..): ${rawRoot}`,
-      };
-    }
-  }
-
-  if (prefix === '\\\\?\\UNC\\') {
-    return {
-      ok: true,
-      canonicalRoot: `\\\\?\\UNC\\${rawSegments.join('\\')}`,
-    };
-  }
-
-  const normalized = path.win32.normalize(`\\\\${rawSegments.join('\\')}`).replace(/\\+$/, '');
-  return {
-    ok: true,
-    canonicalRoot: normalized,
-  };
+  return parseCanonicalUncRoot(rawRoot);
 }
 
 /**
@@ -143,11 +75,10 @@ export function resolveAllowlistedUncPath(
     };
   }
 
-  const trimmedRel = relativePath.trim();
   if (
-    trimmedRel.startsWith('/') ||
-    trimmedRel.startsWith('\\') ||
-    WINDOWS_DRIVE_PREFIX_RE.test(trimmedRel)
+    relativePath.startsWith('/') ||
+    relativePath.startsWith('\\') ||
+    WINDOWS_DRIVE_PREFIX_RE.test(relativePath)
   ) {
     return {
       ok: false,
@@ -156,7 +87,7 @@ export function resolveAllowlistedUncPath(
     };
   }
 
-  const slashNormalizedRel = trimmedRel.replace(/\//g, '\\');
+  const slashNormalizedRel = relativePath.replace(/\//g, '\\');
   const rawSegments = slashNormalizedRel.split('\\');
   for (const segment of rawSegments) {
     if (segment === '..' || segment === '.') {

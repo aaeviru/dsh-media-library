@@ -9,7 +9,11 @@ import {
   classifyFsError,
   defaultUncFileProbe,
 } from '../../src/spike-service.ts';
-import type { MediaRootConfig } from '../../src/types.ts';
+import {
+  parseCanonicalUncRoot,
+  validateTargetSubdir,
+  type MediaRootConfig,
+} from '../../src/types.ts';
 import {
   normalizeCanonicalUncRoot,
   resolveAllowlistedUncPath,
@@ -115,6 +119,48 @@ describe('Host UNC Root & Path Containment (B1)', () => {
       if (!res.ok) {
         assert.equal(res.code, 'INVALID_RELATIVE_PATH');
       }
+    }
+  });
+
+  it('preserves leading and trailing spaces verbatim in relativePath without redirecting to sibling files', () => {
+    const plain = resolveAllowlistedUncPath(roots, DEFAULT_M1_ROOT_ID, 'clip.mp4');
+    const leadingSpace = resolveAllowlistedUncPath(roots, DEFAULT_M1_ROOT_ID, ' clip.mp4');
+    const nestedSpaces = resolveAllowlistedUncPath(roots, DEFAULT_M1_ROOT_ID, ' folder\\ clip.mp4 ');
+
+    assert.equal(plain.ok, true);
+    assert.equal(leadingSpace.ok, true);
+    assert.equal(nestedSpaces.ok, true);
+    if (plain.ok && leadingSpace.ok && nestedSpaces.ok) {
+      assert.equal(plain.resolvedUncPath, '\\\\SynologyNAS\\MediaLibrary\\clip.mp4');
+      assert.equal(leadingSpace.resolvedUncPath, '\\\\SynologyNAS\\MediaLibrary\\ clip.mp4');
+      assert.equal(leadingSpace.normalizedRelativePath, ' clip.mp4');
+      assert.notEqual(leadingSpace.resolvedUncPath, plain.resolvedUncPath);
+      assert.equal(nestedSpaces.resolvedUncPath, '\\\\SynologyNAS\\MediaLibrary\\ folder\\ clip.mp4 ');
+      assert.equal(nestedSpaces.normalizedRelativePath, ' folder\\ clip.mp4 ');
+    }
+
+    for (const badRel of ['\\a.mkv', '/a.mkv', '../a.mkv', 'Z:a.mkv']) {
+      const res = resolveAllowlistedUncPath(roots, DEFAULT_M1_ROOT_ID, badRel);
+      assert.equal(res.ok, false);
+      if (!res.ok) assert.equal(res.code, 'PATH_TRAVERSAL_REJECTED');
+    }
+  });
+
+  it('shares pure parseCanonicalUncRoot and validateTargetSubdir contracts from src/types.ts', () => {
+    assert.deepEqual(parseCanonicalUncRoot('  \\\\NAS\\Media\\  '), {
+      ok: true,
+      canonicalRoot: '\\\\NAS\\Media',
+    });
+    assert.equal(parseCanonicalUncRoot('Z:\\Media').ok, false);
+
+    assert.deepEqual(validateTargetSubdir('   '), { ok: true, normalized: '' });
+    assert.deepEqual(validateTargetSubdir(' Library/ Month '), { ok: true, normalized: 'Library/Month' });
+    assert.deepEqual(validateTargetSubdir('ingested\\2026'), { ok: true, normalized: 'ingested/2026' });
+
+    for (const invalid of ['../escape', '/abs', '\\abs', 'Z:\\dir', 'a//b', '.', 'a/./b', 'a/  /b', 'a/']) {
+      const res = validateTargetSubdir(invalid);
+      assert.equal(res.ok, false, `Expected validateTargetSubdir to reject: ${invalid}`);
+      if (!res.ok) assert.equal(res.code, 'INVALID_TARGET_SUBDIR');
     }
   });
 });
