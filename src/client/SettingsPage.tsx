@@ -78,6 +78,7 @@ function resolveValidationMessage(
     if (key === 'probeTimeoutMs') return t('settingsErr_outOfRange_probeTimeoutMs');
     return t('settingsErr_outOfRange');
   }
+  if (code === 'required') return t('settingsErr_required');
   if (code === 'invalidUrlProtocol') return t('settingsErr_invalidUrlProtocol');
   if (code === 'invalidUrlCredentials') return t('settingsErr_invalidUrlCredentials');
   if (code === 'invalidInteger') return t('settingsErr_invalidInteger');
@@ -302,6 +303,7 @@ export function SettingsPage({ view, form, t }: SettingsPageProps) {
       <div className={css.settingsHeader}>
         <h2 className={css.sectionTitle}>{t('settingsHeading')}</h2>
         <p className={css.subtitle}>{t('settingsSubtitle')}</p>
+        <p className={css.settingsHint}>{t('settingsDataDirNote')}</p>
       </div>
 
       {!editable ? (

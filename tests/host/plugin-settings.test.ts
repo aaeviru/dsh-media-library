@@ -109,22 +109,45 @@ describe('Pure Settings Model (B2 / B3 / B5)', () => {
     const draft = {
       ...baseline,
       backupRetentionCount: '21',
-      cmadbCookie: '  session=verify-secret  ',
+      cmadbCookie: 'session=verify-secret',
+      ingestionTargetSubdir: ' Library/ Month ',
       allowCrossDeviceCopy: true,
       probeTimeoutMs: '5000',
     };
     const touched = new Set<SettingsFieldKey>([
       'backupRetentionCount',
       'cmadbCookie',
+      'ingestionTargetSubdir',
       'allowCrossDeviceCopy',
       'probeTimeoutMs',
     ]);
 
     const ops = buildSettingsMutationOps(draft, baseline, touched, {});
     assert.deepEqual(ops, [
+      { op: 'set', path: ['ingestionTargetSubdir'], value: ' Library/ Month ' },
       { op: 'set', path: ['allowCrossDeviceCopy'], value: true },
       { op: 'set', path: ['cmadbCookie'], value: 'session=verify-secret' },
       { op: 'set', path: ['backupRetentionCount'], value: 21 },
+    ]);
+
+    const leadingSpaceOps = buildSettingsMutationOps(
+      { ...baseline, ingestionTargetSubdir: ' ingested' },
+      baseline,
+      new Set<SettingsFieldKey>(['ingestionTargetSubdir']),
+      {},
+    );
+    assert.deepEqual(leadingSpaceOps, [
+      { op: 'set', path: ['ingestionTargetSubdir'], value: ' ingested' },
+    ]);
+
+    const clearSubdirOps = buildSettingsMutationOps(
+      { ...baseline, ingestionTargetSubdir: '   ' },
+      baseline,
+      new Set<SettingsFieldKey>(['ingestionTargetSubdir']),
+      {},
+    );
+    assert.deepEqual(clearSubdirOps, [
+      { op: 'set', path: ['ingestionTargetSubdir'], value: '' },
     ]);
   });
 
@@ -176,9 +199,12 @@ describe('Pure Settings Model (B2 / B3 / B5)', () => {
     assert.deepEqual(clearOverrideOps, [{ op: 'unset', path: ['cmadbCookie'] }]);
   });
 
-  it('validates URLs (protocol, host, no credentials, empty avWikiBaseUrl allowed) and strict integer ranges', () => {
-    const baseDraft = readSettingsDraft();
+  it('validates required uncRoot, strict http(s):// URLs (host, port, no credentials, empty avWikiBaseUrl allowed), and integer ranges', () => {
+    const baseDraft = readSettingsDraft({ uncRoot: '\\\\NAS\\MediaTest' });
     assert.deepEqual(validateSettingsDraft(baseDraft), {});
+
+    assert.equal(validateSettingsDraft({ ...baseDraft, uncRoot: '' }).uncRoot, 'required');
+    assert.equal(validateSettingsDraft({ ...baseDraft, uncRoot: '   ' }).uncRoot, 'required');
 
     assert.deepEqual(validateSettingsDraft({ ...baseDraft, avWikiBaseUrl: '' }), {});
 
@@ -201,6 +227,16 @@ describe('Pure Settings Model (B2 / B3 / B5)', () => {
     assert.equal(badUrls.cmadbBaseUrl, 'invalidUrlProtocol');
     assert.equal(badUrls.ppvdbBaseUrl, 'invalidUrlCredentials');
     assert.equal(badUrls.avWikiBaseUrl, 'invalidUrl');
+
+    const missingSlashesAndBadPort = validateSettingsDraft({
+      ...baseDraft,
+      cmadbBaseUrl: 'https:metadata.example',
+      ppvdbBaseUrl: 'https:/metadata.example',
+      avWikiBaseUrl: 'https://metadata.example:65536',
+    });
+    assert.equal(missingSlashesAndBadPort.cmadbBaseUrl, 'invalidUrlProtocol');
+    assert.equal(missingSlashesAndBadPort.ppvdbBaseUrl, 'invalidUrlProtocol');
+    assert.equal(missingSlashesAndBadPort.avWikiBaseUrl, 'invalidUrl');
 
     const emptyRequiredUrl = validateSettingsDraft({
       ...baseDraft,

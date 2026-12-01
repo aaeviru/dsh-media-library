@@ -26,6 +26,7 @@ export interface SettingsFieldDescriptor {
   readonly kind: SettingsFieldKind;
   readonly defaultValue: string | boolean;
   readonly unsetOnEmpty: boolean;
+  readonly required?: boolean;
   readonly allowEmptyUrl?: boolean;
   readonly min?: number;
   readonly max?: number;
@@ -44,6 +45,7 @@ export const SETTINGS_FIELDS: readonly SettingsFieldDescriptor[] = [
     kind: 'text',
     defaultValue: '',
     unsetOnEmpty: false,
+    required: true,
   },
   {
     key: 'stagingDir',
@@ -169,6 +171,7 @@ export type SettingsDraft = {
 };
 
 export type SettingsValidationCode =
+  | 'required'
   | 'invalidUrl'
   | 'invalidUrlProtocol'
   | 'invalidUrlCredentials'
@@ -216,12 +219,25 @@ export function validateSettingsDraft(
   const errors: Partial<Record<SettingsFieldKey, SettingsValidationCode>> = {};
 
   for (const field of SETTINGS_FIELDS) {
+    if (field.required && String(draft[field.key]).trim() === '') {
+      errors[field.key] = 'required';
+      continue;
+    }
+
     if (field.kind === 'url') {
       const trimmed = String(draft[field.key]).trim();
       if (trimmed === '') {
         if (!field.allowEmptyUrl) {
           errors[field.key] = 'invalidUrl';
         }
+        continue;
+      }
+      if (/\s/.test(trimmed)) {
+        errors[field.key] = 'invalidUrl';
+        continue;
+      }
+      if (!/^https?:\/\//i.test(trimmed)) {
+        errors[field.key] = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? 'invalidUrlProtocol' : 'invalidUrl';
         continue;
       }
       let parsed: URL;
@@ -310,18 +326,39 @@ export function buildSettingsMutationOps(
       continue;
     }
 
-    const next = String(draft[field.key]).trim();
-    const prev = String(baseline[field.key]).trim();
+    const rawNext = String(draft[field.key]);
+    const rawPrev = String(baseline[field.key]);
+    const nextBlank = rawNext.trim() === '';
+    const prevBlank = rawPrev.trim() === '';
 
-    if (field.unsetOnEmpty && next === '') {
-      if (prev !== '' || hasUserOverride) {
-        ops.push({ op: 'unset', path: [field.key] });
+    if (field.kind === 'url') {
+      const nextUrl = rawNext.trim();
+      const prevUrl = rawPrev.trim();
+      if (field.unsetOnEmpty && nextUrl === '') {
+        if (prevUrl !== '' || hasUserOverride) {
+          ops.push({ op: 'unset', path: [field.key] });
+        }
+        continue;
+      }
+      if (nextUrl !== prevUrl) {
+        ops.push({ op: 'set', path: [field.key], value: nextUrl });
       }
       continue;
     }
 
-    if (next !== prev) {
-      ops.push({ op: 'set', path: [field.key], value: next });
+    if (nextBlank) {
+      if (field.unsetOnEmpty) {
+        if (!prevBlank || hasUserOverride) {
+          ops.push({ op: 'unset', path: [field.key] });
+        }
+      } else if (!prevBlank) {
+        ops.push({ op: 'set', path: [field.key], value: '' });
+      }
+      continue;
+    }
+
+    if (rawNext !== rawPrev) {
+      ops.push({ op: 'set', path: [field.key], value: rawNext });
     }
   }
 
