@@ -23,49 +23,9 @@ interface SettingsPageProps extends PluginConfigViewProps {
   readonly t: Translate;
 }
 
-const GROUP_LABEL_KEY: Record<SettingsFieldGroup, MediaLibraryKey> = {
-  pathsIngestion: 'settingsGroup_pathsIngestion',
-  metadata: 'settingsGroup_metadata',
-  backupProbe: 'settingsGroup_backupProbe',
-};
-
-const FIELD_LABEL_KEY: Record<SettingsFieldKey, MediaLibraryKey> = {
-  uncRoot: 'settingsField_uncRoot_label',
-  stagingDir: 'settingsField_stagingDir_label',
-  ingestionTargetSubdir: 'settingsField_ingestionTargetSubdir_label',
-  ingestionAutoDateSubdir: 'settingsField_ingestionAutoDateSubdir_label',
-  allowCrossDeviceCopy: 'settingsField_allowCrossDeviceCopy_label',
-  nasBackupDir: 'settingsField_nasBackupDir_label',
-  tagstudioCopyPath: 'settingsField_tagstudioCopyPath_label',
-  cmadbBaseUrl: 'settingsField_cmadbBaseUrl_label',
-  ppvdbBaseUrl: 'settingsField_ppvdbBaseUrl_label',
-  avWikiBaseUrl: 'settingsField_avWikiBaseUrl_label',
-  cmadbCookie: 'settingsField_cmadbCookie_label',
-  ppvdbCookie: 'settingsField_ppvdbCookie_label',
-  autoDailyBackup: 'settingsField_autoDailyBackup_label',
-  backupRetentionCount: 'settingsField_backupRetentionCount_label',
-  preMigrateRetentionCount: 'settingsField_preMigrateRetentionCount_label',
-  probeTimeoutMs: 'settingsField_probeTimeoutMs_label',
-};
-
-const FIELD_HINT_KEY: Record<SettingsFieldKey, MediaLibraryKey> = {
-  uncRoot: 'settingsField_uncRoot_hint',
-  stagingDir: 'settingsField_stagingDir_hint',
-  ingestionTargetSubdir: 'settingsField_ingestionTargetSubdir_hint',
-  ingestionAutoDateSubdir: 'settingsField_ingestionAutoDateSubdir_hint',
-  allowCrossDeviceCopy: 'settingsField_allowCrossDeviceCopy_hint',
-  nasBackupDir: 'settingsField_nasBackupDir_hint',
-  tagstudioCopyPath: 'settingsField_tagstudioCopyPath_hint',
-  cmadbBaseUrl: 'settingsField_cmadbBaseUrl_hint',
-  ppvdbBaseUrl: 'settingsField_ppvdbBaseUrl_hint',
-  avWikiBaseUrl: 'settingsField_avWikiBaseUrl_hint',
-  cmadbCookie: 'settingsField_cmadbCookie_hint',
-  ppvdbCookie: 'settingsField_ppvdbCookie_hint',
-  autoDailyBackup: 'settingsField_autoDailyBackup_hint',
-  backupRetentionCount: 'settingsField_backupRetentionCount_hint',
-  preMigrateRetentionCount: 'settingsField_preMigrateRetentionCount_hint',
-  probeTimeoutMs: 'settingsField_probeTimeoutMs_hint',
-};
+const groupLabelKey = (group: SettingsFieldGroup): MediaLibraryKey => `settingsGroup_${group}`;
+const fieldLabelKey = (key: SettingsFieldKey): MediaLibraryKey => `settingsField_${key}_label`;
+const fieldHintKey = (key: SettingsFieldKey): MediaLibraryKey => `settingsField_${key}_hint`;
 
 function resolveValidationMessage(
   key: SettingsFieldKey,
@@ -76,13 +36,8 @@ function resolveValidationMessage(
     if (key === 'backupRetentionCount') return t('settingsErr_outOfRange_backupRetentionCount');
     if (key === 'preMigrateRetentionCount') return t('settingsErr_outOfRange_preMigrateRetentionCount');
     if (key === 'probeTimeoutMs') return t('settingsErr_outOfRange_probeTimeoutMs');
-    return t('settingsErr_outOfRange');
   }
-  if (code === 'required') return t('settingsErr_required');
-  if (code === 'invalidUrlProtocol') return t('settingsErr_invalidUrlProtocol');
-  if (code === 'invalidUrlCredentials') return t('settingsErr_invalidUrlCredentials');
-  if (code === 'invalidInteger') return t('settingsErr_invalidInteger');
-  return t('settingsErr_invalidUrl');
+  return t(`settingsErr_${code}`);
 }
 
 export function SettingsPage({ view, form, t }: SettingsPageProps) {
@@ -214,9 +169,9 @@ export function SettingsPage({ view, form, t }: SettingsPageProps) {
               onChange={(event) => updateField(field.key, event.target.checked)}
             />
             <span className={css.settingsCheckboxBody}>
-              <span className={css.fieldLabel}>{t(FIELD_LABEL_KEY[field.key])}</span>
+              <span className={css.fieldLabel}>{t(fieldLabelKey(field.key))}</span>
               <span id={hintId} className={css.settingsHint}>
-                {t(FIELD_HINT_KEY[field.key])}
+                {t(fieldHintKey(field.key))}
               </span>
             </span>
           </label>
@@ -226,27 +181,36 @@ export function SettingsPage({ view, form, t }: SettingsPageProps) {
 
     const stringValue = String(draft[field.key]);
     const describedBy = errorCode ? `${hintId} ${errorId}` : hintId;
+    const isSecret = field.kind === 'secret';
+    const revealed = isSecret && revealedSecrets.has(field.key);
+    const inputEl = (
+      <input
+        id={inputId}
+        type={isSecret && !revealed ? 'password' : 'text'}
+        autoComplete={isSecret ? 'off' : undefined}
+        inputMode={field.kind === 'number' ? 'numeric' : undefined}
+        className={cx(
+          css.control,
+          isSecret ? css.settingsSecretInput : css.controlFull,
+          Boolean(errorCode) && css.settingsInputError,
+        )}
+        data-testid={`settings-input-${field.key}`}
+        value={stringValue}
+        disabled={disabled}
+        aria-invalid={errorCode ? 'true' : undefined}
+        aria-describedby={describedBy}
+        onChange={(event) => updateField(field.key, event.target.value)}
+      />
+    );
 
-    if (field.kind === 'password') {
-      const revealed = revealedSecrets.has(field.key);
-      return (
-        <div key={field.key} className={css.settingsField}>
-          <label htmlFor={inputId} className={css.fieldLabel}>
-            {t(FIELD_LABEL_KEY[field.key])}
-          </label>
+    return (
+      <div key={field.key} className={css.settingsField}>
+        <label htmlFor={inputId} className={css.fieldLabel}>
+          {t(fieldLabelKey(field.key))}
+        </label>
+        {isSecret ? (
           <div className={css.settingsSecretRow}>
-            <input
-              id={inputId}
-              type={revealed ? 'text' : 'password'}
-              autoComplete="off"
-              className={cx(css.control, css.settingsSecretInput, Boolean(errorCode) && css.settingsInputError)}
-              data-testid={`settings-input-${field.key}`}
-              value={stringValue}
-              disabled={disabled}
-              aria-invalid={errorCode ? 'true' : undefined}
-              aria-describedby={describedBy}
-              onChange={(event) => updateField(field.key, event.target.value)}
-            />
+            {inputEl}
             <button
               type="button"
               className={cx(css.btn, css.btnSm)}
@@ -257,37 +221,9 @@ export function SettingsPage({ view, form, t }: SettingsPageProps) {
               {t(revealed ? 'settingsHideSecret' : 'settingsRevealSecret')}
             </button>
           </div>
-          <p id={hintId} className={css.settingsHint}>
-            {t(FIELD_HINT_KEY[field.key])}
-          </p>
-          {errorCode ? (
-            <p id={errorId} role="alert" data-testid={`settings-error-${field.key}`} className={css.settingsError}>
-              {resolveValidationMessage(field.key, errorCode, t)}
-            </p>
-          ) : null}
-        </div>
-      );
-    }
-
-    return (
-      <div key={field.key} className={css.settingsField}>
-        <label htmlFor={inputId} className={css.fieldLabel}>
-          {t(FIELD_LABEL_KEY[field.key])}
-        </label>
-        <input
-          id={inputId}
-          type="text"
-          inputMode={field.kind === 'number' ? 'numeric' : undefined}
-          className={cx(css.control, css.controlFull, Boolean(errorCode) && css.settingsInputError)}
-          data-testid={`settings-input-${field.key}`}
-          value={stringValue}
-          disabled={disabled}
-          aria-invalid={errorCode ? 'true' : undefined}
-          aria-describedby={describedBy}
-          onChange={(event) => updateField(field.key, event.target.value)}
-        />
+        ) : inputEl}
         <p id={hintId} className={css.settingsHint}>
-          {t(FIELD_HINT_KEY[field.key])}
+          {t(fieldHintKey(field.key))}
         </p>
         {errorCode ? (
           <p id={errorId} role="alert" data-testid={`settings-error-${field.key}`} className={css.settingsError}>
@@ -320,7 +256,7 @@ export function SettingsPage({ view, form, t }: SettingsPageProps) {
             data-testid={`settings-group-${group}`}
             className={css.settingsGroup}
           >
-            <h3 className={css.sectionTitle}>{t(GROUP_LABEL_KEY[group])}</h3>
+            <h3 className={css.sectionTitle}>{t(groupLabelKey(group))}</h3>
             <div className={css.settingsFieldGrid}>
               {groupFields.map((field) => renderField(field))}
             </div>

@@ -108,13 +108,21 @@ describe('Pure Settings Model (B2 / B3 / B5)', () => {
     const baseline = readSettingsDraft(base, base);
     const draft = {
       ...baseline,
+      uncRoot: '  \\\\NAS\\Media\\  ',
+      stagingDir: '  \\\\NAS\\Staging  ',
+      nasBackupDir: '  /backup/nas  ',
+      tagstudioCopyPath: '  /data/ts_library.sqlite  ',
       backupRetentionCount: '21',
-      cmadbCookie: 'session=verify-secret',
+      cmadbCookie: ' session=verify-secret ',
       ingestionTargetSubdir: ' Library/ Month ',
       allowCrossDeviceCopy: true,
       probeTimeoutMs: '5000',
     };
     const touched = new Set<SettingsFieldKey>([
+      'uncRoot',
+      'stagingDir',
+      'nasBackupDir',
+      'tagstudioCopyPath',
       'backupRetentionCount',
       'cmadbCookie',
       'ingestionTargetSubdir',
@@ -124,21 +132,23 @@ describe('Pure Settings Model (B2 / B3 / B5)', () => {
 
     const ops = buildSettingsMutationOps(draft, baseline, touched, {});
     assert.deepEqual(ops, [
-      { op: 'set', path: ['ingestionTargetSubdir'], value: ' Library/ Month ' },
+      { op: 'set', path: ['uncRoot'], value: '\\\\NAS\\Media' },
+      { op: 'set', path: ['stagingDir'], value: '\\\\NAS\\Staging' },
+      { op: 'set', path: ['ingestionTargetSubdir'], value: 'Library/Month' },
       { op: 'set', path: ['allowCrossDeviceCopy'], value: true },
-      { op: 'set', path: ['cmadbCookie'], value: 'session=verify-secret' },
+      { op: 'set', path: ['nasBackupDir'], value: '/backup/nas' },
+      { op: 'set', path: ['tagstudioCopyPath'], value: '/data/ts_library.sqlite' },
+      { op: 'set', path: ['cmadbCookie'], value: ' session=verify-secret ' },
       { op: 'set', path: ['backupRetentionCount'], value: 21 },
     ]);
 
-    const leadingSpaceOps = buildSettingsMutationOps(
-      { ...baseline, ingestionTargetSubdir: ' ingested' },
+    const noOpNormalizedOps = buildSettingsMutationOps(
+      { ...baseline, ingestionTargetSubdir: ' ingested ' },
       baseline,
       new Set<SettingsFieldKey>(['ingestionTargetSubdir']),
       {},
     );
-    assert.deepEqual(leadingSpaceOps, [
-      { op: 'set', path: ['ingestionTargetSubdir'], value: ' ingested' },
-    ]);
+    assert.deepEqual(noOpNormalizedOps, []);
 
     const clearSubdirOps = buildSettingsMutationOps(
       { ...baseline, ingestionTargetSubdir: '   ' },
@@ -199,12 +209,26 @@ describe('Pure Settings Model (B2 / B3 / B5)', () => {
     assert.deepEqual(clearOverrideOps, [{ op: 'unset', path: ['cmadbCookie'] }]);
   });
 
-  it('validates required uncRoot, strict http(s):// URLs (host, port, no credentials, empty avWikiBaseUrl allowed), and integer ranges', () => {
+  it('validates canonical uncRoot, relative targetSubdir, strict http(s):// URLs, and integer ranges', () => {
     const baseDraft = readSettingsDraft({ uncRoot: '\\\\NAS\\MediaTest' });
     assert.deepEqual(validateSettingsDraft(baseDraft), {});
 
     assert.equal(validateSettingsDraft({ ...baseDraft, uncRoot: '' }).uncRoot, 'required');
     assert.equal(validateSettingsDraft({ ...baseDraft, uncRoot: '   ' }).uncRoot, 'required');
+    assert.equal(validateSettingsDraft({ ...baseDraft, uncRoot: 'Z:\\MediaLibrary' }).uncRoot, 'invalidUncRoot');
+    assert.equal(validateSettingsDraft({ ...baseDraft, uncRoot: 'relative/path' }).uncRoot, 'invalidUncRoot');
+    assert.deepEqual(validateSettingsDraft({ ...baseDraft, uncRoot: '  \\\\NAS\\Media\\  ' }), {});
+
+    assert.deepEqual(validateSettingsDraft({ ...baseDraft, ingestionTargetSubdir: '' }), {});
+    assert.deepEqual(validateSettingsDraft({ ...baseDraft, ingestionTargetSubdir: '   ' }), {});
+    assert.deepEqual(validateSettingsDraft({ ...baseDraft, ingestionTargetSubdir: ' Library/ Month ' }), {});
+    for (const badSubdir of ['../escape', '/abs', 'Z:\\dir', 'a//b', '.']) {
+      assert.equal(
+        validateSettingsDraft({ ...baseDraft, ingestionTargetSubdir: badSubdir }).ingestionTargetSubdir,
+        'invalidTargetSubdir',
+        `Expected invalidTargetSubdir for ${badSubdir}`,
+      );
+    }
 
     assert.deepEqual(validateSettingsDraft({ ...baseDraft, avWikiBaseUrl: '' }), {});
 

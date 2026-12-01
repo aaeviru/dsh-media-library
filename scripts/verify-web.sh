@@ -688,6 +688,20 @@ try {
     true,
     "Save button must be disabled while URL validation errors exist",
   );
+  await page.fill("[data-testid=\"settings-input-uncRoot\"]", "Z:\\MediaBad");
+  await page.locator("[data-testid=\"settings-error-uncRoot\"]").waitFor({ timeout: 5000 });
+  assert.equal(
+    await page.locator("[data-testid=\"settings-save-btn\"]").isDisabled(),
+    true,
+    "Save button must be disabled when uncRoot is a mapped drive letter",
+  );
+  await page.fill("[data-testid=\"settings-input-ingestionTargetSubdir\"]", "../escape");
+  await page.locator("[data-testid=\"settings-error-ingestionTargetSubdir\"]").waitFor({ timeout: 5000 });
+  assert.equal(
+    await page.locator("[data-testid=\"settings-save-btn\"]").isDisabled(),
+    true,
+    "Save button must be disabled when ingestionTargetSubdir contains traversal",
+  );
   await page.fill("[data-testid=\"settings-input-uncRoot\"]", "   ");
   await page.locator("[data-testid=\"settings-error-uncRoot\"]").waitFor({ timeout: 5000 });
   assert.equal(
@@ -705,6 +719,7 @@ try {
   );
   await page.locator("[data-testid=\"settings-error-cmadbBaseUrl\"]").waitFor({ state: "detached", timeout: 5000 });
   await page.locator("[data-testid=\"settings-error-uncRoot\"]").waitFor({ state: "detached", timeout: 5000 });
+  await page.locator("[data-testid=\"settings-error-ingestionTargetSubdir\"]").waitFor({ state: "detached", timeout: 5000 });
   assert.equal(
     fs.readFileSync(cordisPatchPath, "utf8"),
     patchBeforeCancel,
