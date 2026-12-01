@@ -575,7 +575,7 @@ export function compareTagStudioCandidates(
 
         const pathRows = db.prepare('SELECT path FROM entries').all() as Array<{ path: string }>
         for (const r of pathRows) {
-          const norm = normalizePath(String(r.path ?? '').trim())
+          const norm = normalizePath(String(r.path ?? ''))
           const isRel =
             norm.ok &&
             norm.path.length > 0 &&
@@ -1107,7 +1107,7 @@ export function inventoryTagStudioDatabase(
     for (const row of entryRows) {
       const entryId = Number(row.id)
       const rawPath = String(row.path ?? '')
-      const normPath = normalizePath(rawPath.trim())
+      const normPath = normalizePath(rawPath)
       const isRelative =
         normPath.ok &&
         normPath.path.length > 0 &&

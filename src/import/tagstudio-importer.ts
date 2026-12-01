@@ -276,7 +276,7 @@ function prepareScopedForceReimport(
   // 1. Collect incoming non-sidecar normalized relative paths under `rootId` to detect collisions with non-TagStudio rows.
   const incomingPaths = new Set<string>()
   for (const entry of sourceEntries) {
-    const normRel = normalizePath(String(entry.path ?? '').trim())
+    const normRel = normalizePath(String(entry.path ?? ''))
     if (!normRel.ok || normRel.path.length === 0 || normRel.path.startsWith('/') || /^[A-Za-z]:/.test(normRel.path)) continue
     const uncRes = normalizePath(canonicalUncRoot, normRel.path)
     if (!uncRes.ok) continue
@@ -974,7 +974,7 @@ export async function importTagStudioDatabase(
       for (const entry of sourceSnapshot.entries) {
         const srcEntryId = Number(entry.id)
         const rawPath = String(entry.path ?? '')
-        const normRel = normalizePath(rawPath.trim())
+        const normRel = normalizePath(rawPath)
 
         if (
           !normRel.ok ||

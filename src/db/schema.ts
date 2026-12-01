@@ -439,8 +439,22 @@ export const V8_CANONICAL_SLASH_PATHS_MIGRATION: SchemaMigration = {
     const updateRootStmt = db.prepare('UPDATE media_roots SET canonical_unc_root = ? WHERE id = ?')
     for (const row of roots) {
       const raw = String(row.canonical_unc_root)
-      const norm = normalizePath(raw.trim())
-      if (norm.ok && norm.path !== raw) {
+      const trimmed = raw.trim()
+      let norm = normalizePath(trimmed)
+      if (!norm.ok) {
+        // Legacy pre-v8 parseCanonicalUncRoot filtered empty interior segments (e.g. \\NAS\\Media).
+        const collapsed = trimmed
+          .replace(/\\/g, '/')
+          .replace(/^\/\/\?\/unc\//i, '//')
+          .replace(/^(\/\/)(.*)$/, (_m, p: string, rest: string) => p + rest.replace(/\/+/g, '/').replace(/\/+$/, ''))
+        norm = normalizePath(collapsed)
+      }
+      if (!norm.ok || !norm.path.startsWith('//')) {
+        throw new Error(
+          `Schema v8 path normalization aborted: media_roots(${row.id}) has invalid canonical_unc_root "${raw}"`,
+        )
+      }
+      if (norm.path !== raw) {
         updateRootStmt.run(norm.path, row.id)
       }
     }

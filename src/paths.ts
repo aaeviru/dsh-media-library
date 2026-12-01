@@ -67,6 +67,9 @@ export function normalizePath(...parts: readonly string[]): NormalizePathResult 
     if (lower0 === '//?/unc') {
       return { ok: false, code: 'INVALID_PATH', message: `UNC path must include both server and share name: ${raw0}` };
     }
+    if ((lower0.startsWith('//?/') && !lower0.startsWith('//?/unc/')) || lower0.startsWith('//./') || lower0 === '//?' || lower0 === '//.') {
+      return { ok: false, code: 'INVALID_PATH', message: `Device or extended non-UNC path is not a valid UNC root: ${raw0}` };
+    }
     let body = lower0.startsWith('//?/unc/') ? p0.slice('//?/unc/'.length) : p0.slice(2);
     if (body.startsWith('/')) {
       return { ok: false, code: 'INVALID_PATH', message: `Invalid extra leading slash in UNC path: ${raw0}` };
@@ -79,6 +82,9 @@ export function normalizePath(...parts: readonly string[]): NormalizePathResult 
     if (!appended.ok) return appended;
     if (segments.length < 2) {
       return { ok: false, code: 'INVALID_PATH', message: `UNC path must include both server and share name: ${raw0}` };
+    }
+    if (segments[0]!.includes(':') || segments[1]!.includes(':')) {
+      return { ok: false, code: 'INVALID_PATH', message: `UNC server and share names must not contain colons: ${raw0}` };
     }
   } else if (WINDOWS_DRIVE_PREFIX_RE.test(p0)) {
     if (p0[2] !== '/') {
@@ -112,7 +118,13 @@ export function normalizePath(...parts: readonly string[]): NormalizePathResult 
 
   for (let i = 1; i < parts.length; i++) {
     const raw = parts[i]!;
-    if (raw === '') continue;
+    if (raw === '') {
+      return {
+        ok: false,
+        code: 'INVALID_PATH',
+        message: 'Relative path part must not be empty.',
+      };
+    }
     if (raw.trim().length === 0) {
       return { ok: false, code: 'INVALID_PATH', message: 'Path segment must not be whitespace-only.' };
     }

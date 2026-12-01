@@ -732,10 +732,13 @@ export class MediaLibrarySpikeService {
     const activeUncRoot =
       normalizedRoot.ok && normalizedRoot.path.startsWith('//') ? normalizedRoot.path : rawUncRoot;
 
-    const defaultTagStudioSourcePath =
+    const rawTagStudioSourcePath =
       override?.tagstudioCopyPath?.trim() ||
       this.readConfiguredTagStudioCopyPath().trim() ||
       '';
+    const normTagStudioPath = rawTagStudioSourcePath ? normalizePath(rawTagStudioSourcePath) : null;
+    const defaultTagStudioSourcePath =
+      normTagStudioPath && normTagStudioPath.ok ? normTagStudioPath.path : rawTagStudioSourcePath;
 
     const roots: readonly MediaRootConfig[] =
       this.explicitRoots ??

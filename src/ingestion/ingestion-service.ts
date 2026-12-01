@@ -839,7 +839,7 @@ export async function ensureManifestForStagingFile(
   }
 
   const existingIndexed = db
-    .prepare('SELECT * FROM ingestion_manifests WHERE LOWER(temp_path) = LOWER(?) LIMIT 1')
+    .prepare('SELECT * FROM ingestion_manifests WHERE temp_path = ? LIMIT 1')
     .get(tempPath) as Record<string, unknown> | undefined;
   if (existingIndexed) {
     return mapManifestRow(existingIndexed);

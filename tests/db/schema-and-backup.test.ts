@@ -291,6 +291,7 @@ describe('Local SQLite Schema, Migration Runner & Backup/Restore (Issue #3 B1, B
         INSERT INTO media_roots (id, name, canonical_unc_root, enabled, created_at)
         VALUES
           ('nas-main', 'NAS Main', '\\\\SynologyNAS\\Media\\', 1, '2026-11-15T00:00:00Z'),
+          ('nas-dup', 'NAS Dup', '\\\\SynologyNAS\\\\MediaDup\\\\', 1, '2026-11-15T00:00:00Z'),
           ('nas-ext', 'NAS Ext', '\\\\?\\UNC\\ArchiveNAS\\Share\\Sub\\', 1, '2026-11-15T00:00:00Z');
 
         INSERT INTO media_files (id, root_id, relative_path, filename, extension, status, revision)
@@ -338,6 +339,7 @@ describe('Local SQLite Schema, Migration Runner & Backup/Restore (Issue #3 B1, B
           .all() as Array<{ id: string; canonical_unc_root: string }>
       ).map(r => ({ ...r }))
       assert.deepEqual(roots, [
+        { id: 'nas-dup', canonical_unc_root: '//SynologyNAS/MediaDup' },
         { id: 'nas-ext', canonical_unc_root: '//ArchiveNAS/Share/Sub' },
         { id: 'nas-main', canonical_unc_root: '//SynologyNAS/Media' },
       ])

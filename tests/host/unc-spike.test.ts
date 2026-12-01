@@ -50,16 +50,11 @@ describe('Unified Pure Path Normalization & Containment (Issue #84)', () => {
     });
     assert.deepEqual(normalizePath('/', 'tmp', 'clip.mp4'), { ok: true, path: '/tmp/clip.mp4' });
 
-    // Relative paths & empty part skipping
+    // Relative paths & empty first part (optional subdir)
     assert.deepEqual(normalizePath(''), { ok: true, path: '' });
-    assert.deepEqual(normalizePath('', ''), { ok: true, path: '' });
     assert.deepEqual(normalizePath('', '2026/12', 'clip.mp4'), {
       ok: true,
       path: '2026/12/clip.mp4',
-    });
-    assert.deepEqual(normalizePath('ingested', '', 'clip.mp4'), {
-      ok: true,
-      path: 'ingested/clip.mp4',
     });
     assert.deepEqual(normalizePath('ingested\\2026'), { ok: true, path: 'ingested/2026' });
   });
@@ -98,6 +93,10 @@ describe('Unified Pure Path Normalization & Containment (Issue #84)', () => {
       ['//?/UNC/'],
       ['//?/UNC/OnlyServer'],
       ['//?/UNC//Server/Share'],
+      ['//?/C:/Media'],
+      ['\\\\?\\C:\\Media'],
+      ['//./PhysicalDrive0'],
+      ['//SynologyNAS/C:/Media'],
       ['//SynologyNAS//Media'],
       ['//SynologyNAS/Media//'],
       ['//SynologyNAS/   /Media'],
@@ -108,6 +107,9 @@ describe('Unified Pure Path Normalization & Containment (Issue #84)', () => {
       ['a/'],
       ['a/   /b'],
       ['//SynologyNAS/Media\0Library'],
+      ['', ''],
+      ['ingested', '', 'clip.mp4'],
+      ['//SynologyNAS/Media', ''],
       ['//SynologyNAS/Media', '   '],
       ['//SynologyNAS/Media', 'movies\\bad\0file.mkv'],
       ['//SynologyNAS/Media', 'movies\\\\double-slash.mkv'],
