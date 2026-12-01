@@ -12,6 +12,8 @@ When adding a guard that refuses to overwrite or destroy user-managed data (such
 
 When a helper enforces a Host security invariant (such as `stagingDir` or allowlisted `media_roots` containment) and is callable from both RPC and internal code/tests, require the boundary input unconditionally. Do not skip validation when an optional parameter is `undefined`.
 
-## 3. Preserve Raw Filenames & Relative Paths
+## 3. Filesystem vs Config Path Contract
 
-Use `.trim()` only to test whether a user-supplied filename or relative path is blank. Keep the raw string verbatim when splitting segments, resolving paths, or matching files so leading/trailing spaces cannot silently redirect operations to a sibling file.
+Distinguish filesystem relative paths from user-edited configuration paths:
+- **Filesystem filenames & relative paths** (`media_files.relative_path`, staging `relativePath`): preserve the raw string verbatim when splitting segments, resolving paths, or matching files; use `.trim()` only to test whether the input is blank so leading/trailing spaces cannot silently redirect operations to a sibling file.
+- **User-edited config directory & subdir paths** (`uncRoot`, `stagingDir`, `nasBackupDir`, `tagstudioCopyPath`, `ingestionTargetSubdir`): trim outer whitespace and validate at the config boundary using shared pure helpers (`parseCanonicalUncRoot`, `validateTargetSubdir`).

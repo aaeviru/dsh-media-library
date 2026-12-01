@@ -495,6 +495,135 @@ export function parseIsoYearMonth(
   return { year: match[1]!, month: match[2]! };
 }
 
+const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:/;
+
+/**
+ * Pure Host/Client shared parser for canonical Windows UNC roots
+ * (`\\server\share`, `\\server\share\subpath`, or `\\?\UNC\server\share...`).
+ * Trims outer whitespace, rejects drive letters, traversal segments, and empty/NUL inputs.
+ */
+export function parseCanonicalUncRoot(rawRoot: string): {
+  readonly ok: true;
+  readonly canonicalRoot: string;
+} | {
+  readonly ok: false;
+  readonly code: 'INVALID_UNC_ROOT';
+  readonly message: string;
+} {
+  const trimmed = rawRoot.trim();
+  if (!trimmed || trimmed.includes('\0')) {
+    return {
+      ok: false,
+      code: 'INVALID_UNC_ROOT',
+      message: 'UNC root must not be empty or contain NUL characters.',
+    };
+  }
+
+  const slashNormalized = trimmed.replace(/\//g, '\\');
+  if (WINDOWS_DRIVE_PREFIX_RE.test(slashNormalized)) {
+    return {
+      ok: false,
+      code: 'INVALID_UNC_ROOT',
+      message: `Mapped drive letters are not allowed as canonical UNC roots: ${rawRoot}`,
+    };
+  }
+
+  let body = '';
+  let prefix = '\\\\';
+  if (slashNormalized.toUpperCase().startsWith('\\\\?\\UNC\\')) {
+    prefix = '\\\\?\\UNC\\';
+    body = slashNormalized.slice('\\\\?\\UNC\\'.length);
+  } else if (slashNormalized.startsWith('\\\\')) {
+    prefix = '\\\\';
+    body = slashNormalized.slice(2);
+  } else {
+    return {
+      ok: false,
+      code: 'INVALID_UNC_ROOT',
+      message: `Root path must start with a Windows UNC prefix (\\\\server\\share): ${rawRoot}`,
+    };
+  }
+
+  if (body.startsWith('\\')) {
+    return {
+      ok: false,
+      code: 'INVALID_UNC_ROOT',
+      message: `Invalid extra leading backslashes in UNC root: ${rawRoot}`,
+    };
+  }
+
+  const rawSegments = body.split('\\').filter((seg) => seg.length > 0);
+  if (rawSegments.length < 2) {
+    return {
+      ok: false,
+      code: 'INVALID_UNC_ROOT',
+      message: `UNC root must include both server and share name (\\\\server\\share): ${rawRoot}`,
+    };
+  }
+
+  for (const seg of rawSegments) {
+    if (seg === '.' || seg === '..') {
+      return {
+        ok: false,
+        code: 'INVALID_UNC_ROOT',
+        message: `UNC root must not contain traversal segments (. or ..): ${rawRoot}`,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    canonicalRoot: `${prefix}${rawSegments.join('\\')}`,
+  };
+}
+
+/**
+ * Pure Host/Client shared validator for user-configured ingestion target subdirectories.
+ * Empty/whitespace-only input normalizes to `""` (root of `uncRoot`).
+ * Rejects NUL bytes, leading slashes, Windows drive prefixes, empty segments (`a//b`, trailing `/`), and `.`/`..`.
+ */
+export function validateTargetSubdir(raw: string): {
+  readonly ok: true;
+  readonly normalized: string;
+} | {
+  readonly ok: false;
+  readonly code: 'INVALID_TARGET_SUBDIR';
+  readonly message: string;
+} {
+  if (raw.includes('\0')) {
+    return {
+      ok: false,
+      code: 'INVALID_TARGET_SUBDIR',
+      message: 'Target subdirectory must not contain NUL characters.',
+    };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, normalized: '' };
+  }
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || WINDOWS_DRIVE_PREFIX_RE.test(trimmed)) {
+    return {
+      ok: false,
+      code: 'INVALID_TARGET_SUBDIR',
+      message: `Target subdirectory must be a relative path without leading slash or drive letter: ${raw}`,
+    };
+  }
+  const segments = trimmed.replace(/\\/g, '/').split('/');
+  const cleanSegments: string[] = [];
+  for (const seg of segments) {
+    const clean = seg.trim();
+    if (seg.length === 0 || clean.length === 0 || clean === '.' || clean === '..') {
+      return {
+        ok: false,
+        code: 'INVALID_TARGET_SUBDIR',
+        message: `Target subdirectory must not contain empty, '.', or '..' segments: ${raw}`,
+      };
+    }
+    cleanSegments.push(clean);
+  }
+  return { ok: true, normalized: cleanSegments.join('/') };
+}
+
 /**
  * Normalize a configured ingestion target subdirectory by trimming each path segment
  * and stripping empty / `.` / `..` segments. Idempotent and aligned with `unc-path.ts`.
