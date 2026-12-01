@@ -18,3 +18,5 @@
 - **Tag Hierarchy**: An acyclic directed graph (DAG) of parent-child relationships organizing tags into categories, where selecting a parent tag in search transitively matches media carrying the tag or any of its descendants.
 - **Tag Kind**: The structural role of a tag (`performer`, `seller`, `custom`, `builtin`, `studio`, `series`), orthogonal to its parent categories in the Tag Hierarchy.
 - **Staging Soft Delete**: Moving an unindexed video out of the Staging Folder into an isolated same-share `.trash` directory via atomic rename, removing its unindexed Manifest while recording an audit entry.
+- **Library Media Move**: Moving an indexed video file into a non-empty subdirectory under its allowlisted Media Root while preserving all bound tags, metadata, text fields, and legacy IDs.
+- **Library Media Soft Delete**: Moving an indexed video file into its allowlisted Media Root's `.trash` directory via no-overwrite rename and atomically removing its catalog row, bound tags, and linked ingestion manifests with a `mutation_log` audit entry.

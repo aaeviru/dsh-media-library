@@ -78,8 +78,8 @@ export function runMutation<T extends object>(
     return toMutationError(new Error('Refusing to write with foreign_keys disabled'))
   }
   const now = (options?.now ?? (() => new Date()))().toISOString()
-  db.exec('BEGIN IMMEDIATE;')
   try {
+    db.exec('BEGIN IMMEDIATE;')
     const { payload, result } = body({ db, now })
     const logged = db
       .prepare('INSERT INTO mutation_log (ts, action, payload_json, result) VALUES (?, ?, ?, ?)')
@@ -87,10 +87,12 @@ export function runMutation<T extends object>(
     db.exec('COMMIT;')
     return { ...result, ok: true, mutationId: Number(logged.lastInsertRowid) }
   } catch (error) {
-    try {
-      db.exec('ROLLBACK;')
-    } catch {
-      // Transaction may already have been rolled back by SQLite.
+    if (db.isTransaction) {
+      try {
+        db.exec('ROLLBACK;')
+      } catch {
+        // Transaction may already have been rolled back by SQLite.
+      }
     }
     return toMutationError(error)
   }

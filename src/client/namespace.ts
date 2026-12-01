@@ -6,6 +6,8 @@ import type {
   CreateBackupInput,
   CreateBackupResult,
   CreateTagInput,
+  DeleteMediaInput,
+  DeleteMediaResult,
   DeletePerformerAliasInput,
   DeletePerformerAliasResult,
   DeleteStagingFileInput,
@@ -29,6 +31,8 @@ import type {
   MergePreviewResult,
   MergeTagsInput,
   MergeTagsResult,
+  MoveMediaInput,
+  MoveMediaResult,
   NormalTagPreviewEntry,
   OpenStagingFileInput,
   OpsStatus,
@@ -66,6 +70,8 @@ export interface MediaLibraryNamespace {
   importTagStudioCopy: (input?: ImportTagStudioInput) => Promise<RemoteResult<ImportTagStudioResult>>;
   openMedia: (mediaId: string) => Promise<RemoteResult<MediaActionResult>>;
   revealMedia: (mediaId: string) => Promise<RemoteResult<MediaActionResult>>;
+  moveMedia: (input: MoveMediaInput) => Promise<RemoteResult<MoveMediaResult>>;
+  deleteMedia: (input: DeleteMediaInput) => Promise<RemoteResult<DeleteMediaResult>>;
   createTag: (input: CreateTagInput) => Promise<RemoteResult<TagMutationResult>>;
   renameTag: (input: RenameTagInput) => Promise<RemoteResult<TagMutationResult>>;
   addAlias: (input: AliasInput) => Promise<RemoteResult<TagMutationResult>>;
