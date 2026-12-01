@@ -6,7 +6,7 @@ export { Config } from './config.ts';
 export { MediaLibraryRemote } from './remote.ts';
 export { MediaLibrarySpikeService } from './spike-service.ts';
 export * from './types.ts';
-export * from './unc-path.ts';
+export * from './paths.ts';
 
 export const name = 'dsh-media-library';
 export const inject = ['typert'];

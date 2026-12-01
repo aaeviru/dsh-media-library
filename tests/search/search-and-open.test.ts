@@ -201,7 +201,7 @@ describe('M2 Read-Only Search, Keyset Pagination, Native Open & 10k/100k Benchma
     if (openOk.ok) {
       assert.equal(
         openOk.resolvedUncPath,
-        '\\\\SynologyNAS\\Media\\中文目录\\2026-10-15_ABP-909 特辑.mp4',
+        '//SynologyNAS/Media/中文目录/2026-10-15_ABP-909 特辑.mp4',
       )
     }
     assert.equal(openedPaths.length, 1)

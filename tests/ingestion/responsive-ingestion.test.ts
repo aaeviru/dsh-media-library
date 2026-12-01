@@ -15,8 +15,8 @@ function fixture(overrides: Partial<IngestionFileOps> = {}, options: Partial<Spi
   const staging = path.join(dir, 'temp');
   const target = path.join(dir, 'ingested');
   fs.mkdirSync(staging);
-  const map = (p: string) => p.startsWith('\\\\NAS\\MediaTest')
-    ? path.join(dir, p.slice('\\\\NAS\\MediaTest'.length).replaceAll('\\', '/')) : p;
+  const map = (p: string) => p.startsWith('//NAS/MediaTest')
+    ? path.join(dir, p.slice('//NAS/MediaTest'.length)) : p;
   const ops: IngestionFileOps = {
     exists: p => defaultIngestionFileOps.exists(map(p)),
     statSize: p => defaultIngestionFileOps.statSize(map(p)),
@@ -192,7 +192,7 @@ for (const fault of ['beginning', 'middle', 'end', 'short', 'error', 'match'] as
       readRange(p, offset, length) {
         reads.push({ path: p, offset, length });
         const buf = Buffer.alloc(length, 1);
-        if (p.startsWith('\\\\')) {
+        if (p.startsWith('//')) {
           if (fault === 'error') throw new Error('network read failed');
           if (fault === 'short') return buf.subarray(0, length - 1);
           if ((fault === 'beginning' && offset === 0) || (fault === 'middle' && offset > 0 && offset < size / 2) || (fault === 'end' && offset > size / 2)) buf[0] = 2;
@@ -209,7 +209,7 @@ for (const fault of ['beginning', 'middle', 'end', 'short', 'error', 'match'] as
     assert.equal((await f.service.searchMedia({})).items.length, fault === 'match' ? 1 : 0);
     assert.ok(reads.reduce((sum, read) => sum + read.length, 0) <= 6 * 1024 ** 2);
     if (fault === 'match') {
-      assert.deepEqual(reads.filter(r => !r.path.startsWith('\\\\')).map(r => [r.offset, r.length]), [
+      assert.deepEqual(reads.filter(r => !r.path.startsWith('//')).map(r => [r.offset, r.length]), [
         [0, 1048576], [1610088448, 1048576], [3220176896, 1048576],
       ]);
       assert.equal(reads.reduce((sum, read) => sum + read.length, 0), 6291456);
@@ -258,7 +258,7 @@ test('30-second warning keeps exclusion and reviewed inputs; phase progress rese
   let moved = false;
   const f = fixture({
     async rename(a, b) { rename.enter(); await rename.pending; await defaultIngestionFileOps.rename(f.map(a), f.map(b)); moved = true; },
-    async exists(p) { if (moved && p.startsWith('\\\\')) { verify.enter(); await verify.pending; } return defaultIngestionFileOps.exists(f.map(p)); },
+    async exists(p) { if (moved && p.startsWith('//')) { verify.enter(); await verify.pending; } return defaultIngestionFileOps.exists(f.map(p)); },
   }, { now: () => clock });
   const item = await f.prepare();
   const other = await f.prepare('other.mp4');
@@ -293,7 +293,7 @@ for (const operation of ['probe', 'copy', 'hash', 'reconcile-read'] as const) {
     let armed = false;
     const wait = async () => { if (armed) { armed = false; g.enter(); await g.pending; } };
     const f = fixture({
-      async exists(p) { if (operation === 'probe' && p.startsWith('\\\\')) await wait(); return defaultIngestionFileOps.exists(f.map(p)); },
+      async exists(p) { if (operation === 'probe' && p.startsWith('//')) await wait(); return defaultIngestionFileOps.exists(f.map(p)); },
       async rename(a, b) {
         if (operation === 'copy' || operation === 'hash' || operation === 'reconcile-read') throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
         await defaultIngestionFileOps.rename(f.map(a), f.map(b));

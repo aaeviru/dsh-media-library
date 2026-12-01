@@ -31,7 +31,7 @@ export async function runImportCli(argv: readonly string[]): Promise<number> {
   let sourceDbPath = ''
   let targetDbPath: string | undefined
   let rootId = 'nas-main'
-  let canonicalUncRoot = '\\\\NAS\\Media'
+  let canonicalUncRoot = '//NAS/Media'
   let mediaRootDir: string | undefined
   let force = false
   let sanitize = false

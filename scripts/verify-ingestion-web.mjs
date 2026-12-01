@@ -344,7 +344,7 @@ export async function verifyIngestionWeb(page) {
   await page.waitForFunction(() => !document.querySelector('[data-testid="ingestion-busy"]'));
   assert.equal(fs.existsSync(path.join(staging, 'issue30-slow.mp4')), false);
   assert.equal(fs.existsSync(path.join(staging, 'issue30-other.mp4')), true, 'rejected work was never queued');
-  assert.equal(fs.existsSync(path.join(work, '\\\\NAS\\MediaTest\\ingested\\2024\\08\\issue30-slow.mp4')), true);
+  assert.equal(fs.existsSync(path.join(work, 'nas-share/ingested/2024/08/issue30-slow.mp4')), true);
 
   await page.getByTestId('toggle-ingestion-panel-btn').click();
   console.log('Issue #30 cold-install E2E: actual task, busy feedback, frozen inputs, other-item review, navigation/reload, 30s warning, disconnected-operation completion: PASS (controlled local rename; no Windows/SMB claim)');

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { normalizePath } from '../paths.ts';
 import {
-  computeIngestionTargetRelativePath,
   normalizeTagName,
+  parseIsoYearMonth,
   type IngestionManifest,
   type IngestionTask,
   type ManifestPerformerPreview,
@@ -313,7 +314,7 @@ export function IngestionPanel({
     for (const m of manifests) {
       byManifestId.set(m.id, m);
       if (m.state !== 'indexed') {
-        const key = m.filename.toLowerCase();
+        const key = m.filename;
         if (!unindexedByFilename.has(key)) {
           unindexedByFilename.set(key, m);
         }
@@ -322,7 +323,7 @@ export function IngestionPanel({
 
     // Show only files currently present in the temp staging folder (exclude already-moved history).
     // Never assign the same manifest ID to two different same-named files in distinct subfolders.
-    const stagedTempPaths = new Set(stagedFiles.map((f) => f.tempPath.toLowerCase()));
+    const stagedTempPaths = new Set(stagedFiles.map((f) => f.tempPath));
     const claimedManifestIds = new Set<number>();
     const list: UnifiedStagingEntry[] = [];
     for (const file of stagedFiles) {
@@ -333,12 +334,12 @@ export function IngestionPanel({
       if (!matched) {
         matched =
           manifests.find(
-            (m) => !claimedManifestIds.has(m.id) && m.tempPath.toLowerCase() === file.tempPath.toLowerCase(),
+            (m) => !claimedManifestIds.has(m.id) && m.tempPath === file.tempPath,
           ) ?? null;
       }
       if (!matched) {
-        const byName = unindexedByFilename.get(file.filename.toLowerCase());
-        if (byName && !claimedManifestIds.has(byName.id) && !stagedTempPaths.has(byName.tempPath.toLowerCase())) {
+        const byName = unindexedByFilename.get(file.filename);
+        if (byName && !claimedManifestIds.has(byName.id) && !stagedTempPaths.has(byName.tempPath)) {
           matched = byName;
         }
       }
@@ -371,12 +372,12 @@ export function IngestionPanel({
     const exact = entries.find((e) => e.key === selectedKey);
     if (exact) return exact;
     if (selectedKey.startsWith('f:')) {
-      const targetTempLower = selectedKey.slice(2).toLowerCase();
-      const byTemp = entries.find((e) => e.tempPath.toLowerCase() === targetTempLower);
+      const targetTemp = selectedKey.slice(2);
+      const byTemp = entries.find((e) => e.tempPath === targetTemp);
       if (byTemp) return byTemp;
-      const baseName = targetTempLower.split(/[\\/]/).pop() ?? '';
+      const baseName = targetTemp.split(/[\\/]/).pop() ?? '';
       if (baseName) {
-        return entries.find((e) => e.filename.toLowerCase() === baseName) ?? null;
+        return entries.find((e) => e.filename === baseName) ?? null;
       }
     }
     return null;
@@ -964,12 +965,20 @@ export function IngestionPanel({
                         selected.manifest.state === 'failed' ||
                         selected.manifest.state === 'indexed')
                         ? selected.targetRelativePath
-                        : computeIngestionTargetRelativePath({
-                            filename: selected.filename,
-                            targetSubdir,
-                            autoDateSubdir,
-                            mediaDate: activeDraft.mediaDate,
-                          })}
+                        : (() => {
+                            const cleanSubdir = targetSubdir.trim();
+                            if (!autoDateSubdir) {
+                              const r = normalizePath(cleanSubdir, selected.filename);
+                              return r.ok ? r.path : selected.targetRelativePath;
+                            }
+                            const parsed = parseIsoYearMonth(activeDraft.mediaDate);
+                            const now = new Date();
+                            const yyyyMm = parsed
+                              ? `${parsed.year}/${parsed.month}`
+                              : `${String(now.getFullYear()).padStart(4, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}`;
+                            const r = normalizePath(cleanSubdir, yyyyMm, selected.filename);
+                            return r.ok ? r.path : selected.targetRelativePath;
+                          })()}
                     </code>
                   </div>
                   {selected.manifest?.metadataSource ? (

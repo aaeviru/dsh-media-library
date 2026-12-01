@@ -23,8 +23,8 @@ export interface Config {
 
 export const Config = Schema.object({
   uncRoot: Schema.string()
-    .default('\\\\NAS\\MediaTest')
-    .description('Canonical Windows UNC root path for NAS media share (e.g. \\\\SynologyNAS\\Media\\Library).')
+    .default('//NAS/MediaTest')
+    .description('Canonical UNC root path for NAS media share (e.g. //SynologyNAS/Media/Library; backslashes are normalized to /).')
     .volatile(),
   tagstudioCopyPath: Schema.string()
     .default('')

@@ -201,9 +201,9 @@ describe('SettingsPage component', () => {
     expect(mutate).toHaveBeenCalledTimes(1);
     expect(mutate).toHaveBeenCalledWith(
       [
-        { op: 'set', path: ['uncRoot'], value: '\\\\NAS\\Updated' },
-        { op: 'set', path: ['stagingDir'], value: '\\\\NAS\\Staging' },
-        { op: 'set', path: ['ingestionTargetSubdir'], value: 'Library/Month' },
+        { op: 'set', path: ['uncRoot'], value: '//NAS/Updated' },
+        { op: 'set', path: ['stagingDir'], value: '//NAS/Staging' },
+        { op: 'set', path: ['ingestionTargetSubdir'], value: 'Library/ Month' },
         { op: 'unset', path: ['avWikiBaseUrl'] },
         { op: 'unset', path: ['cmadbCookie'] },
       ],

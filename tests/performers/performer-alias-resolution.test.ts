@@ -45,8 +45,8 @@ function setupEnv(tmpDir: string) {
     { rootId: 'nas-main', label: 'NAS', canonicalUncRoot: '\\\\TestNAS\\Media', enabled: true },
   ];
   const mapUncToLocal = (p: string): string => {
-    if (p.startsWith('\\\\TestNAS\\Media')) {
-      const rel = p.slice('\\\\TestNAS\\Media'.length).replace(/^\\+/, '').replace(/\\/g, path.sep);
+    if (p.startsWith('//TestNAS/Media')) {
+      const rel = p.slice('//TestNAS/Media'.length).replace(/^\/+/, '');
       return path.join(targetDir, rel);
     }
     return p;

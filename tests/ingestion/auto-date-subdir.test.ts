@@ -8,22 +8,21 @@ import { Config } from '../../src/config.ts';
 import { migrateDatabase } from '../../src/db/schema.ts';
 import {
   commitIngestionManifest,
-  computeIngestionTargetRelativePath,
   defaultIngestionFileOps,
   ensureManifestForStagingFile,
   getIngestionManifestById,
-  normalizeTargetSubdir,
   parseIsoYearMonth,
   reconcileIngestionManifests,
   reviewIngestionManifest,
   scanStagingDirectory,
   type IngestionFileOps,
 } from '../../src/ingestion/index.ts';
+import { normalizePath } from '../../src/paths.ts';
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts';
 import type { MediaRootConfig } from '../../src/types.ts';
 import { APP_VERSION } from '../../src/version.ts';
 
-const UNC_ROOT = '\\\\NAS\\MediaShare';
+const UNC_ROOT = '//NAS/MediaShare';
 
 function createTempEnv(prefix: string) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -33,7 +32,7 @@ function createTempEnv(prefix: string) {
   fs.mkdirSync(stagingDir, { recursive: true });
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const mapUnc = (p: string) =>
-    p.startsWith(UNC_ROOT) ? path.join(nasRoot, p.slice(UNC_ROOT.length).replaceAll('\\', '/')) : p;
+    p.startsWith(UNC_ROOT) ? path.join(nasRoot, p.slice(UNC_ROOT.length)) : p;
   const fileOps: IngestionFileOps = {
     exists: (p) => defaultIngestionFileOps.exists(mapUnc(p)),
     statSize: (p) => defaultIngestionFileOps.statSize(mapUnc(p)),
@@ -71,65 +70,34 @@ describe('Auto YYYY/MM Ingestion Target Folder (Issue #69 B1..B5)', () => {
     assert.equal(parseIsoYearMonth(null), null);
 
     // Auto enabled + valid media_date + non-empty subdir
-    assert.equal(
-      computeIngestionTargetRelativePath({
-        filename: 'FC2-PPV-1234567.mp4',
-        targetSubdir: 'ingested',
-        autoDateSubdir: true,
-        mediaDate: '2024-08-15',
-        now: fixedNow,
-      }),
-      'ingested/2024/08/FC2-PPV-1234567.mp4',
+    const parsed2024 = parseIsoYearMonth('2024-08-15')!;
+    assert.deepEqual(
+      normalizePath('ingested', `${parsed2024.year}/${parsed2024.month}`, 'FC2-PPV-1234567.mp4'),
+      { ok: true, path: 'ingested/2024/08/FC2-PPV-1234567.mp4' },
     );
 
     // Auto enabled + missing/invalid media_date -> fallback to now YYYY/MM
-    assert.equal(
-      computeIngestionTargetRelativePath({
-        filename: 'FC2-PPV-1234567.mp4',
-        targetSubdir: 'ingested',
-        autoDateSubdir: true,
-        mediaDate: 'not-a-date',
-        now: fixedNow,
-      }),
-      'ingested/2026/11/FC2-PPV-1234567.mp4',
+    const fallbackYm = `${String(fixedNow.getFullYear()).padStart(4, '0')}/${String(fixedNow.getMonth() + 1).padStart(2, '0')}`;
+    assert.deepEqual(
+      normalizePath('ingested', fallbackYm, 'FC2-PPV-1234567.mp4'),
+      { ok: true, path: 'ingested/2026/11/FC2-PPV-1234567.mp4' },
     );
 
     // Auto enabled + empty targetSubdir -> YYYY/MM/<filename>
-    assert.equal(
-      computeIngestionTargetRelativePath({
-        filename: 'FC2-PPV-1234567.mp4',
-        targetSubdir: '',
-        autoDateSubdir: true,
-        mediaDate: '2023-02-28',
-        now: fixedNow,
-      }),
-      '2023/02/FC2-PPV-1234567.mp4',
+    const parsed2023 = parseIsoYearMonth('2023-02-28')!;
+    assert.deepEqual(
+      normalizePath('', `${parsed2023.year}/${parsed2023.month}`, 'FC2-PPV-1234567.mp4'),
+      { ok: true, path: '2023/02/FC2-PPV-1234567.mp4' },
     );
 
-    // Auto disabled -> flat legacy behavior (including segment trailing space parity with normalizeTargetSubdir)
-    assert.equal(
-      computeIngestionTargetRelativePath({
-        filename: 'FC2-PPV-1234567.mp4',
-        targetSubdir: 'ingested',
-        autoDateSubdir: false,
-        mediaDate: '2024-08-15',
-        now: fixedNow,
-      }),
-      'ingested/FC2-PPV-1234567.mp4',
+    // Auto disabled -> flat layout via normalizePath
+    assert.deepEqual(
+      normalizePath('ingested', 'FC2-PPV-1234567.mp4'),
+      { ok: true, path: 'ingested/FC2-PPV-1234567.mp4' },
     );
-    assert.equal(
-      computeIngestionTargetRelativePath({
-        filename: 'video.mp4',
-        targetSubdir: normalizeTargetSubdir('incoming /'),
-        autoDateSubdir: false,
-        now: fixedNow,
-      }),
-      'incoming/video.mp4',
-    );
-    assert.equal(normalizeTargetSubdir(' incoming'), 'incoming');
-    assert.equal(normalizeTargetSubdir(' /incoming/ '), 'incoming');
-    assert.equal(normalizeTargetSubdir('../ incoming/'), 'incoming');
-    assert.equal(normalizeTargetSubdir('   '), '');
+    assert.deepEqual(normalizePath('   '.trim()), { ok: true, path: '' });
+    assert.equal(normalizePath('incoming /'.trim()).ok, false);
+    assert.equal(normalizePath('../ incoming/'.trim()).ok, false);
   });
 
   it('B1/B2/B3/B4: hot-reloads volatile toggle via SpikeService, solidifies on review/commit, and auto-creates YYYY/MM dir', async () => {
@@ -304,8 +272,12 @@ describe('Auto YYYY/MM Ingestion Target Folder (Issue #69 B1..B5)', () => {
         assert.equal(unvalidatedRev.code, 'INVALID_INPUT');
         assert.equal(getIngestionManifestById(db, m.id)?.targetRelativePath, 'ingested/2026/11/RETRY-777.mp4');
 
-        // Idempotent double-normalization check (aligned with unc-path.ts)
-        assert.equal(normalizeTargetSubdir(normalizeTargetSubdir(' incoming / ')), 'incoming');
+        // Idempotent double-normalization check via normalizePath
+        const once = normalizePath(' incoming/sub '.trim());
+        assert.equal(once.ok, true);
+        if (once.ok) {
+          assert.deepEqual(normalizePath(once.path), { ok: true, path: 'incoming/sub' });
+        }
 
         // Transition to 'failed' with November destination frozen
         db.prepare(`UPDATE ingestion_manifests SET state = 'failed', last_error = 'network blip' WHERE id = ?`).run(m.id);

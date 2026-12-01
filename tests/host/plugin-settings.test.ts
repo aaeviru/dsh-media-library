@@ -132,9 +132,9 @@ describe('Pure Settings Model (B2 / B3 / B5)', () => {
 
     const ops = buildSettingsMutationOps(draft, baseline, touched, {});
     assert.deepEqual(ops, [
-      { op: 'set', path: ['uncRoot'], value: '\\\\NAS\\Media' },
-      { op: 'set', path: ['stagingDir'], value: '\\\\NAS\\Staging' },
-      { op: 'set', path: ['ingestionTargetSubdir'], value: 'Library/Month' },
+      { op: 'set', path: ['uncRoot'], value: '//NAS/Media' },
+      { op: 'set', path: ['stagingDir'], value: '//NAS/Staging' },
+      { op: 'set', path: ['ingestionTargetSubdir'], value: 'Library/ Month' },
       { op: 'set', path: ['allowCrossDeviceCopy'], value: true },
       { op: 'set', path: ['nasBackupDir'], value: '/backup/nas' },
       { op: 'set', path: ['tagstudioCopyPath'], value: '/data/ts_library.sqlite' },
@@ -376,7 +376,7 @@ describe('Host Volatile Hot-Reload & Cookie Confidentiality (B4 / B5)', () => {
         assert.equal(ops2.nasBackupDir, path.join(tempDir, 'nas-archive'));
 
         const status = await remote.spikeStatus();
-        assert.equal(status.activeUncRoot, '\\\\NAS\\MediaB');
+        assert.equal(status.activeUncRoot, '//NAS/MediaB');
         assert.equal(status.ingestionTargetSubdir, 'sorted');
         assert.equal(status.ingestionAutoDateSubdir, false);
       } finally {
@@ -408,10 +408,10 @@ describe('Host Volatile Hot-Reload & Cookie Confidentiality (B4 / B5)', () => {
     let currentPpvdbCookie = 'ppvdb_secret=BETA_TOKEN_654';
     let nowMs = Date.parse('2026-05-01T10:00:00.000Z');
 
-    const uncRoot = '\\\\NAS\\HotReloadShare';
+    const uncRoot = '//NAS/HotReloadShare';
     const mapPath = (p: string): string => {
-      if (p.toLowerCase().startsWith(uncRoot.toLowerCase())) {
-        const rel = p.slice(uncRoot.length).replace(/^[\\/]+/, '').replace(/\\/g, '/');
+      if (p.startsWith(uncRoot)) {
+        const rel = p.slice(uncRoot.length).replace(/^\/+/, '');
         return rel ? path.join(targetRoot, rel) : targetRoot;
       }
       return p;

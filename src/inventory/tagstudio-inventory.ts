@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { normalizePath } from '../paths.ts'
 import { normalizeTagName } from '../types.ts'
 
 export interface FileFingerprint {
@@ -408,56 +409,9 @@ export function extractIsoDate(text: string | null | undefined): string | null {
   return null
 }
 
-/**
- * Validate and normalize a TagStudio entry path into a safe Windows relative path (`relative_path` under `root_id`).
- */
-export function normalizeRelativeMediaPath(rawPath: string): {
-  readonly ok: boolean
-  readonly relativeWin32Path: string
-  readonly topPrefix: string
-  readonly reason?: string
-} {
-  if (!rawPath || rawPath.trim().length === 0) {
-    return { ok: false, relativeWin32Path: '', topPrefix: '(empty)', reason: 'EMPTY_PATH' }
-  }
-  if (rawPath.includes('\0')) {
-    return { ok: false, relativeWin32Path: '', topPrefix: '(invalid)', reason: 'NUL_BYTE' }
-  }
-  const trimmed = rawPath.trim()
-  if (/^[a-zA-Z]:/.test(trimmed)) {
-    return { ok: false, relativeWin32Path: '', topPrefix: '(drive-letter)', reason: 'DRIVE_LETTER_PATH' }
-  }
-  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//') || trimmed.startsWith('/') || trimmed.startsWith('\\')) {
-    return { ok: false, relativeWin32Path: '', topPrefix: '(absolute)', reason: 'ABSOLUTE_OR_UNC_PATH' }
-  }
-
-  const slashUnified = trimmed.replace(/\//g, '\\')
-  const rawSegments = slashUnified.split('\\').filter(seg => seg.length > 0 && seg !== '.')
-  if (rawSegments.length === 0) {
-    return { ok: false, relativeWin32Path: '', topPrefix: '(root)', reason: 'EMPTY_SEGMENTS' }
-  }
-  if (rawSegments.some(seg => seg === '..')) {
-    return { ok: false, relativeWin32Path: '', topPrefix: '(traversal)', reason: 'PARENT_TRAVERSAL_SEGMENT' }
-  }
-
-  const normalized = path.win32.normalize(rawSegments.join('\\'))
-  if (normalized === '.' || normalized.startsWith('..\\') || normalized === '..' || path.win32.isAbsolute(normalized)) {
-    return { ok: false, relativeWin32Path: '', topPrefix: '(traversal)', reason: 'NORMALIZED_OUT_OF_ROOT' }
-  }
-
-  const segments = normalized.split('\\')
-  const topPrefix = segments.length > 1 ? segments[0]! : '(root-files)'
-  return {
-    ok: true,
-    relativeWin32Path: normalized,
-    topPrefix,
-  }
-}
-
 function sanitizeDisplayPath(raw: string, sanitize: boolean): string {
   if (!sanitize) return raw
-  const normalized = raw.replace(/\\/g, '/')
-  const parts = normalized.split('/').filter(Boolean)
+  const parts = raw.split(/[\\/]/).filter(Boolean)
   return parts
     .map((part, idx) => {
       if (idx === parts.length - 1) {
@@ -468,7 +422,7 @@ function sanitizeDisplayPath(raw: string, sanitize: boolean): string {
       const digest = createHash('sha256').update(part).digest('hex').slice(0, 6)
       return `dir_${digest}`
     })
-    .join('\\')
+    .join('/')
 }
 
 function listSqliteTables(db: DatabaseSync): string[] {
@@ -621,8 +575,18 @@ export function compareTagStudioCandidates(
 
         const pathRows = db.prepare('SELECT path FROM entries').all() as Array<{ path: string }>
         for (const r of pathRows) {
-          const norm = normalizeRelativeMediaPath(String(r.path ?? ''))
-          const key = sanitize ? sanitizeDisplayPath(norm.topPrefix, true) : norm.topPrefix
+          const norm = normalizePath(String(r.path ?? '').trim())
+          const isRel =
+            norm.ok &&
+            norm.path.length > 0 &&
+            !norm.path.startsWith('/') &&
+            !/^[A-Za-z]:/.test(norm.path)
+          const topPrefix = isRel
+            ? norm.path.includes('/')
+              ? norm.path.slice(0, norm.path.indexOf('/'))
+              : '(root-files)'
+            : '(invalid)'
+          const key = sanitize ? sanitizeDisplayPath(topPrefix, true) : topPrefix
           prefixCounts.set(key, (prefixCounts.get(key) ?? 0) + 1)
         }
       }
@@ -1143,41 +1107,48 @@ export function inventoryTagStudioDatabase(
     for (const row of entryRows) {
       const entryId = Number(row.id)
       const rawPath = String(row.path ?? '')
-      const normPath = normalizeRelativeMediaPath(rawPath)
+      const normPath = normalizePath(rawPath.trim())
+      const isRelative =
+        normPath.ok &&
+        normPath.path.length > 0 &&
+        !normPath.path.startsWith('/') &&
+        !/^[A-Za-z]:/.test(normPath.path)
 
-      if (!normPath.ok) {
+      if (!isRelative) {
         unmappedOrInvalidPaths.push({
           entryId,
           rawPath: sanitizeDisplayPath(rawPath, sanitize),
-          reason: normPath.reason ?? 'INVALID_PATH',
+          reason: !normPath.ok ? normPath.code : 'INVALID_PATH',
         })
       } else {
+        const normalizedRel = normPath.path
         validRelativePaths += 1
-        const prefixKey = sanitize ? sanitizeDisplayPath(normPath.topPrefix, true) : normPath.topPrefix
+        const topPrefix = normalizedRel.includes('/')
+          ? normalizedRel.slice(0, normalizedRel.indexOf('/'))
+          : '(root-files)'
+        const prefixKey = sanitize ? sanitizeDisplayPath(topPrefix, true) : topPrefix
         prefixCounts.set(prefixKey, (prefixCounts.get(prefixKey) ?? 0) + 1)
 
-        const foldKey = normPath.relativeWin32Path.toLowerCase()
-        const existingList = normPathMap.get(foldKey) ?? []
+        const existingList = normPathMap.get(normalizedRel) ?? []
         existingList.push({ entryId, rawPath: sanitizeDisplayPath(rawPath, sanitize) })
-        normPathMap.set(foldKey, existingList)
+        normPathMap.set(normalizedRel, existingList)
 
-        const winBasename = path.win32.basename(normPath.relativeWin32Path)
-        const winExt = path.win32.extname(winBasename).replace(/^\./, '').toLowerCase()
+        const basename = path.posix.basename(normalizedRel)
+        const ext = path.posix.extname(basename).replace(/^\./, '').toLowerCase()
 
         if (sampleMappings.length < sampleLimit) {
           sampleMappings.push({
             entryId,
             sourcePath: sanitizeDisplayPath(rawPath, sanitize),
             rootId,
-            relativeWin32Path: sanitizeDisplayPath(normPath.relativeWin32Path, sanitize),
-            filename: sanitize ? sanitizeDisplayPath(winBasename, true) : winBasename,
-            extension: winExt || String(row.suffix ?? '').toLowerCase(),
+            relativeWin32Path: sanitizeDisplayPath(normalizedRel, sanitize),
+            filename: sanitize ? sanitizeDisplayPath(basename, true) : basename,
+            extension: ext || String(row.suffix ?? '').toLowerCase(),
           })
         }
 
         if (mediaRootDir !== null) {
-          const localRel = normPath.relativeWin32Path.split('\\').join(path.sep)
-          const fullLocalPath = path.join(mediaRootDir, localRel)
+          const fullLocalPath = path.join(mediaRootDir, ...normalizedRel.split('/'))
           if (existsSync(fullLocalPath)) {
             existingFiles += 1
           } else {
@@ -1185,7 +1156,7 @@ export function inventoryTagStudioDatabase(
             if (missingSample.length < sampleLimit) {
               missingSample.push({
                 entryId,
-                relativePath: sanitizeDisplayPath(normPath.relativeWin32Path, sanitize),
+                relativePath: sanitizeDisplayPath(normalizedRel, sanitize),
               })
             }
           }
@@ -1193,15 +1164,12 @@ export function inventoryTagStudioDatabase(
       }
 
       // Catalog extraction per source
-      const slashPath = rawPath.replace(/\\/g, '/')
-      const lastSlash = slashPath.lastIndexOf('/')
+      const pathParts = rawPath.split(/[\\/]/)
       const derivedFilename =
         row.filename && String(row.filename).trim().length > 0
           ? String(row.filename)
-          : lastSlash >= 0
-            ? slashPath.slice(lastSlash + 1)
-            : slashPath
-      const dirPart = lastSlash >= 0 ? slashPath.slice(0, lastSlash) : ''
+          : pathParts[pathParts.length - 1] ?? rawPath
+      const dirPart = pathParts.slice(0, -1).join('/')
 
       const fieldCats = entryTextCatalogs.get(entryId) ?? []
       const tagCats = entryTagCatalogs.get(entryId) ?? []

@@ -23,7 +23,7 @@ React UI (DSH Web / Desktop Client)
    ▼
 DSH Host (single trusted boundary & sole SQLite writer)
    ├─ Local SQLite (%DSH_HOME%/media-library/library.sqlite3, schema v7)
-   ├─ Allowlisted Media Roots (root_id + relative_path -> \\NAS\Share\...)
+   ├─ Allowlisted Media Roots (root_id + relative_path -> //NAS/Share/...)
    ├─ Async Ingestion & Reconcile (process-wide exclusion, rename-first, opt-in EXDEV copy)
    └─ DSH native-command (open in default player / reveal in Windows Explorer)
                                    │
@@ -34,7 +34,13 @@ DSH Host (single trusted boundary & sole SQLite writer)
 ### Hard Invariants
 1. **Read-only TagStudio source**: `ts_library.sqlite` is never modified; imports verify source SHA-256 before and after.
 2. **Local SQLite only**: Online database and backups live on local NTFS/SSD (`%DSH_HOME%/media-library/`), never on SMB shares or inside the plugin bundle.
-3. **Host path boundary**: Client RPCs only pass IDs and controlled parameters; Host reconstructs and validates all Windows UNC paths with `path.win32` containment checks.
+3. **Host path boundary**: Client RPCs only pass IDs and controlled parameters; Host reconstructs and validates all paths through the single pure `normalizePath(...parts)` function (`src/paths.ts`).
+
+### Path Convention & Windows Long-Path Note
+
+`dsh-media-library` normalizes all paths (UNC roots, relative paths, and staging paths) to forward slashes `/` via `normalizePath(...parts)` (accepting Windows `\` separators on input, preserving original case, and preserving raw non-blank segment spaces).
+
+> **Windows >260-character limitation**: Win32 verbatim extended-length paths (`\\?\UNC\...`) do not accept forward slashes `/` when Windows `LongPathsEnabled` is disabled (`\\?\UNC\...` inputs are normalized to `//server/share/...`). To use paths longer than 260 characters on Windows, enable `LongPathsEnabled` in Windows (or keep media paths within 260 characters).
 
 ## Configuration
 
@@ -42,9 +48,9 @@ Key plugin settings (`src/config.ts`):
 
 | Setting | Default | Description |
 |---|---|---|
-| `uncRoot` | `\\NAS\MediaTest` | Canonical Windows UNC root for the NAS media share (e.g. `\\SynologyNAS\Media`). |
+| `uncRoot` | `//NAS/MediaTest` | Canonical UNC root for the NAS media share (e.g. `//SynologyNAS/Media`; `\\SynologyNAS\Media` input is normalized to `/`). |
 | `dataDir` | `media-library` | Local subdirectory under `%DSH_HOME%` for `library.sqlite3` and `backups/`. |
-| `stagingDir` | `""` | Staging folder for pending videos (defaults to `<uncRoot>\temp` when empty). Keep on the same SMB share as `uncRoot` for instant rename. |
+| `stagingDir` | `""` | Staging folder for pending videos (defaults to `<uncRoot>/temp` when empty). Keep on the same SMB share as `uncRoot` for instant rename. |
 | `ingestionTargetSubdir` | `ingested` | Target subdirectory under `uncRoot` where approved files are moved. |
 | `allowCrossDeviceCopy` | `false` | Allow verified copy+SHA-256 fallback only when `rename` returns `EXDEV`. Disabled by default to prevent silent multi-GB transfers. |
 | `nasBackupDir` | `""` | Optional NAS archive folder where verified local SQLite backups are copied. |

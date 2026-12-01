@@ -5,7 +5,8 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { extractCatalogNumber, extractIsoDate } from '../inventory/tagstudio-inventory.ts';
 import { normalizeLabel, runMutation } from '../mutations/transaction.ts';
-import { computeIngestionTargetRelativePath, normalizeTargetSubdir, parseIsoYearMonth } from '../types.ts';
+import { normalizePath } from '../paths.ts';
+import { parseIsoYearMonth } from '../types.ts';
 import type {
   CommitIngestionResult,
   DeleteStagingFileInput,
@@ -26,7 +27,6 @@ import type {
   ScanStagingResult,
   StagingFileItem,
 } from '../types.ts';
-import { resolveAllowlistedUncPath } from '../unc-path.ts';
 import { evaluateManifestPerformers, normalizePerformerName } from '../performers/performer-service.ts';
 import { type MetadataFetcher, parseFc2Code, resolveMetadataLookupRoute } from './metadata-fetcher.ts';
 
@@ -191,7 +191,14 @@ export function listIngestionManifests(
   return rows.map(mapManifestRow);
 }
 
-export { computeIngestionTargetRelativePath, normalizeTargetSubdir, parseIsoYearMonth };
+export { parseIsoYearMonth };
+
+function formatAutoDateSubdir(mediaDate: string | null | undefined, now: Date): string {
+  const parsed = parseIsoYearMonth(mediaDate);
+  return parsed
+    ? `${parsed.year}/${parsed.month}`
+    : `${String(now.getFullYear()).padStart(4, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   if (timeoutMs <= 0) return promise;
@@ -210,7 +217,7 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
 
 async function walkStagingVideosAsync(
   dir: string,
-  baseDir: string,
+  relPrefix: string,
   targetSubdir: string,
   autoDateSubdir: boolean,
   nowDate: Date,
@@ -228,29 +235,30 @@ async function walkStagingVideosAsync(
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue;
-    const fullPath = path.join(dir, entry.name);
+    const fullPathRes = normalizePath(dir, entry.name);
+    if (!fullPathRes.ok) continue;
+    const fullPath = fullPathRes.path;
+    const nextRelRes = normalizePath(relPrefix, entry.name);
+    if (!nextRelRes.ok) continue;
+    const rel = nextRelRes.path;
     if (entry.isDirectory()) {
-      await walkStagingVideosAsync(fullPath, baseDir, targetSubdir, autoDateSubdir, nowDate, acc);
+      await walkStagingVideosAsync(fullPath, rel, targetSubdir, autoDateSubdir, nowDate, acc);
     } else if (entry.isFile()) {
-      const ext = path.extname(entry.name).toLowerCase();
+      const ext = path.posix.extname(entry.name).toLowerCase();
       if (!VIDEO_EXTENSIONS.has(ext)) continue;
       const stat = await fsp.stat(fullPath);
-      const rel = path.relative(baseDir, fullPath).replace(/\\/g, '/');
       const inferredDate = extractIsoDate(entry.name);
-      const targetRel = computeIngestionTargetRelativePath({
-        filename: entry.name,
-        targetSubdir,
-        autoDateSubdir,
-        mediaDate: inferredDate,
-        now: nowDate,
-      });
-      const fc2 = parseFc2Code(path.basename(entry.name, ext));
+      const targetRelRes = autoDateSubdir
+        ? normalizePath(targetSubdir, formatAutoDateSubdir(inferredDate, nowDate), entry.name)
+        : normalizePath(targetSubdir, entry.name);
+      if (!targetRelRes.ok) continue;
+      const fc2 = parseFc2Code(path.posix.basename(entry.name, ext));
       const cat = fc2?.code ?? extractCatalogNumber(entry.name);
       acc.push({
         filename: entry.name,
         relativePath: rel,
         tempPath: fullPath,
-        targetRelativePath: targetRel,
+        targetRelativePath: targetRelRes.path,
         fileSize: stat.size,
         mtimeIso: stat.mtime.toISOString(),
         catalogNumber: cat,
@@ -277,12 +285,26 @@ export async function previewStagingPlan(options: {
   readonly targetRelativePaths: readonly string[];
   readonly error?: string | undefined;
 }> {
-  const stagingDir = options.stagingDir.trim();
-  if (!stagingDir) {
+  const rawStaging = options.stagingDir.trim();
+  if (!rawStaging) {
     return { ok: false, files: [], targetRelativePaths: [], error: 'Staging directory is not configured.' };
   }
+  const normStaging = normalizePath(rawStaging);
+  if (!normStaging.ok || !normStaging.path) {
+    return { ok: false, files: [], targetRelativePaths: [], error: normStaging.ok ? 'Staging directory is not configured.' : normStaging.message };
+  }
+  const stagingDir = normStaging.path;
 
-  const cleanSubdir = normalizeTargetSubdir(options.targetSubdir);
+  const subdirRes = normalizePath(options.targetSubdir.trim());
+  if (!subdirRes.ok || subdirRes.path.startsWith('/') || /^[A-Za-z]:/.test(subdirRes.path)) {
+    return {
+      ok: false,
+      files: [],
+      targetRelativePaths: [],
+      error: subdirRes.ok ? `Target subdirectory must be a relative path: ${options.targetSubdir}` : subdirRes.message,
+    };
+  }
+  const cleanSubdir = subdirRes.path;
   const autoDateSubdir = options.autoDateSubdir ?? true;
   const nowDate = (options.now ?? (() => new Date()))();
   const timeoutMs = options.timeoutMs ?? 5000;
@@ -303,16 +325,28 @@ export async function previewStagingPlan(options: {
       catalogNumber: string | null;
     }> = [];
     await withTimeout(
-      walkStagingVideosAsync(stagingDir, stagingDir, cleanSubdir, autoDateSubdir, nowDate, rawFiles),
+      walkStagingVideosAsync(stagingDir, '', cleanSubdir, autoDateSubdir, nowDate, rawFiles),
       timeoutMs,
       `readdir(${stagingDir})`,
     );
 
+    const rootConfig = options.roots.find((r) => r.rootId === options.targetRootId);
+    const normRoot = rootConfig?.enabled ? normalizePath(rootConfig.canonicalUncRoot.trim()) : null;
+
     const targetRelativePaths: string[] = [];
     for (const f of rawFiles) {
-      const check = resolveAllowlistedUncPath(options.roots, options.targetRootId, f.targetRelativePath);
-      if (!check.ok) {
-        return { ok: false, files: [], targetRelativePaths: [], error: check.message };
+      if (!rootConfig) {
+        return { ok: false, files: [], targetRelativePaths: [], error: `Unknown media root ID: ${options.targetRootId}` };
+      }
+      if (!rootConfig.enabled) {
+        return { ok: false, files: [], targetRelativePaths: [], error: `Media root '${options.targetRootId}' (${rootConfig.label}) is currently disabled.` };
+      }
+      if (!normRoot || !normRoot.ok || !normRoot.path.startsWith('//')) {
+        return { ok: false, files: [], targetRelativePaths: [], error: normRoot && !normRoot.ok ? normRoot.message : `Root path must start with a UNC prefix: ${rootConfig.canonicalUncRoot}` };
+      }
+      const check = normalizePath(normRoot.path, f.targetRelativePath);
+      if (!check.ok || !f.targetRelativePath) {
+        return { ok: false, files: [], targetRelativePaths: [], error: check.ok ? 'Relative media path must be non-empty.' : check.message };
       }
       targetRelativePaths.push(f.targetRelativePath);
     }
@@ -355,7 +389,11 @@ export async function scanStagingDirectory(
   const fileOps = options.fileOps ?? defaultIngestionFileOps;
   const nowDate = (options.now ?? (() => new Date()))();
   const nowIso = nowDate.toISOString();
-  const cleanSubdir = normalizeTargetSubdir(options.targetSubdir);
+  const subdirRes = normalizePath(options.targetSubdir.trim());
+  const cleanSubdir =
+    subdirRes.ok && !subdirRes.path.startsWith('/') && !/^[A-Za-z]:/.test(subdirRes.path)
+      ? subdirRes.path
+      : options.targetSubdir.trim();
   const autoDateSubdir = options.autoDateSubdir ?? true;
 
   // Step 1: Pure async filesystem scan (never pre-read DB snapshot before SMB/FS I/O).
@@ -376,18 +414,24 @@ export async function scanStagingDirectory(
 
   // Step 2: Async NAS destination existence probe for unmatched approved moving/failed recovery candidates.
   // Only records explicitly confirmed absent (`false`) may be deleted in Step 3.
-  const scannedFilenameKeys = new Set(preview.files.map((f) => f.filename.toLowerCase()));
-  const scannedTempPaths = new Set(preview.files.map((f) => f.tempPath.toLowerCase()));
+  const scannedFilenameKeys = new Set(preview.files.map((f) => f.filename));
+  const scannedTempPaths = new Set(preview.files.map((f) => f.tempPath));
   const probeFrozenIds = new Set(listFrozenIngestionManifests(db).map((m) => m.id));
   const confirmedDestMissing = new Set<number>();
   for (const m of listIngestionManifests(db)) {
     if (m.state === 'indexed' || probeFrozenIds.has(m.id)) continue;
-    if (scannedTempPaths.has(m.tempPath.toLowerCase()) || scannedFilenameKeys.has(m.filename.toLowerCase())) continue;
+    const normMTemp = normalizePath(m.tempPath);
+    const mTempKey = normMTemp.ok ? normMTemp.path : m.tempPath;
+    if (scannedTempPaths.has(mTempKey) || scannedFilenameKeys.has(m.filename)) continue;
     if (m.reviewDecision === 'approved' && (m.state === 'moving' || m.state === 'failed')) {
-      const resolution = resolveAllowlistedUncPath(options.roots, m.targetRootId, m.targetRelativePath);
+      const rootConfig = options.roots.find((r) => r.rootId === m.targetRootId);
+      if (!rootConfig || !rootConfig.enabled) continue;
+      const normRoot = normalizePath(rootConfig.canonicalUncRoot.trim());
+      if (!normRoot.ok || !normRoot.path.startsWith('//') || !m.targetRelativePath.trim()) continue;
+      const resolution = normalizePath(normRoot.path, m.targetRelativePath);
       if (!resolution.ok) continue;
       try {
-        const exists = await fileOps.exists(resolution.resolvedUncPath);
+        const exists = await fileOps.exists(resolution.path);
         if (!exists) {
           confirmedDestMissing.add(m.id);
         }
@@ -409,11 +453,12 @@ export async function scanStagingDirectory(
     const unindexedByFilename = new Map<string, IngestionManifest>();
     for (const m of currentManifests) {
       if (m.state === 'indexed') continue;
-      const tempKey = m.tempPath.toLowerCase();
+      const normMTemp = normalizePath(m.tempPath);
+      const tempKey = normMTemp.ok ? normMTemp.path : m.tempPath;
       if (!unindexedByTempPath.has(tempKey)) {
         unindexedByTempPath.set(tempKey, m);
       }
-      const key = m.filename.toLowerCase();
+      const key = m.filename;
       if (!unindexedByFilename.has(key)) {
         unindexedByFilename.set(key, m);
       }
@@ -421,16 +466,18 @@ export async function scanStagingDirectory(
 
     const matchedManifestIds = new Set<number>();
     for (const f of preview.files) {
-      const tempKey = f.tempPath.toLowerCase();
-      const filenameKey = f.filename.toLowerCase();
+      const tempKey = f.tempPath;
+      const filenameKey = f.filename;
       let existing = unindexedByTempPath.get(tempKey);
       if (existing && matchedManifestIds.has(existing.id)) {
         existing = undefined;
       }
       if (!existing) {
         const byName = unindexedByFilename.get(filenameKey);
+        const normByNameTemp = byName ? normalizePath(byName.tempPath) : null;
+        const byNameTempKey = normByNameTemp?.ok ? normByNameTemp.path : byName?.tempPath ?? '';
         // Only rebind by filename if not already claimed and no other scanned file owns its exact tempPath.
-        if (byName && !matchedManifestIds.has(byName.id) && !scannedTempPaths.has(byName.tempPath.toLowerCase())) {
+        if (byName && !matchedManifestIds.has(byName.id) && !scannedTempPaths.has(byNameTempKey)) {
           existing = byName;
         }
       }
@@ -439,17 +486,19 @@ export async function scanStagingDirectory(
         // Issue #69 B3 Freeze Invariant: once a manifest has entered 'moving' or 'failed',
         // never recalculate its persisted target_relative_path on rescan.
         const pathFrozen = existing.state === 'moving' || existing.state === 'failed';
-        const effectiveTargetRel = pathFrozen
-          ? existing.targetRelativePath
-          : computeIngestionTargetRelativePath({
-              filename: f.filename,
-              targetSubdir: cleanSubdir,
-              autoDateSubdir,
-              mediaDate: existing.mediaDate ?? extractIsoDate(f.filename),
-              now: nowDate,
-            });
-        const nextSourceId = `staging:${effectiveTargetRel.toLowerCase()}:${f.fileSize}`;
-        const tempChanged = existing.tempPath.toLowerCase() !== f.tempPath.toLowerCase();
+        let effectiveTargetRel = existing.targetRelativePath;
+        if (!pathFrozen) {
+          const targetRelRes = autoDateSubdir
+            ? normalizePath(cleanSubdir, formatAutoDateSubdir(existing.mediaDate ?? extractIsoDate(f.filename), nowDate), f.filename)
+            : normalizePath(cleanSubdir, f.filename);
+          if (targetRelRes.ok) {
+            effectiveTargetRel = targetRelRes.path;
+          }
+        }
+        const nextSourceId = `staging:${effectiveTargetRel}:${f.fileSize}`;
+        const normExistingTemp = normalizePath(existing.tempPath);
+        const existingTempNorm = normExistingTemp.ok ? normExistingTemp.path : existing.tempPath;
+        const tempChanged = existingTempNorm !== f.tempPath;
         const targetChanged =
           existing.targetRootId !== options.targetRootId ||
           existing.targetRelativePath !== effectiveTargetRel ||
@@ -511,7 +560,7 @@ export async function scanStagingDirectory(
     // approved+failed manifest unless Step 2 explicitly confirmed its NAS destination is absent.
     for (const m of currentManifests) {
       if (m.state === 'indexed' || frozenIds.has(m.id)) continue;
-      if (matchedManifestIds.has(m.id) || scannedFilenameKeys.has(m.filename.toLowerCase())) continue;
+      if (matchedManifestIds.has(m.id) || scannedFilenameKeys.has(m.filename)) continue;
       const needsConfirmedMissing =
         m.state === 'moving' || (m.reviewDecision === 'approved' && m.state === 'failed');
       if (needsConfirmedMissing && !confirmedDestMissing.has(m.id)) {
@@ -527,9 +576,10 @@ export async function scanStagingDirectory(
     throw err;
   }
 
+  const normOutStaging = normalizePath(options.stagingDir.trim());
   return {
     ok: true,
-    stagingDir: options.stagingDir,
+    stagingDir: normOutStaging.ok ? normOutStaging.path : options.stagingDir,
     targetRootId: options.targetRootId,
     targetSubdir: cleanSubdir,
     autoDateSubdir,
@@ -537,51 +587,6 @@ export async function scanStagingDirectory(
     files,
     manifests,
   };
-}
-
-/**
- * Resolve a client-supplied relative staging identifier strictly inside the Host-configured `stagingDir` (`Issue #29`).
- * Rejects empty input, NUL bytes, leading slashes, drive letters, traversal segments, and non-video extensions.
- */
-export function resolveStagingRelativePath(stagingDir: string, relativePath: string): string {
-  const cleanStaging = stagingDir?.trim() ?? '';
-  if (!cleanStaging) {
-    throw new Error('PATH_TRAVERSAL_REJECTED: Host staging directory is not configured; configure stagingDir and rescan.');
-  }
-  const rawRel = typeof relativePath === 'string' ? relativePath : '';
-  const normalizedRel = rawRel.replace(/\\/g, '/');
-  const segments = normalizedRel.split('/').filter(Boolean);
-  if (
-    !rawRel.trim() ||
-    rawRel.includes('\0') ||
-    rawRel.startsWith('/') ||
-    rawRel.startsWith('\\') ||
-    /^[a-zA-Z]:/.test(rawRel) ||
-    segments.length === 0 ||
-    segments.some((s) => s === '.' || s === '..')
-  ) {
-    throw new Error(`PATH_TRAVERSAL_REJECTED: Rejected staging relative path '${rawRel}': must be a relative video file inside stagingDir.`);
-  }
-  const isWinStyle = cleanStaging.startsWith('\\\\') || /^[a-zA-Z]:[\\/]/.test(cleanStaging);
-  const api = isWinStyle ? path.win32 : path;
-  const resolved = api.resolve(cleanStaging, ...segments);
-  validateStagingPath(cleanStaging, resolved);
-  return resolved;
-}
-
-/** Both paths are Host owned/validated before any external I/O. */
-export function validateStagingPath(stagingDir: string, source: string): void {
-  const cleanStaging = stagingDir?.trim() ?? '';
-  if (!cleanStaging) {
-    throw new Error('PATH_TRAVERSAL_REJECTED: Host staging directory is not configured; refusing file operation. Configure stagingDir and rescan.');
-  }
-  const api = cleanStaging.startsWith('\\\\') || /^[a-zA-Z]:[\\/]/.test(cleanStaging) ? path.win32 : path;
-  const base = api.resolve(cleanStaging);
-  const relative = api.relative(base, api.resolve(source));
-  if (!relative || relative === '..' || relative.startsWith(`..${api.sep}`) || api.isAbsolute(relative) || source.includes('\0')
-      || !VIDEO_EXTENSIONS.has(api.extname(source).toLowerCase())) {
-    throw new Error('PATH_TRAVERSAL_REJECTED: source must be a video inside the Host staging directory. Re-scan staging or update stagingDir before retrying.');
-  }
 }
 
 /** Compare at most three MiB per file; merge small/overlapping ranges. */
@@ -608,10 +613,30 @@ async function checkExistingTarget(fileOps: IngestionFileOps, source: string, de
 }
 
 function validateManifestPaths(manifest: IngestionManifest, stagingDir?: string, requireStagingDir = false): void {
+  const normTemp = normalizePath(manifest.tempPath);
   if (requireStagingDir || stagingDir !== undefined) {
-    validateStagingPath(stagingDir ?? '', manifest.tempPath);
+    const cleanStaging = stagingDir?.trim() ?? '';
+    const normStaging = cleanStaging ? normalizePath(cleanStaging) : null;
+    if (!normStaging || !normStaging.ok || !normStaging.path) {
+      throw new Error('PATH_TRAVERSAL_REJECTED: Host staging directory is not configured; refusing file operation. Configure stagingDir and rescan.');
+    }
+    const stagingPrefix = normStaging.path.endsWith('/') ? normStaging.path : `${normStaging.path}/`;
+    if (
+      !normTemp.ok ||
+      !normTemp.path.startsWith(stagingPrefix) ||
+      normTemp.path.length <= stagingPrefix.length ||
+      !VIDEO_EXTENSIONS.has(path.posix.extname(normTemp.path).toLowerCase())
+    ) {
+      throw new Error('PATH_TRAVERSAL_REJECTED: source must be a video inside the Host staging directory. Re-scan staging or update stagingDir before retrying.');
+    }
   }
-  if (path.win32.basename(manifest.targetRelativePath) !== manifest.filename || path.win32.basename(manifest.tempPath) !== manifest.filename) {
+  const normTarget = normalizePath(manifest.targetRelativePath);
+  if (
+    !normTarget.ok ||
+    !normTemp.ok ||
+    path.posix.basename(normTarget.path) !== manifest.filename ||
+    path.posix.basename(normTemp.path) !== manifest.filename
+  ) {
     throw new Error('PATH_TRAVERSAL_REJECTED: recorded source and destination filenames must match.');
   }
 }
@@ -637,45 +662,85 @@ export async function ensureManifestForStagingFile(
   const fileOps = options.fileOps ?? defaultIngestionFileOps;
   const nowDate = (options.now ?? (() => new Date()))();
   const now = nowDate.toISOString();
+
+  const cleanStaging = options.stagingDir?.trim() ?? '';
+  const normStaging = cleanStaging ? normalizePath(cleanStaging) : null;
+  if (!normStaging || !normStaging.ok || !normStaging.path) {
+    throw new Error('PATH_TRAVERSAL_REJECTED: Host staging directory is not configured; configure stagingDir and rescan.');
+  }
+  const stagingPrefix = normStaging.path.endsWith('/') ? normStaging.path : `${normStaging.path}/`;
+
   let tempPath: string;
   if (options.relativePath !== undefined) {
-    tempPath = resolveStagingRelativePath(options.stagingDir ?? '', options.relativePath);
+    if (!options.relativePath.trim()) {
+      throw new Error(`PATH_TRAVERSAL_REJECTED: Rejected staging relative path '${options.relativePath}': must be a relative video file inside stagingDir.`);
+    }
+    const joined = normalizePath(normStaging.path, options.relativePath);
+    if (
+      !joined.ok ||
+      !joined.path.startsWith(stagingPrefix) ||
+      joined.path.length <= stagingPrefix.length ||
+      !VIDEO_EXTENSIONS.has(path.posix.extname(joined.path).toLowerCase())
+    ) {
+      throw new Error(`PATH_TRAVERSAL_REJECTED: Rejected staging relative path '${options.relativePath}': must be a relative video file inside stagingDir.`);
+    }
+    tempPath = joined.path;
   } else if (options.tempPath) {
-    tempPath = options.tempPath;
-    validateStagingPath(options.stagingDir ?? '', tempPath);
+    const normTemp = normalizePath(options.tempPath);
+    if (
+      !normTemp.ok ||
+      !normTemp.path.startsWith(stagingPrefix) ||
+      normTemp.path.length <= stagingPrefix.length ||
+      !VIDEO_EXTENSIONS.has(path.posix.extname(normTemp.path).toLowerCase())
+    ) {
+      throw new Error('PATH_TRAVERSAL_REJECTED: source must be a video inside the Host staging directory. Re-scan staging or update stagingDir before retrying.');
+    }
+    tempPath = normTemp.path;
   } else {
     throw new Error('PATH_TRAVERSAL_REJECTED: Either relativePath or Host-resolved tempPath is required.');
   }
-  const filename = path.win32.basename(tempPath);
-  const cleanSubdir = normalizeTargetSubdir(options.targetSubdir);
+  const filename = path.posix.basename(tempPath);
+  const subdirRes = normalizePath(options.targetSubdir.trim());
+  if (!subdirRes.ok || subdirRes.path.startsWith('/') || /^[A-Za-z]:/.test(subdirRes.path)) {
+    throw new Error(subdirRes.ok ? `Target subdirectory must be a relative path: ${options.targetSubdir}` : subdirRes.message);
+  }
+  const cleanSubdir = subdirRes.path;
   const autoDateSubdir = options.autoDateSubdir ?? true;
   const inferredDate = extractIsoDate(filename);
-  const targetRel = computeIngestionTargetRelativePath({
-    filename,
-    targetSubdir: cleanSubdir,
-    autoDateSubdir,
-    mediaDate: inferredDate,
-    now: nowDate,
-  });
+  const targetRelRes = autoDateSubdir
+    ? normalizePath(cleanSubdir, formatAutoDateSubdir(inferredDate, nowDate), filename)
+    : normalizePath(cleanSubdir, filename);
+  if (!targetRelRes.ok || !targetRelRes.path) {
+    throw new Error(targetRelRes.ok ? 'Relative target path must be non-empty.' : targetRelRes.message);
+  }
+  const targetRel = targetRelRes.path;
 
-  const check = resolveAllowlistedUncPath(options.roots, options.targetRootId, targetRel);
+  const activeRoot = options.roots.find((r) => r.rootId === options.targetRootId);
+  if (!activeRoot) {
+    throw new Error(`Unknown media root ID: ${options.targetRootId}`);
+  }
+  if (!activeRoot.enabled) {
+    throw new Error(`Media root '${options.targetRootId}' (${activeRoot.label}) is currently disabled.`);
+  }
+  const normRoot = normalizePath(activeRoot.canonicalUncRoot.trim());
+  if (!normRoot.ok || !normRoot.path.startsWith('//')) {
+    throw new Error(normRoot.ok ? `Root path must start with a UNC prefix: ${activeRoot.canonicalUncRoot}` : normRoot.message);
+  }
+  const check = normalizePath(normRoot.path, targetRel);
   if (!check.ok) {
     throw new Error(check.message);
   }
 
-  const activeRoot = options.roots.find((r) => r.rootId === options.targetRootId);
-  if (activeRoot) {
-    db.prepare(
-      `INSERT OR IGNORE INTO media_roots (id, name, canonical_unc_root, enabled, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
-    ).run(activeRoot.rootId, activeRoot.label, activeRoot.canonicalUncRoot, activeRoot.enabled ? 1 : 0, now);
-  }
+  db.prepare(
+    `INSERT OR IGNORE INTO media_roots (id, name, canonical_unc_root, enabled, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(activeRoot.rootId, activeRoot.label, normRoot.path, activeRoot.enabled ? 1 : 0, now);
 
   if (!(await fileOps.exists(tempPath))) {
     throw new Error(`Staging file not found: ${tempPath}`);
   }
   const fileSize = (await fileOps.statSize(tempPath));
-  const sourceId = `staging:${targetRel.toLowerCase()}:${fileSize}`;
+  const sourceId = `staging:${targetRel}:${fileSize}`;
 
   // B1: Match existing unindexed manifest by exact temp_path first.
   // Only fall back to filename/source_id rebinding when the previously bound temp_path no longer exists on disk
@@ -683,7 +748,7 @@ export async function ensureManifestForStagingFile(
   let existingUnindexed = db
     .prepare(
       `SELECT * FROM ingestion_manifests
-       WHERE state <> 'indexed' AND LOWER(temp_path) = LOWER(?)
+       WHERE state <> 'indexed' AND temp_path = ?
        ORDER BY updated_at DESC, id DESC
        LIMIT 1`,
     )
@@ -693,8 +758,8 @@ export async function ensureManifestForStagingFile(
     const candidates = db
       .prepare(
         `SELECT * FROM ingestion_manifests
-         WHERE state <> 'indexed' AND (LOWER(filename) = LOWER(?) OR source_id = ?)
-         ORDER BY CASE WHEN LOWER(filename) = LOWER(?) THEN 0 ELSE 1 END, updated_at DESC, id DESC`,
+         WHERE state <> 'indexed' AND (filename = ? OR source_id = ?)
+         ORDER BY CASE WHEN filename = ? THEN 0 ELSE 1 END, updated_at DESC, id DESC`,
       )
       .all(filename, sourceId, filename) as Array<Record<string, unknown>>;
     for (const row of candidates) {
@@ -709,17 +774,19 @@ export async function ensureManifestForStagingFile(
   if (existingUnindexed) {
     const mapped = mapManifestRow(existingUnindexed);
     const pathFrozen = mapped.state === 'moving' || mapped.state === 'failed';
-    const effectiveTargetRel = pathFrozen
-      ? mapped.targetRelativePath
-      : computeIngestionTargetRelativePath({
-          filename,
-          targetSubdir: cleanSubdir,
-          autoDateSubdir,
-          mediaDate: mapped.mediaDate ?? inferredDate,
-          now: nowDate,
-        });
-    const effectiveSourceId = `staging:${effectiveTargetRel.toLowerCase()}:${fileSize}`;
-    const tempChanged = mapped.tempPath.toLowerCase() !== tempPath.toLowerCase();
+    let effectiveTargetRel = mapped.targetRelativePath;
+    if (!pathFrozen) {
+      const nextTargetRes = autoDateSubdir
+        ? normalizePath(cleanSubdir, formatAutoDateSubdir(mapped.mediaDate ?? inferredDate, nowDate), filename)
+        : normalizePath(cleanSubdir, filename);
+      if (nextTargetRes.ok) {
+        effectiveTargetRel = nextTargetRes.path;
+      }
+    }
+    const effectiveSourceId = `staging:${effectiveTargetRel}:${fileSize}`;
+    const normMappedTemp = normalizePath(mapped.tempPath);
+    const mappedTempNorm = normMappedTemp.ok ? normMappedTemp.path : mapped.tempPath;
+    const tempChanged = mappedTempNorm !== tempPath;
     const targetChanged =
       mapped.targetRootId !== options.targetRootId ||
       mapped.targetRelativePath !== effectiveTargetRel ||
@@ -1074,18 +1141,46 @@ export function reviewIngestionManifest(
         message: 'Host roots allowlist is required when recomputing target_relative_path during review.',
       };
     }
-    const computed = computeIngestionTargetRelativePath({
-      filename: manifest.filename,
-      targetSubdir: targetOptions.targetSubdir ?? '',
-      autoDateSubdir: targetOptions.autoDateSubdir ?? true,
-      mediaDate: nextDate,
-      now: nowDate,
-    });
-    const check = resolveAllowlistedUncPath(targetOptions.roots, manifest.targetRootId, computed);
+    const subdirRes = normalizePath((targetOptions.targetSubdir ?? '').trim());
+    if (!subdirRes.ok || subdirRes.path.startsWith('/') || /^[A-Za-z]:/.test(subdirRes.path)) {
+      return {
+        ok: false,
+        code: 'INVALID_INPUT',
+        message: subdirRes.ok
+          ? `INVALID_PATH: Target subdirectory must be a relative path: ${targetOptions.targetSubdir}`
+          : `${subdirRes.code}: ${subdirRes.message}`,
+      };
+    }
+    const computedRes = (targetOptions.autoDateSubdir ?? true)
+      ? normalizePath(subdirRes.path, formatAutoDateSubdir(nextDate, nowDate), manifest.filename)
+      : normalizePath(subdirRes.path, manifest.filename);
+    if (!computedRes.ok || !computedRes.path) {
+      return {
+        ok: false,
+        code: 'INVALID_INPUT',
+        message: computedRes.ok ? 'INVALID_RELATIVE_PATH: Relative target path must be non-empty.' : `${computedRes.code}: ${computedRes.message}`,
+      };
+    }
+    const rootConfig = targetOptions.roots.find((r) => r.rootId === manifest.targetRootId);
+    if (!rootConfig) {
+      return { ok: false, code: 'INVALID_INPUT', message: `UNMAPPED_ROOT: Unknown media root ID: ${manifest.targetRootId}` };
+    }
+    if (!rootConfig.enabled) {
+      return { ok: false, code: 'INVALID_INPUT', message: `DISABLED_ROOT: Media root '${manifest.targetRootId}' (${rootConfig.label}) is currently disabled.` };
+    }
+    const normRoot = normalizePath(rootConfig.canonicalUncRoot.trim());
+    if (!normRoot.ok || !normRoot.path.startsWith('//')) {
+      return {
+        ok: false,
+        code: 'INVALID_INPUT',
+        message: normRoot.ok ? `INVALID_UNC_ROOT: Root path must start with a UNC prefix: ${rootConfig.canonicalUncRoot}` : `INVALID_UNC_ROOT: ${normRoot.message}`,
+      };
+    }
+    const check = normalizePath(normRoot.path, computedRes.path);
     if (!check.ok) {
       return { ok: false, code: 'INVALID_INPUT', message: `${check.code}: ${check.message}` };
     }
-    nextTargetRelativePath = computed;
+    nextTargetRelativePath = computedRes.path;
   }
 
   db.prepare(
@@ -1334,34 +1429,80 @@ export async function commitIngestionManifest(
     manifest.state !== 'failed' &&
     (options.targetSubdir !== undefined || options.autoDateSubdir !== undefined)
   ) {
-    finalTargetRelativePath = computeIngestionTargetRelativePath({
-      filename: manifest.filename,
-      targetSubdir: options.targetSubdir ?? '',
-      autoDateSubdir: options.autoDateSubdir ?? true,
-      mediaDate: manifest.mediaDate,
-      now: nowDate,
-    });
+    const subdirRes = normalizePath((options.targetSubdir ?? '').trim());
+    if (!subdirRes.ok || subdirRes.path.startsWith('/') || /^[A-Za-z]:/.test(subdirRes.path)) {
+      const msg = subdirRes.ok
+        ? `Target subdirectory must be a relative path: ${options.targetSubdir}`
+        : subdirRes.message;
+      db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(msg, ts, manifest.id);
+      return {
+        ok: false,
+        code: subdirRes.ok ? 'INVALID_RELATIVE_PATH' : subdirRes.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_RELATIVE_PATH',
+        message: msg,
+        manifest: getIngestionManifestById(db, manifest.id),
+      };
+    }
+    const computedRes = (options.autoDateSubdir ?? true)
+      ? normalizePath(subdirRes.path, formatAutoDateSubdir(manifest.mediaDate, nowDate), manifest.filename)
+      : normalizePath(subdirRes.path, manifest.filename);
+    if (!computedRes.ok || !computedRes.path) {
+      const msg = computedRes.ok ? 'Relative target path must be non-empty.' : computedRes.message;
+      db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(msg, ts, manifest.id);
+      return {
+        ok: false,
+        code: computedRes.ok ? 'INVALID_RELATIVE_PATH' : computedRes.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_RELATIVE_PATH',
+        message: msg,
+        manifest: getIngestionManifestById(db, manifest.id),
+      };
+    }
+    finalTargetRelativePath = computedRes.path;
   }
 
-  const resolution = resolveAllowlistedUncPath(
-    options.roots,
-    manifest.targetRootId,
-    finalTargetRelativePath,
-  );
-  if (!resolution.ok) {
-    // Pre-move validation failure: record last_error without entering 'moving'/'failed'
-    // so fixing configuration or media_date can recompute target_relative_path cleanly.
-    db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(
-      resolution.message,
-      ts,
-      manifest.id,
-    );
-    return {
-      ok: false,
-      code: resolution.code,
-      message: resolution.message,
-      manifest: getIngestionManifestById(db, manifest.id),
-    };
+  let resolvedDestPath = '';
+  {
+    const targetRootId = manifest.targetRootId;
+    const rootConfig = options.roots.find((r) => r.rootId === targetRootId);
+    let errCode: CommitIngestionResult['code'] | undefined;
+    let errMsg = '';
+    if (!rootConfig) {
+      errCode = 'UNMAPPED_ROOT';
+      errMsg = `Unknown media root ID: ${manifest.targetRootId}`;
+    } else if (!rootConfig.enabled) {
+      errCode = 'DISABLED_ROOT';
+      errMsg = `Media root '${manifest.targetRootId}' (${rootConfig.label}) is currently disabled.`;
+    } else {
+      const normRoot = normalizePath(rootConfig.canonicalUncRoot.trim());
+      if (!normRoot.ok || !normRoot.path.startsWith('//')) {
+        errCode = 'INVALID_UNC_ROOT';
+        errMsg = normRoot.ok ? `Root path must start with a UNC prefix: ${rootConfig.canonicalUncRoot}` : normRoot.message;
+      } else if (!finalTargetRelativePath || finalTargetRelativePath.trim().length === 0) {
+        errCode = 'INVALID_RELATIVE_PATH';
+        errMsg = 'Relative media path must be non-empty.';
+      } else {
+        const destRes = normalizePath(normRoot.path, finalTargetRelativePath);
+        if (!destRes.ok) {
+          errCode = destRes.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_RELATIVE_PATH';
+          errMsg = destRes.message;
+        } else {
+          resolvedDestPath = destRes.path;
+        }
+      }
+    }
+    if (errCode) {
+      // Pre-move validation failure: record last_error without entering 'moving'/'failed'
+      // so fixing configuration or media_date can recompute target_relative_path cleanly.
+      db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(
+        errMsg,
+        ts,
+        manifest.id,
+      );
+      return {
+        ok: false,
+        code: errCode,
+        message: errMsg,
+        manifest: getIngestionManifestById(db, manifest.id),
+      };
+    }
   }
 
   if (finalTargetRelativePath !== manifest.targetRelativePath) {
@@ -1394,7 +1535,7 @@ export async function commitIngestionManifest(
 
   db.prepare(`UPDATE ingestion_manifests SET state = 'moving', updated_at = ? WHERE id = ?`).run(ts, manifest.id);
 
-  const destPath = resolution.resolvedUncPath;
+  const destPath = resolvedDestPath;
   let usedCopyFallback = false;
   try {
     validateManifestPaths(manifest, options.stagingDir, true);
@@ -1408,7 +1549,7 @@ export async function commitIngestionManifest(
         throw new Error(`Destination exists with different size: ${destPath}`);
       }
       if (await fileOps.statSize(manifest.tempPath) !== manifest.fileSize) throw new Error('Staging file size changed since review.');
-      const destDir = destPath.startsWith('\\\\') ? path.win32.dirname(destPath) : path.dirname(destPath);
+      const destDir = destPath.slice(0, destPath.lastIndexOf('/'));
       await fileOps.ensureDir(destDir);
 
       try {
@@ -1566,11 +1707,19 @@ export async function reconcileIngestionManifests(
     for (const m of page) {
       afterId = m.id;
       try {
-        const resolution = resolveAllowlistedUncPath(options.roots, m.targetRootId, m.targetRelativePath);
+        const rootConfig = options.roots.find((r) => r.rootId === m.targetRootId);
+        if (!rootConfig) throw new Error(`Unknown media root ID: ${m.targetRootId}`);
+        if (!rootConfig.enabled) throw new Error(`Media root '${m.targetRootId}' (${rootConfig.label}) is currently disabled.`);
+        const normRoot = normalizePath(rootConfig.canonicalUncRoot.trim());
+        if (!normRoot.ok || !normRoot.path.startsWith('//')) {
+          throw new Error(normRoot.ok ? `Root path must start with a UNC prefix: ${rootConfig.canonicalUncRoot}` : normRoot.message);
+        }
+        if (!m.targetRelativePath.trim()) throw new Error('Relative media path must be non-empty.');
+        const resolution = normalizePath(normRoot.path, m.targetRelativePath);
         if (!resolution.ok) throw new Error(resolution.message);
         if (m.reviewDecision !== 'approved') throw new Error('REVIEW_REQUIRED: recovery requires human approval.');
         options.onPhase?.('validation');
-        const destPath = resolution.resolvedUncPath;
+        const destPath = resolution.path;
         const destExists = await fileOps.exists(destPath);
         if (m.state === 'indexed' && m.indexedMediaId !== null && !destExists) {
           db.prepare(`UPDATE media_files SET status = 'missing' WHERE id = ?`).run(m.indexedMediaId);
@@ -1746,15 +1895,6 @@ export function finishIngestionTask(
   ).run(status, message, now().toISOString(), taskId);
 }
 
-function isWindowsStylePath(p: string): boolean {
-  return p.startsWith('\\\\') || /^[a-zA-Z]:[\\/]/.test(p);
-}
-
-function normalizePathForCompare(p: string, winStyle: boolean): string {
-  const resolved = winStyle ? path.win32.resolve(p) : path.resolve(p);
-  return winStyle ? resolved.toLowerCase() : resolved;
-}
-
 async function verifyLocalFilesystemContainment(
   stagingDir: string,
   targetPath: string,
@@ -1774,17 +1914,30 @@ async function verifyLocalFilesystemContainment(
     return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Unable to validate staging directory: ${err instanceof Error ? err.message : String(err)}` };
   }
 
-  const rel = path.relative(path.resolve(stagingDir), path.resolve(targetPath));
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+  const normStaging = normalizePath(path.resolve(stagingDir));
+  const normTarget = normalizePath(path.resolve(targetPath));
+  if (!normStaging.ok || !normTarget.ok) {
+    return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Target escaped stagingDir: ${targetPath}` };
+  }
+  const stagingPrefix = normStaging.path.endsWith('/') ? normStaging.path : `${normStaging.path}/`;
+  if (!normTarget.path.startsWith(stagingPrefix)) {
+    return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Target escaped stagingDir: ${targetPath}` };
+  }
+  const rel = normTarget.path.slice(stagingPrefix.length);
+  if (!rel) {
     return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Target escaped stagingDir: ${targetPath}` };
   }
 
   // Walk every path segment from stagingDir to targetPath with lstat to reject symlinks/junctions.
-  const segments = rel.split(path.sep).filter(Boolean);
-  let cursor = path.resolve(stagingDir);
+  const segments = rel.split('/').filter(Boolean);
+  let cursor = normStaging.path;
   let leafSize: number | undefined;
   for (let i = 0; i < segments.length; i++) {
-    cursor = path.join(cursor, segments[i]!);
+    const nextCursor = normalizePath(cursor, segments[i]!);
+    if (!nextCursor.ok) {
+      return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: nextCursor.message };
+    }
+    cursor = nextCursor.path;
     let st: fs.Stats;
     try {
       st = await fsp.lstat(cursor);
@@ -1809,9 +1962,13 @@ async function verifyLocalFilesystemContainment(
     }
   }
 
-  const targetReal = await fsp.realpath(targetPath);
-  const realRel = path.relative(stagingReal, targetReal);
-  if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+  const normStagingReal = normalizePath(stagingReal);
+  const normTargetReal = normalizePath(await fsp.realpath(targetPath));
+  if (!normStagingReal.ok || !normTargetReal.ok) {
+    return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Resolved realpath escaped stagingDir: ${targetPath}` };
+  }
+  const realPrefix = normStagingReal.path.endsWith('/') ? normStagingReal.path : `${normStagingReal.path}/`;
+  if (!normTargetReal.path.startsWith(realPrefix)) {
     return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Resolved realpath escaped stagingDir: ${targetPath}` };
   }
   return leafSize !== undefined ? { ok: true, fileSize: leafSize } : { ok: true };
@@ -1888,10 +2045,16 @@ export async function softDeleteStagingFile(
 ): Promise<DeleteStagingFileResult> {
   const fileOps = options.fileOps ?? defaultIngestionFileOps;
   const nowFn = options.now ?? (() => new Date());
-  const stagingDir = options.stagingDir.trim();
-  if (!stagingDir) {
+  const rawStaging = options.stagingDir.trim();
+  if (!rawStaging) {
     return { ok: false, code: 'INVALID_UNC_ROOT', message: 'Staging directory is not configured.' };
   }
+  const normStaging = normalizePath(rawStaging);
+  if (!normStaging.ok || !normStaging.path) {
+    return { ok: false, code: 'INVALID_UNC_ROOT', message: normStaging.ok ? 'Staging directory is not configured.' : normStaging.message };
+  }
+  const stagingDir = normStaging.path;
+  const stagingPrefix = stagingDir.endsWith('/') ? stagingDir : `${stagingDir}/`;
   if (options.manifestId === undefined && options.relativePath === undefined) {
     return { ok: false, code: 'INVALID_INPUT', message: 'Either manifestId or relativePath is required.' };
   }
@@ -1899,7 +2062,6 @@ export async function softDeleteStagingFile(
     return { ok: false, code: 'INVALID_INPUT', message: 'expectedFileSize must be a non-negative integer.' };
   }
 
-  const winStyle = isWindowsStylePath(stagingDir);
   let manifestFromId: IngestionManifest | null = null;
   let pathFromManifest: string | null = null;
   if (options.manifestId !== undefined) {
@@ -1913,38 +2075,57 @@ export async function softDeleteStagingFile(
     if (manifestFromId.state === 'indexed' || manifestFromId.indexedMediaId !== null) {
       return { ok: false, code: 'ALREADY_INDEXED', message: `Manifest #${manifestFromId.id} is already indexed and cannot be deleted from staging.` };
     }
-    try {
-      validateStagingPath(stagingDir, manifestFromId.tempPath);
-    } catch (err) {
-      return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: err instanceof Error ? err.message : String(err) };
+    const normTemp = normalizePath(manifestFromId.tempPath);
+    if (
+      !normTemp.ok ||
+      !normTemp.path.startsWith(stagingPrefix) ||
+      normTemp.path.length <= stagingPrefix.length ||
+      !VIDEO_EXTENSIONS.has(path.posix.extname(normTemp.path).toLowerCase())
+    ) {
+      return {
+        ok: false,
+        code: 'PATH_TRAVERSAL_REJECTED',
+        message: 'PATH_TRAVERSAL_REJECTED: source must be a video inside the Host staging directory. Re-scan staging or update stagingDir before retrying.',
+      };
     }
-    pathFromManifest = manifestFromId.tempPath;
+    pathFromManifest = normTemp.path;
   }
 
   let pathFromRelative: string | null = null;
   if (options.relativePath !== undefined) {
-    try {
-      pathFromRelative = resolveStagingRelativePath(stagingDir, options.relativePath);
-    } catch (err) {
-      return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: err instanceof Error ? err.message : String(err) };
-    }
-  }
-
-  if (pathFromManifest !== null && pathFromRelative !== null) {
-    if (normalizePathForCompare(pathFromManifest, winStyle) !== normalizePathForCompare(pathFromRelative, winStyle)) {
+    if (!options.relativePath.trim()) {
       return {
         ok: false,
-        code: 'PATH_MISMATCH',
-        message: 'manifestId and relativePath refer to different staging files.',
+        code: 'PATH_TRAVERSAL_REJECTED',
+        message: `PATH_TRAVERSAL_REJECTED: Rejected staging relative path '${options.relativePath}': must be a relative video file inside stagingDir.`,
       };
     }
+    const joined = normalizePath(stagingDir, options.relativePath);
+    if (
+      !joined.ok ||
+      !joined.path.startsWith(stagingPrefix) ||
+      joined.path.length <= stagingPrefix.length ||
+      !VIDEO_EXTENSIONS.has(path.posix.extname(joined.path).toLowerCase())
+    ) {
+      return {
+        ok: false,
+        code: 'PATH_TRAVERSAL_REJECTED',
+        message: `PATH_TRAVERSAL_REJECTED: Rejected staging relative path '${options.relativePath}': must be a relative video file inside stagingDir.`,
+      };
+    }
+    pathFromRelative = joined.path;
+  }
+
+  if (pathFromManifest !== null && pathFromRelative !== null && pathFromManifest !== pathFromRelative) {
+    return {
+      ok: false,
+      code: 'PATH_MISMATCH',
+      message: 'manifestId and relativePath refer to different staging files.',
+    };
   }
 
   const sourcePath = pathFromManifest ?? pathFromRelative!;
-  const relFromStaging = (winStyle
-    ? path.win32.relative(path.win32.resolve(stagingDir), path.win32.resolve(sourcePath))
-    : path.relative(path.resolve(stagingDir), path.resolve(sourcePath))
-  ).replace(/\\/g, '/');
+  const relFromStaging = sourcePath.slice(stagingPrefix.length);
   const relSegments = relFromStaging.split('/').filter(Boolean);
   if (relSegments.length === 0 || relSegments.some((seg) => seg.startsWith('.'))) {
     return {
@@ -1955,11 +2136,13 @@ export async function softDeleteStagingFile(
   }
 
   // Match all manifests for this exact filesystem path (never bare basename).
-  const normalizedSource = normalizePathForCompare(sourcePath, winStyle);
   const allManifestRows = db.prepare('SELECT * FROM ingestion_manifests').all() as Array<Record<string, unknown>>;
   const matchingManifests = allManifestRows
     .map(mapManifestRow)
-    .filter((m) => normalizePathForCompare(m.tempPath, winStyle) === normalizedSource);
+    .filter((m) => {
+      const normM = normalizePath(m.tempPath);
+      return normM.ok && normM.path === sourcePath;
+    });
 
   for (const m of matchingManifests) {
     if (m.state === 'indexed' || m.indexedMediaId !== null) {
@@ -1980,16 +2163,18 @@ export async function softDeleteStagingFile(
     )
     .all() as Array<{ id: number; relative_path: string; canonical_unc_root: string }>;
   for (const row of mediaRows) {
-    const mediaAbs = isWindowsStylePath(row.canonical_unc_root)
-      ? path.win32.resolve(row.canonical_unc_root, ...row.relative_path.replace(/\\/g, '/').split('/').filter(Boolean))
-      : path.resolve(row.canonical_unc_root, ...row.relative_path.replace(/\\/g, '/').split('/').filter(Boolean));
-    if (normalizePathForCompare(mediaAbs, winStyle) === normalizedSource) {
+    const mediaAbs = normalizePath(row.canonical_unc_root.trim(), row.relative_path);
+    if (mediaAbs.ok && mediaAbs.path === sourcePath) {
       return { ok: false, code: 'ALREADY_INDEXED', message: `File matches indexed library media #${row.id} and cannot be deleted from staging.` };
     }
   }
 
   // Prepare and validate .trash FIRST so source containment and size checks run immediately before the move.
-  const trashDir = winStyle ? path.win32.join(stagingDir, '.trash') : path.join(stagingDir, '.trash');
+  const trashDirRes = normalizePath(stagingDir, '.trash');
+  if (!trashDirRes.ok) {
+    return { ok: false, code: 'TRASH_MOVE_FAILED', message: trashDirRes.message };
+  }
+  const trashDir = trashDirRes.path;
   try {
     await fileOps.ensureDir(trashDir);
     if (fileOps === defaultIngestionFileOps) {
@@ -2029,8 +2214,8 @@ export async function softDeleteStagingFile(
     };
   }
 
-  const basename = winStyle ? path.win32.basename(sourcePath) : path.basename(sourcePath);
-  const ext = path.extname(basename);
+  const basename = path.posix.basename(sourcePath);
+  const ext = path.posix.extname(basename);
   const stem = basename.slice(0, basename.length - ext.length);
   const stamp = nowFn().toISOString().replace(/[:.]/g, '-');
 
@@ -2040,7 +2225,12 @@ export async function softDeleteStagingFile(
   let lastMoveError: unknown = null;
   for (let attempt = 0; attempt < 5; attempt++) {
     const trashName = `${stem}.${stamp}-${crypto.randomBytes(4).toString('hex')}${ext}`;
-    trashPath = winStyle ? path.win32.join(trashDir, trashName) : path.join(trashDir, trashName);
+    const trashPathRes = normalizePath(trashDir, trashName);
+    if (!trashPathRes.ok) {
+      lastMoveError = new Error(trashPathRes.message);
+      break;
+    }
+    trashPath = trashPathRes.path;
     trashRelativePath = `.trash/${trashName}`;
     const moveRes = await moveFileNoOverwrite(sourcePath, trashPath, fileOps);
     if (moveRes.ok) {
