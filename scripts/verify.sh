@@ -42,6 +42,9 @@ node --experimental-strip-types --test \
   tests/ingestion/*.test.ts \
   tests/performers/*.test.ts
 
+echo "==> Running Client React component tests (Vitest + jsdom)..."
+./node_modules/.bin/vitest run --config vitest.client.config.ts
+
 echo "==> [4/5] Verifying .tgz package creation (portable relative default ./dist)..."
 PACKED_TGZ="$(./scripts/pack.sh ./dist | tail -n 1)"
 echo "    Created package: $PACKED_TGZ"
