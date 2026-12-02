@@ -915,6 +915,13 @@ describe('Issue #66 B5..B8: Atomic applyMediaBackfill, concurrency, rollback, an
       });
       assert.equal(blockedBypass.ok, false);
       if (!blockedBypass.ok) assert.equal(blockedBypass.code, 'INVALID_INPUT');
+      const leadingZeroBypass = await service.applyMediaBackfill({
+        mediaId: `00${mediaIds.fc2Empty}`,
+        expectedRevision: 1,
+        title: 'Leading Zero Bypass Attempt',
+      });
+      assert.equal(leadingZeroBypass.ok, false);
+      if (!leadingZeroBypass.ok) assert.equal(leadingZeroBypass.code, 'INVALID_INPUT');
       assert.equal(countBackups(), backupsAfterInit, 'Rejected backfill must not trigger daily auto-backup');
 
       const applyRes = await service.applyMediaBackfill({

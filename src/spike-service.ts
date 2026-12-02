@@ -1956,7 +1956,8 @@ export class MediaLibrarySpikeService {
       };
     }
     const trimmedMediaId = typeof input?.mediaId === 'string' ? input.mediaId.trim() : '';
-    const recordedFetch = trimmedMediaId ? this.lastBackfillFetchByMediaId.get(trimmedMediaId) : undefined;
+    const canonicalMediaId = /^\d+$/.test(trimmedMediaId) ? String(Number(trimmedMediaId)) : '';
+    const recordedFetch = canonicalMediaId ? this.lastBackfillFetchByMediaId.get(canonicalMediaId) : undefined;
     const requiredActresses =
       recordedFetch && recordedFetch.revision === input?.expectedRevision
         ? recordedFetch.actresses
@@ -1988,7 +1989,7 @@ export class MediaLibrarySpikeService {
       return applyMediaBackfill(db, input, { now: this.now, requiredActresses });
     });
     if (res.ok) {
-      if (trimmedMediaId) this.lastBackfillFetchByMediaId.delete(trimmedMediaId);
+      if (canonicalMediaId) this.lastBackfillFetchByMediaId.delete(canonicalMediaId);
       await this.maybeTriggerDailyAutoBackup();
     }
     return res;
