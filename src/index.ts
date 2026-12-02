@@ -5,6 +5,7 @@ import { MediaLibraryRemote } from './remote.ts';
 export { Config } from './config.ts';
 export { MediaLibraryRemote } from './remote.ts';
 export { MediaLibrarySpikeService } from './spike-service.ts';
+export { moveIndexedMediaFile, softDeleteIndexedMediaFile } from './mutations/index.ts';
 export * from './types.ts';
 export * from './paths.ts';
 

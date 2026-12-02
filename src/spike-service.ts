@@ -52,11 +52,13 @@ import {
   archiveTag,
   createTag,
   mergeTags,
+  moveIndexedMediaFile,
   previewMerge,
   removeAlias,
   renameTag,
   restoreTag,
   setMediaTags,
+  softDeleteIndexedMediaFile,
 } from './mutations/index.ts';
 import {
   deletePerformerAlias,
@@ -84,6 +86,8 @@ import type {
   DeleteStagingFileResult,
   CreateTagInput,
   DegradedModeState,
+  DeleteMediaInput,
+  DeleteMediaResult,
   DeletePerformerAliasInput,
   DeletePerformerAliasResult,
   ExportMappingReportInput,
@@ -109,6 +113,8 @@ import type {
   MergePreviewResult,
   MergeTagsInput,
   MergeTagsResult,
+  MoveMediaInput,
+  MoveMediaResult,
   MutationError,
   NormalTagPreviewEntry,
   OpenStagingFileInput,
@@ -651,7 +657,7 @@ export class MediaLibrarySpikeService {
     if (active?.databasePath === this.localDatabasePath && active.task.id === taskId) delete hostRuntime[FILE_EXECUTION_KEY];
   }
 
-  private async withInitializedDatabase<T>(fn: (db: DatabaseSync) => T): Promise<T> {
+  private async withInitializedDatabase<T>(fn: (db: DatabaseSync) => T | Promise<T>): Promise<T> {
     await this.initialize();
     const { db } = openMediaLibraryDatabase({ dbPath: this.localDatabasePath });
     try {
@@ -1472,6 +1478,52 @@ export class MediaLibrarySpikeService {
    * and removing any associated unindexed manifest (with `mutation_log` audit).
    * Shares the process-wide `FILE_EXECUTION_KEY` lock with `commitIngestion` / `reconcileIngestion`.
    */
+  private async withFileExecutionLock<T>(
+    targetKey: string,
+    message: string,
+    makeBusyError: (busyMessage: string) => T,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const active = hostRuntime[FILE_EXECUTION_KEY];
+    if (active) {
+      return makeBusyError(
+        active.task.id > 0
+          ? `Task #${active.task.id}: ${active.task.message || 'Another file operation is already running.'}`
+          : active.task.message || 'Another file operation is already running.',
+      );
+    }
+    if ((stagingManifestOpsInFlight.get(this.localDatabasePath) ?? 0) > 0) {
+      return makeBusyError('Another staging metadata fetch or review operation is currently in progress.');
+    }
+
+    const nowIso = this.now().toISOString();
+    const syntheticLock: { databasePath: string; task: IngestionTask; isStagingDelete: boolean } = {
+      databasePath: this.localDatabasePath,
+      isStagingDelete: true,
+      task: {
+        id: 0,
+        targetKey,
+        op: 'commit',
+        status: 'running',
+        phase: 'cleanup',
+        phaseStartedAt: nowIso,
+        waitingWarning: false,
+        message,
+        startedAt: nowIso,
+        finishedAt: null,
+      },
+    };
+    hostRuntime[FILE_EXECUTION_KEY] = syntheticLock;
+
+    try {
+      return await fn();
+    } finally {
+      if (hostRuntime[FILE_EXECUTION_KEY] === syntheticLock) {
+        delete hostRuntime[FILE_EXECUTION_KEY];
+      }
+    }
+  }
+
   async deleteStagingFile(input: DeleteStagingFileInput): Promise<DeleteStagingFileResult> {
     await this.initialize();
     if (this.degradedState.degraded) {
@@ -1479,14 +1531,6 @@ export class MediaLibrarySpikeService {
         ok: false,
         code: 'READ_ONLY_DEGRADED',
         message: this.degradedState.reason ?? 'Database is in read-only degraded mode.',
-      };
-    }
-    const activeDelete = hostRuntime[FILE_EXECUTION_KEY];
-    if (activeDelete?.databasePath === this.localDatabasePath && activeDelete.isStagingDelete) {
-      return {
-        ok: false,
-        code: 'IN_PROGRESS',
-        message: activeDelete.task.message || 'Staging soft-delete is currently running.',
       };
     }
 
@@ -1522,58 +1566,24 @@ export class MediaLibrarySpikeService {
       };
     }
 
-    const active = hostRuntime[FILE_EXECUTION_KEY];
-    if (active) {
-      return {
-        ok: false,
-        code: 'IN_PROGRESS',
-        message: `Task #${active.task.id}: ${active.task.message || 'Another file ingestion operation is already running.'}`,
-      };
-    }
-    if ((stagingManifestOpsInFlight.get(this.localDatabasePath) ?? 0) > 0) {
-      return {
-        ok: false,
-        code: 'IN_PROGRESS',
-        message: 'Another staging metadata fetch or review operation is currently in progress.',
-      };
-    }
-
-    const nowIso = this.now().toISOString();
-    const syntheticLock: { databasePath: string; task: IngestionTask; isStagingDelete: boolean } = {
-      databasePath: this.localDatabasePath,
-      isStagingDelete: true,
-      task: {
-        id: 0,
-        targetKey: input.manifestId !== undefined ? `manifest:${input.manifestId}` : `staging:${input.relativePath ?? ''}`,
-        op: 'commit',
-        status: 'running',
-        phase: 'cleanup',
-        phaseStartedAt: nowIso,
-        waitingWarning: false,
-        message: 'Moving staged file to .trash...',
-        startedAt: nowIso,
-        finishedAt: null,
-      },
-    };
-    hostRuntime[FILE_EXECUTION_KEY] = syntheticLock;
-
-    let res: DeleteStagingFileResult;
-    try {
-      res = await this.withInitializedDatabase((db) =>
-        softDeleteStagingFile(db, {
-          manifestId: input.manifestId,
-          relativePath: input.relativePath,
-          expectedFileSize: input.expectedFileSize,
-          stagingDir: effectiveStagingDir,
-          fileOps: this.ingestionFileOps,
-          now: this.now,
-        }),
-      );
-    } finally {
-      if (hostRuntime[FILE_EXECUTION_KEY] === syntheticLock) {
-        delete hostRuntime[FILE_EXECUTION_KEY];
-      }
-    }
+    const targetKey =
+      input.manifestId !== undefined ? `manifest:${input.manifestId}` : `staging:${input.relativePath ?? ''}`;
+    const res = await this.withFileExecutionLock<DeleteStagingFileResult>(
+      targetKey,
+      'Moving staged file to .trash...',
+      (busyMessage) => ({ ok: false, code: 'IN_PROGRESS', message: busyMessage }),
+      () =>
+        this.withInitializedDatabase((db) =>
+          softDeleteStagingFile(db, {
+            manifestId: input.manifestId,
+            relativePath: input.relativePath,
+            expectedFileSize: input.expectedFileSize,
+            stagingDir: effectiveStagingDir,
+            fileOps: this.ingestionFileOps,
+            now: this.now,
+          }),
+        ),
+    );
 
     if (res.ok) {
       await this.maybeTriggerDailyAutoBackup();
@@ -1861,6 +1871,160 @@ export class MediaLibrarySpikeService {
     return this.executeMediaAction('reveal', mediaId);
   }
 
+  private resolveEffectiveRootsForDbMediaRow(row: {
+    readonly root_id: string;
+    readonly root_label: string | null;
+    readonly db_unc_root: string | null;
+    readonly root_enabled: number | null;
+  }): readonly MediaRootConfig[] {
+    const { activeUncRoot, hasRootAllowlistOverride, roots: defaultRoots } = this.getEffectiveRootsAndItems();
+    // A Host allowlist (including an empty list) always wins over DB
+    // mappings. Database roots are only the fallback when none is set.
+    let effectiveRoots = defaultRoots;
+    if (!hasRootAllowlistOverride && row.db_unc_root !== null) {
+      const useConfiguredRoot =
+        row.root_id === DEFAULT_M1_ROOT_ID &&
+        activeUncRoot !== '//NAS/MediaTest' &&
+        activeUncRoot !== '//NAS/Media';
+      effectiveRoots = [
+        {
+          rootId: String(row.root_id),
+          label: row.root_label ? String(row.root_label) : 'Synology NAS Media',
+          canonicalUncRoot: useConfiguredRoot ? activeUncRoot : String(row.db_unc_root),
+          enabled: row.root_enabled !== null ? Boolean(row.root_enabled) : true,
+        },
+      ];
+    }
+    return effectiveRoots.map((root) =>
+      root.rootId === row.root_id
+        ? { ...root, enabled: root.enabled && row.root_enabled === 1 }
+        : root,
+    );
+  }
+
+  private resolveEffectiveRootsForMediaId(db: DatabaseSync, mediaId: string): readonly MediaRootConfig[] {
+    const { roots: defaultRoots } = this.getEffectiveRootsAndItems();
+    const trimmed = typeof mediaId === 'string' ? mediaId.trim() : '';
+    if (!/^\d+$/.test(trimmed)) return defaultRoots;
+    const numericId = Number(trimmed);
+    if (!Number.isSafeInteger(numericId) || numericId <= 0) return defaultRoots;
+    const row = db
+      .prepare(
+        `SELECT
+           mf.root_id,
+           mr.name AS root_label,
+           mr.canonical_unc_root AS db_unc_root,
+           mr.enabled AS root_enabled
+         FROM media_files mf
+         LEFT JOIN media_roots mr ON mr.id = mf.root_id
+         WHERE mf.id = ?`,
+      )
+      .get(numericId) as
+      | {
+          root_id: string;
+          root_label: string | null;
+          db_unc_root: string | null;
+          root_enabled: number | null;
+        }
+      | undefined;
+    return row ? this.resolveEffectiveRootsForDbMediaRow(row) : defaultRoots;
+  }
+
+  async moveMedia(input: MoveMediaInput): Promise<MoveMediaResult> {
+    await this.initialize();
+    if (this.degradedState.degraded) {
+      return {
+        ok: false,
+        code: 'READ_ONLY_DEGRADED',
+        message: this.degradedState.reason ?? 'Database is in read-only degraded mode.',
+      };
+    }
+    const raw = input as unknown as Record<string, unknown> | undefined;
+    if (raw && (raw.uncPath !== undefined || raw.tempPath !== undefined)) {
+      return {
+        ok: false,
+        code: 'PATH_TRAVERSAL_REJECTED',
+        message: 'Client must submit mediaId and targetSubdir, not raw uncPath or tempPath.',
+      };
+    }
+
+    const res = await this.withFileExecutionLock<MoveMediaResult>(
+      `media:${input?.mediaId ?? ''}`,
+      `Moving indexed media #${input?.mediaId ?? ''}...`,
+      (busyMessage) => ({ ok: false, code: 'IN_PROGRESS', message: busyMessage }),
+      () =>
+        this.withInitializedDatabase((db) => {
+          const effectiveRoots = this.resolveEffectiveRootsForMediaId(db, input.mediaId);
+          const { activeUncRoot, roots: configuredRoots } = this.getEffectiveRootsAndItems();
+          const configuredStaging = this.readStringSetting(this.configuredStagingDir).trim();
+          const defaultRoot =
+            effectiveRoots.find((r) => r.rootId === DEFAULT_M1_ROOT_ID && r.enabled) ??
+            configuredRoots.find((r) => r.rootId === DEFAULT_M1_ROOT_ID && r.enabled);
+          const mediaRoot = effectiveRoots[0] ?? configuredRoots[0];
+          const fallbackBase = defaultRoot?.canonicalUncRoot ?? mediaRoot?.canonicalUncRoot ?? activeUncRoot;
+          const stagingRes = configuredStaging
+            ? normalizePath(configuredStaging)
+            : normalizePath(fallbackBase.trim(), 'temp');
+          const effectiveStagingDir = stagingRes.ok ? stagingRes.path : `${activeUncRoot}/temp`;
+          return moveIndexedMediaFile(db, {
+            mediaId: input.mediaId,
+            targetSubdir: input.targetSubdir,
+            expectedRevision: input.expectedRevision,
+            roots: effectiveRoots,
+            stagingDir: effectiveStagingDir,
+            fileOps: this.ingestionFileOps,
+            now: this.now,
+          });
+        }),
+    );
+
+    if (res.ok) {
+      await this.maybeTriggerDailyAutoBackup();
+    }
+    return res;
+  }
+
+  async deleteMedia(input: DeleteMediaInput): Promise<DeleteMediaResult> {
+    await this.initialize();
+    if (this.degradedState.degraded) {
+      return {
+        ok: false,
+        code: 'READ_ONLY_DEGRADED',
+        message: this.degradedState.reason ?? 'Database is in read-only degraded mode.',
+      };
+    }
+    const raw = input as unknown as Record<string, unknown> | undefined;
+    if (raw && (raw.uncPath !== undefined || raw.tempPath !== undefined)) {
+      return {
+        ok: false,
+        code: 'PATH_TRAVERSAL_REJECTED',
+        message: 'Client must submit mediaId and expectedRevision, not raw uncPath or tempPath.',
+      };
+    }
+
+    const res = await this.withFileExecutionLock<DeleteMediaResult>(
+      `media:${input?.mediaId ?? ''}`,
+      `Moving indexed media #${input?.mediaId ?? ''} to .trash...`,
+      (busyMessage) => ({ ok: false, code: 'IN_PROGRESS', message: busyMessage }),
+      () =>
+        this.withInitializedDatabase((db) => {
+          const effectiveRoots = this.resolveEffectiveRootsForMediaId(db, input.mediaId);
+          return softDeleteIndexedMediaFile(db, {
+            mediaId: input.mediaId,
+            expectedRevision: input.expectedRevision,
+            roots: effectiveRoots,
+            fileOps: this.ingestionFileOps,
+            now: this.now,
+          });
+        }),
+    );
+
+    if (res.ok) {
+      await this.maybeTriggerDailyAutoBackup();
+    }
+    return res;
+  }
+
   private resolveTargetFromDatabaseOrSpike(trimmedId: string): {
     readonly found: boolean;
     readonly numericDbId: number | null;
@@ -1869,7 +2033,7 @@ export class MediaLibrarySpikeService {
     readonly relativePath: string;
     readonly roots: readonly MediaRootConfig[];
   } {
-    const { activeUncRoot, hasRootAllowlistOverride, roots: defaultRoots, items } = this.getEffectiveRootsAndItems();
+    const { roots: defaultRoots, items } = this.getEffectiveRootsAndItems();
 
     // 1. Check if trimmedId is a numeric database media_files.id (`"1"`, `"2554"`, etc.)
     if (/^\d+$/.test(trimmedId)) {
@@ -1906,30 +2070,13 @@ export class MediaLibrarySpikeService {
               | undefined;
 
             if (row) {
-              // A Host allowlist (including an empty list) always wins over DB
-              // mappings. Database roots are only the fallback when none is set.
-              let effectiveRoots = defaultRoots;
-              if (!hasRootAllowlistOverride && row.db_unc_root !== null) {
-                const useConfiguredRoot =
-                  activeUncRoot !== '//NAS/MediaTest' && activeUncRoot !== '//NAS/Media';
-                effectiveRoots = [
-                  {
-                    rootId: String(row.root_id),
-                    label: row.root_label ? String(row.root_label) : 'Synology NAS Media',
-                    canonicalUncRoot: useConfiguredRoot ? activeUncRoot : String(row.db_unc_root),
-                    enabled: row.root_enabled !== null ? Boolean(row.root_enabled) : true,
-                  },
-                ];
-              }
               return {
                 found: true,
                 numericDbId: numericId,
                 mediaId: String(numericId),
                 rootId: String(row.root_id),
                 relativePath: String(row.relative_path),
-                roots: effectiveRoots.map((root) => root.rootId === row.root_id
-                  ? { ...root, enabled: root.enabled && row.root_enabled === 1 }
-                  : root),
+                roots: this.resolveEffectiveRootsForDbMediaRow(row),
               };
             }
           }

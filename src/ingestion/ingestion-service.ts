@@ -1,8 +1,14 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import {
+  defaultIngestionFileOps,
+  ensureContainedDirectory,
+  moveFileNoOverwrite,
+  verifyLocalFilesystemContainment,
+  type IngestionFileOps,
+} from '../fs-safe-ops.ts';
 import { extractCatalogNumber, extractIsoDate } from '../inventory/tagstudio-inventory.ts';
 import { normalizeLabel, runMutation } from '../mutations/transaction.ts';
 import { normalizePath } from '../paths.ts';
@@ -30,47 +36,9 @@ import type {
 import { evaluateManifestPerformers, normalizePerformerName } from '../performers/performer-service.ts';
 import { type MetadataFetcher, parseFc2Code, resolveMetadataLookupRoute } from './metadata-fetcher.ts';
 
+export { defaultIngestionFileOps, type IngestionFileOps };
+
 const VIDEO_EXTENSIONS = new Set(['.avi', '.mkv', '.mp4', '.mov', '.wmv', '.m4v', '.ts']);
-
-/** Async production I/O; synchronous fixture adapters remain supported. */
-export interface IngestionFileOps {
-  exists(filePath: string): boolean | Promise<boolean>;
-  statSize(filePath: string): number | Promise<number>;
-  sha256(filePath: string): string | Promise<string>;
-  readRange(filePath: string, offset: number, length: number): Buffer | Promise<Buffer>;
-  ensureDir(dirPath: string): void | Promise<void>;
-  rename(srcPath: string, destPath: string): void | Promise<void>;
-  copyFile(srcPath: string, destPath: string): void | Promise<void>;
-  removeFile(filePath: string): void | Promise<void>;
-}
-
-export const defaultIngestionFileOps: IngestionFileOps = {
-  exists: async p => {
-    try { await fsp.stat(p); return true; }
-    catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-      throw err;
-    }
-  },
-  statSize: async p => (await fsp.stat(p)).size,
-  sha256: async p => {
-    const hash = crypto.createHash('sha256');
-    for await (const chunk of fs.createReadStream(p)) hash.update(chunk);
-    return hash.digest('hex');
-  },
-  readRange: async (p, offset, length) => {
-    const handle = await fsp.open(p, 'r');
-    try {
-      const buffer = Buffer.allocUnsafe(length);
-      const { bytesRead } = await handle.read(buffer, 0, length, offset);
-      return buffer.subarray(0, bytesRead);
-    } finally { await handle.close(); }
-  },
-  ensureDir: async d => { await fsp.mkdir(d, { recursive: true }); },
-  rename: (src, dest) => fsp.rename(src, dest),
-  copyFile: (src, dest) => fsp.copyFile(src, dest, fs.constants.COPYFILE_EXCL),
-  removeFile: p => fsp.rm(p, { force: true }),
-};
 
 function deduplicateManifestTags(tags: readonly IngestionManifestTag[]): IngestionManifestTag[] {
   const seenTagIds = new Set<number>();
@@ -1895,141 +1863,6 @@ export function finishIngestionTask(
   ).run(status, message, now().toISOString(), taskId);
 }
 
-async function verifyLocalFilesystemContainment(
-  stagingDir: string,
-  targetPath: string,
-  expectFile: boolean,
-): Promise<{ readonly ok: true; readonly fileSize?: number } | { readonly ok: false; readonly code: 'FILE_NOT_FOUND' | 'PATH_TRAVERSAL_REJECTED'; readonly message: string }> {
-  let stagingReal: string;
-  try {
-    const stagingStat = await fsp.lstat(stagingDir);
-    if (stagingStat.isSymbolicLink() || !stagingStat.isDirectory()) {
-      return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: 'Staging directory must be a real directory, not a symlink.' };
-    }
-    stagingReal = await fsp.realpath(stagingDir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { ok: false, code: 'FILE_NOT_FOUND', message: `Staging directory not found: ${stagingDir}` };
-    }
-    return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Unable to validate staging directory: ${err instanceof Error ? err.message : String(err)}` };
-  }
-
-  const normStaging = normalizePath(path.resolve(stagingDir));
-  const normTarget = normalizePath(path.resolve(targetPath));
-  if (!normStaging.ok || !normTarget.ok) {
-    return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Target escaped stagingDir: ${targetPath}` };
-  }
-  const stagingPrefix = normStaging.path.endsWith('/') ? normStaging.path : `${normStaging.path}/`;
-  if (!normTarget.path.startsWith(stagingPrefix)) {
-    return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Target escaped stagingDir: ${targetPath}` };
-  }
-  const rel = normTarget.path.slice(stagingPrefix.length);
-  if (!rel) {
-    return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Target escaped stagingDir: ${targetPath}` };
-  }
-
-  // Walk every path segment from stagingDir to targetPath with lstat to reject symlinks/junctions.
-  const segments = rel.split('/').filter(Boolean);
-  let cursor = normStaging.path;
-  let leafSize: number | undefined;
-  for (let i = 0; i < segments.length; i++) {
-    const nextCursor = normalizePath(cursor, segments[i]!);
-    if (!nextCursor.ok) {
-      return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: nextCursor.message };
-    }
-    cursor = nextCursor.path;
-    let st: fs.Stats;
-    try {
-      st = await fsp.lstat(cursor);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { ok: false, code: 'FILE_NOT_FOUND', message: `Staging file not found: ${targetPath}` };
-      }
-      return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Cannot inspect path segment: ${err instanceof Error ? err.message : String(err)}` };
-    }
-    if (st.isSymbolicLink()) {
-      return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Symlink/reparse point rejected inside stagingDir: ${segments[i]}` };
-    }
-    const isLast = i === segments.length - 1;
-    if (isLast && expectFile) {
-      if (!st.isFile()) {
-        return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Target must be a regular video file: ${targetPath}` };
-      }
-      leafSize = st.size;
-    }
-    if ((!isLast || !expectFile) && !st.isDirectory()) {
-      return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Expected directory segment inside stagingDir: ${segments[i]}` };
-    }
-  }
-
-  const normStagingReal = normalizePath(stagingReal);
-  const normTargetReal = normalizePath(await fsp.realpath(targetPath));
-  if (!normStagingReal.ok || !normTargetReal.ok) {
-    return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Resolved realpath escaped stagingDir: ${targetPath}` };
-  }
-  const realPrefix = normStagingReal.path.endsWith('/') ? normStagingReal.path : `${normStagingReal.path}/`;
-  if (!normTargetReal.path.startsWith(realPrefix)) {
-    return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Resolved realpath escaped stagingDir: ${targetPath}` };
-  }
-  return leafSize !== undefined ? { ok: true, fileSize: leafSize } : { ok: true };
-}
-
-/**
- * Move `srcPath` to `destPath` without overwriting any existing entry (including dangling symlinks).
- * On real filesystems, prefers atomic `link` + `unlink` (which fails with EEXIST on any collision),
- * falling back to `lstat(ENOENT)` + `rename` only when the filesystem does not support hardlinks.
- */
-async function moveFileNoOverwrite(
-  srcPath: string,
-  destPath: string,
-  fileOps: IngestionFileOps,
-): Promise<{ readonly ok: true } | { readonly ok: false; readonly collision: boolean; readonly error: unknown }> {
-  if (fileOps !== defaultIngestionFileOps) {
-    if (await fileOps.exists(destPath)) {
-      return { ok: false, collision: true, error: new Error(`Destination already exists: ${destPath}`) };
-    }
-    try {
-      await fileOps.rename(srcPath, destPath);
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, collision: false, error };
-    }
-  }
-
-  try {
-    await fsp.link(srcPath, destPath);
-    try {
-      await fsp.unlink(srcPath);
-      return { ok: true };
-    } catch (unlinkErr) {
-      await fsp.unlink(destPath).catch(() => undefined);
-      return { ok: false, collision: false, error: unlinkErr };
-    }
-  } catch (linkErr) {
-    const code = (linkErr as NodeJS.ErrnoException)?.code ?? '';
-    if (code === 'EEXIST') {
-      return { ok: false, collision: true, error: linkErr };
-    }
-    if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EXDEV') {
-      return { ok: false, collision: false, error: linkErr };
-    }
-    try {
-      await fsp.lstat(destPath);
-      return { ok: false, collision: true, error: new Error(`Destination already exists: ${destPath}`) };
-    } catch (lstatErr) {
-      if ((lstatErr as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-        return { ok: false, collision: false, error: lstatErr };
-      }
-    }
-    try {
-      await fsp.rename(srcPath, destPath);
-      return { ok: true };
-    } catch (renameErr) {
-      return { ok: false, collision: false, error: renameErr };
-    }
-  }
-}
-
 /**
  * Safely soft-delete an unindexed video file inside `stagingDir` into `<stagingDir>/.trash` (Issue #26).
  * Enforces selector agreement, filesystem containment, size confirmation binding, collision-proof
@@ -2176,12 +2009,9 @@ export async function softDeleteStagingFile(
   }
   const trashDir = trashDirRes.path;
   try {
-    await fileOps.ensureDir(trashDir);
-    if (fileOps === defaultIngestionFileOps) {
-      const trashCheck = await verifyLocalFilesystemContainment(stagingDir, trashDir, false);
-      if (!trashCheck.ok) {
-        return { ok: false, code: trashCheck.code, message: trashCheck.message };
-      }
+    const trashCheck = await ensureContainedDirectory(stagingDir, trashDir, fileOps);
+    if (!trashCheck.ok) {
+      return { ok: false, code: trashCheck.code, message: trashCheck.message };
     }
   } catch (err) {
     return {

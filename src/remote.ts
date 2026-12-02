@@ -9,6 +9,8 @@ import type {
   CreateBackupInput,
   CreateBackupResult,
   CreateTagInput,
+  DeleteMediaInput,
+  DeleteMediaResult,
   DeletePerformerAliasInput,
   DeletePerformerAliasResult,
   DeleteStagingFileInput,
@@ -32,6 +34,8 @@ import type {
   MergePreviewResult,
   MergeTagsInput,
   MergeTagsResult,
+  MoveMediaInput,
+  MoveMediaResult,
   NormalTagPreviewEntry,
   OpenStagingFileInput,
   OpsStatus,
@@ -162,6 +166,22 @@ export class MediaLibraryRemote extends TypertRemoteService {
   @Remote('revealMedia')
   async revealMedia(mediaId: string): Promise<MediaActionResult> {
     return this.spikeService.revealMedia(mediaId);
+  }
+
+  /**
+   * Move a single indexed video file to a non-empty subdirectory under its allowlisted media root.
+   */
+  @Remote('moveMedia')
+  async moveMedia(input: MoveMediaInput): Promise<MoveMediaResult> {
+    return this.spikeService.moveMedia(input);
+  }
+
+  /**
+   * Soft-delete a single indexed video file into `<root>/.trash` and remove its catalog record and bound tags.
+   */
+  @Remote('deleteMedia')
+  async deleteMedia(input: DeleteMediaInput): Promise<DeleteMediaResult> {
+    return this.spikeService.deleteMedia(input);
   }
 
   /**

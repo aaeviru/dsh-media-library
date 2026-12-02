@@ -781,3 +781,68 @@ export interface PromotePerformerTagResult {
   readonly message?: string | undefined;
   readonly promoted?: boolean | undefined;
 }
+
+export type MoveMediaErrorCode =
+  | 'INVALID_INPUT'
+  | 'INVALID_TARGET_SUBDIR'
+  | 'MEDIA_NOT_FOUND'
+  | 'REVISION_CONFLICT'
+  | 'SAME_TARGET'
+  | 'TARGET_EXISTS'
+  | 'UNMAPPED_ROOT'
+  | 'DISABLED_ROOT'
+  | 'INVALID_UNC_ROOT'
+  | 'INVALID_RELATIVE_PATH'
+  | 'PATH_TRAVERSAL_REJECTED'
+  | 'FILE_NOT_FOUND'
+  | 'IN_PROGRESS'
+  | 'READ_ONLY_DEGRADED'
+  | 'MOVE_FAILED';
+
+export interface MoveMediaInput {
+  readonly mediaId: string;
+  readonly targetSubdir: string;
+  readonly expectedRevision: number;
+}
+
+export interface MoveMediaResult {
+  readonly ok: boolean;
+  readonly code?: MoveMediaErrorCode | undefined;
+  readonly message: string;
+  readonly mediaId?: string | undefined;
+  readonly rootId?: string | undefined;
+  readonly previousRelativePath?: string | undefined;
+  readonly relativePath?: string | undefined;
+  readonly revision?: number | undefined;
+  readonly mutationId?: number | undefined;
+}
+
+export type DeleteMediaErrorCode =
+  | 'INVALID_INPUT'
+  | 'MEDIA_NOT_FOUND'
+  | 'REVISION_CONFLICT'
+  | 'UNMAPPED_ROOT'
+  | 'DISABLED_ROOT'
+  | 'INVALID_UNC_ROOT'
+  | 'INVALID_RELATIVE_PATH'
+  | 'PATH_TRAVERSAL_REJECTED'
+  | 'FILE_NOT_FOUND'
+  | 'IN_PROGRESS'
+  | 'READ_ONLY_DEGRADED'
+  | 'TRASH_MOVE_FAILED';
+
+export interface DeleteMediaInput {
+  readonly mediaId: string;
+  readonly expectedRevision: number;
+}
+
+export interface DeleteMediaResult {
+  readonly ok: boolean;
+  readonly code?: DeleteMediaErrorCode | undefined;
+  readonly message: string;
+  readonly mediaId?: string | undefined;
+  readonly deletedTagCount?: number | undefined;
+  readonly trashRelativePath?: string | undefined;
+  readonly fileSize?: number | undefined;
+  readonly mutationId?: number | undefined;
+}
