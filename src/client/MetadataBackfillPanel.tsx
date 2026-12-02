@@ -469,10 +469,10 @@ export function MetadataBackfillPanel({
     };
   }, [focusRequest, mediaLibrary]);
   const displayList = useMemo(() => {
-    if (!pinnedItem) return items;
+    if (!pinnedItem || selectedMediaId !== pinnedItem.mediaId) return items;
     if (items.some((item) => item.mediaId === pinnedItem.mediaId)) return items;
     return [pinnedItem, ...items];
-  }, [items, pinnedItem]);
+  }, [items, pinnedItem, selectedMediaId]);
 
   const selectedMedia = useMemo<MediaSearchItem | null>(() => {
     if (!selectedMediaId) return null;
@@ -600,6 +600,7 @@ export function MetadataBackfillPanel({
   }, [tagCandidates, trimmedTagQuery]);
 
   const handleSelectRow = useCallback((item: MediaSearchItem) => {
+    setPinnedItem((prev) => (prev && prev.mediaId === item.mediaId ? prev : null));
     setSelectedMediaId(item.mediaId);
     setEditingPerformerKey(null);
     setTagPickerQuery('');
@@ -704,7 +705,8 @@ export function MetadataBackfillPanel({
     setError(null);
 
     try {
-      const payload = buildApplyBackfillInput(readyDraft);
+      const liveEntries = selectScopedLiveTagPreviewEntries(liveTagPreviewState, candidateRequestKey);
+      const payload = buildApplyBackfillInput(readyDraft, liveEntries);
       const res = await mediaLibrary.applyMediaBackfill(payload);
       if (!res.ok) {
         setError(res.error.message || t('rpcError'));
@@ -744,16 +746,29 @@ export function MetadataBackfillPanel({
     } finally {
       setSubmitting(false);
     }
-  }, [selectedMedia, readyDraft, degraded, submitting, mediaLibrary, t, onApplied, loadList]);
+  }, [
+    selectedMedia,
+    readyDraft,
+    degraded,
+    submitting,
+    liveTagPreviewState,
+    candidateRequestKey,
+    mediaLibrary,
+    t,
+    onApplied,
+    loadList,
+  ]);
 
   const pendingPerformersCount = activeDraft ? countPendingPerformers(activeDraft) : 0;
   const applyAllowed = activeDraft ? canApplyBackfillDraft(activeDraft, degraded, submitting) : false;
 
   const handleSortFieldChange = useCallback((nextSortBy: MediaSortField) => {
+    setPinnedItem(null);
     setSortBy(nextSortBy);
   }, []);
 
   const handleSortOrderToggle = useCallback(() => {
+    setPinnedItem(null);
     setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
   }, []);
 
@@ -788,9 +803,13 @@ export function MetadataBackfillPanel({
           type="text"
           data-testid="backfill-search-input"
           value={searchInput}
-          onChange={(e) => setSearchInput(e.target.value)}
+          onChange={(e) => {
+            setPinnedItem(null);
+            setSearchInput(e.target.value);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
+              setPinnedItem(null);
               const trimmed = searchInput.trim();
               if (trimmed !== appliedSearchText) {
                 setAppliedSearchText(trimmed);
@@ -806,7 +825,10 @@ export function MetadataBackfillPanel({
           type="button"
           data-testid="backfill-untagged-toggle"
           aria-pressed={untaggedOnly}
-          onClick={() => setUntaggedOnly((prev) => !prev)}
+          onClick={() => {
+            setPinnedItem(null);
+            setUntaggedOnly((prev) => !prev);
+          }}
           className={cx(css.btn, untaggedOnly && css.btnActive)}
         >
           {t('untaggedOnlyToggle')}

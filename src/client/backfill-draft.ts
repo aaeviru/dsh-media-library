@@ -11,6 +11,7 @@ import {
   type PerformerCandidateTag,
   type PerformerReviewReason,
 } from '../types.ts';
+import { buildResolvedTagPreviewMap } from './tag-draft-preview.ts';
 
 export interface BackfillPerformerOriginMeta {
   readonly origin: 'auto' | 'pending';
@@ -367,14 +368,14 @@ export function removeCandidateTagFromDraft(
   };
 }
 
-export function buildApplyBackfillInput(draft: ReadyBackfillDraft): ApplyMediaBackfillInput {
-  const pickedByNorm = new Map<string, number>();
-  for (const entry of draft.pickedTagEntries) {
-    if (entry.matchedTagId !== null) {
-      const key = normalizeTagName(entry.rawName);
-      if (key) pickedByNorm.set(key, entry.matchedTagId);
-    }
-  }
+export function buildApplyBackfillInput(
+  draft: ReadyBackfillDraft,
+  liveTagPreviewEntries?: readonly NormalTagPreviewEntry[],
+): ApplyMediaBackfillInput {
+  const resolvedMap = buildResolvedTagPreviewMap({
+    pickedTagEntries: [...draft.initialTagPreviews, ...draft.pickedTagEntries],
+    liveTagPreviewEntries,
+  });
 
   const addTagIds: number[] = [];
   const addTagNames: string[] = [];
@@ -387,11 +388,11 @@ export function buildApplyBackfillInput(draft: ReadyBackfillDraft): ApplyMediaBa
     if (!trimmed || !norm || seenTagNorms.has(norm)) continue;
     seenTagNorms.add(norm);
 
-    const pickedId = pickedByNorm.get(norm);
-    if (pickedId !== undefined) {
-      if (!seenTagIds.has(pickedId)) {
-        seenTagIds.add(pickedId);
-        addTagIds.push(pickedId);
+    const matchedTagId = resolvedMap.get(norm)?.matchedTagId ?? null;
+    if (matchedTagId !== null) {
+      if (!seenTagIds.has(matchedTagId)) {
+        seenTagIds.add(matchedTagId);
+        addTagIds.push(matchedTagId);
       }
     } else {
       addTagNames.push(trimmed);

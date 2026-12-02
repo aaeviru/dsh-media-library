@@ -185,11 +185,45 @@ export function prepareBackfillLookup(
   };
 }
 
+interface RecordedBackfillPreview {
+  readonly revision: number;
+  readonly actresses: readonly string[];
+}
+
+const lastPreviewByDb = new WeakMap<DatabaseSync, Map<string, RecordedBackfillPreview>>();
+
+function recordDbBackfillPreview(
+  db: DatabaseSync,
+  mediaId: string,
+  revision: number,
+  actresses: readonly string[],
+): void {
+  let map = lastPreviewByDb.get(db);
+  if (!map) {
+    map = new Map();
+    lastPreviewByDb.set(db, map);
+  }
+  map.set(mediaId, { revision, actresses: [...actresses] });
+}
+
+function getDbBackfillPreview(db: DatabaseSync, mediaId: string): RecordedBackfillPreview | undefined {
+  return lastPreviewByDb.get(db)?.get(mediaId);
+}
+
+function clearDbBackfillPreview(db: DatabaseSync, mediaId: string): void {
+  lastPreviewByDb.get(db)?.delete(mediaId);
+}
+
+export interface ApplyMediaBackfillOptions extends RunMutationOptions {
+  readonly requiredActresses?: readonly string[] | undefined;
+}
+
 export function buildBackfillDraftFromMetadata(
   db: DatabaseSync,
   mediaId: string,
   lookup: ProviderLookupResult,
   resolvedCode: string,
+  expectedRevision?: number | undefined,
 ): FetchBackfillMetadataResult {
   const numericMediaId = parseNumericMediaId(mediaId);
   const media =
@@ -203,6 +237,17 @@ export function buildBackfillDraftFromMetadata(
       reason: `Media #${mediaId} was not found.`,
       sourceUrl: lookup.sourceUrl,
       resolvedCode,
+    });
+  }
+
+  if (expectedRevision !== undefined && media.revision !== expectedRevision) {
+    return makeEmptyFetchError({
+      code: 'REVISION_CONFLICT',
+      category: 'client_error',
+      reason: `Media #${media.mediaId} changed while fetching remote metadata (expected revision ${expectedRevision}, current ${media.revision}); retry fetch.`,
+      sourceUrl: lookup.sourceUrl,
+      resolvedCode,
+      media,
     });
   }
 
@@ -271,6 +316,8 @@ export function buildBackfillDraftFromMetadata(
     catalogNumber: media.catalogNumber?.trim() ? media.catalogNumber : resolvedCode,
     mediaDate: media.mediaDate?.trim() ? media.mediaDate : remoteDate,
   };
+
+  recordDbBackfillPreview(db, media.mediaId, media.revision, remote.actresses);
 
   return {
     ok: true,
@@ -429,7 +476,7 @@ function parsePerformerDecisions(raw: unknown): ValidatedPerformerDecision[] {
 export function applyMediaBackfill(
   db: DatabaseSync,
   input: ApplyMediaBackfillInput,
-  options?: RunMutationOptions,
+  options?: ApplyMediaBackfillOptions,
 ): ApplyMediaBackfillResult {
   const outcome = runMutation(
     db,
@@ -503,6 +550,31 @@ export function applyMediaBackfill(
       const addTagNames = parseAddTagNames(input.addTagNames);
       const performerDecisions = parsePerformerDecisions(input.performerDecisions);
 
+      const dbPreview = getDbBackfillPreview(env.db, String(numericMediaId));
+      const effectiveRequiredActresses =
+        options?.requiredActresses ??
+        (dbPreview && dbPreview.revision === input.expectedRevision ? dbPreview.actresses : undefined);
+      if (effectiveRequiredActresses && effectiveRequiredActresses.length > 0) {
+        const decidedNorms = new Set(performerDecisions.map((entry) => entry.normalizedName));
+        const missingPerformers: string[] = [];
+        const seenRequired = new Set<string>();
+        for (const rawActress of effectiveRequiredActresses) {
+          const trimmed = rawActress.trim();
+          const norm = normalizePerformerName(trimmed);
+          if (!norm || seenRequired.has(norm)) continue;
+          seenRequired.add(norm);
+          if (!decidedNorms.has(norm)) {
+            missingPerformers.push(trimmed);
+          }
+        }
+        if (missingPerformers.length > 0) {
+          abort(
+            'INVALID_INPUT',
+            `Unresolved performer(s) require explicit decision before applying backfill: ${missingPerformers.join(', ')}.`,
+          );
+        }
+      }
+
       const provider =
         typeof input.provider === 'string' && input.provider.trim().length > 0 ? input.provider.trim() : null;
       const sourceUrl =
@@ -539,7 +611,7 @@ export function applyMediaBackfill(
            updated_at = excluded.updated_at`,
       );
       const selectTagByNormStmt = env.db.prepare(
-        'SELECT id, archived_at FROM tags WHERE normalized_name = ? LIMIT 1',
+        'SELECT id, kind, archived_at FROM tags WHERE normalized_name = ? LIMIT 1',
       );
       const selectActiveTagByNormStmt = env.db.prepare(
         'SELECT id, name FROM tags WHERE normalized_name = ? AND archived_at IS NULL LIMIT 1',
@@ -618,7 +690,7 @@ export function applyMediaBackfill(
         const tagName = cleanLabel(d.newTagName ?? entry.rawName, 'Performer tag name');
         const tagNorm = normalizeLabel(tagName);
         const existingTag = selectTagByNormStmt.get(tagNorm) as
-          | { id: number; archived_at: string | null }
+          | { id: number; kind: string; archived_at: string | null }
           | undefined;
 
         let resolvedTagId: number;
@@ -628,6 +700,12 @@ export function applyMediaBackfill(
             abort(
               'TAG_NAME_CONFLICT',
               `Tag "${tagName}" exists as an archived tag; restore or bind another tag.`,
+            );
+          }
+          if (existingTag.kind !== 'performer') {
+            abort(
+              'TAG_NAME_CONFLICT',
+              `Tag "${tagName}" already exists with kind "${existingTag.kind}"; choose "Bind Existing" instead of creating a new performer tag.`,
             );
           }
           resolvedTagId = Number(existingTag.id);
@@ -768,6 +846,7 @@ export function applyMediaBackfill(
     return outcome;
   }
 
+  clearDbBackfillPreview(db, outcome.mediaId);
   const media = getMediaDetailInDatabase(db, outcome.mediaId)!;
   return {
     ok: true,

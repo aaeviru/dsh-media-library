@@ -487,8 +487,8 @@ describe('backfill-draft pure state machine (Issue #66)', () => {
       title: 'Remote FC2 Title',
       mediaDate: '2026-08-20',
       catalogNumber: 'FC2-PPV-2233445',
-      addTagIds: [40],
-      addTagNames: ['HD', 'FreshTag'],
+      addTagIds: [10, 40],
+      addTagNames: ['FreshTag'],
       performerDecisions: [
         { rawName: 'Known Actress', mode: 'auto', tagId: 20 },
         {
@@ -507,6 +507,11 @@ describe('backfill-draft pure state machine (Issue #66)', () => {
         },
       ],
     });
+
+    // Alias previewed as matchedTagId=10 submits tagId=10 (not alias text) so remapping the alias cannot attach another tag
+    const aliasPayload = buildApplyBackfillInput(step3);
+    expect(aliasPayload.addTagIds).toEqual([10]);
+    expect(aliasPayload.addTagNames).toEqual(['FreshTag']);
   });
 
   it('produces an error phase when fetch fails', () => {
@@ -603,6 +608,21 @@ describe('MediaLibraryPanel untaggedOnly filter & Backfill quick-jump (Issue #66
     await waitFor(() => {
       expect(screen.getByTestId('backfill-row-102').getAttribute('aria-current')).toBe('true');
       expect(getMedia).toHaveBeenCalledWith({ mediaId: '102' });
+    });
+
+    // Selecting another row or searching clears a previously pinned tagged shortcut target
+    fireEvent.click(screen.getByTestId('tab-library-btn'));
+    fireEvent.click(screen.getByTestId('backfill-media-btn-101'));
+    await screen.findByTestId('backfill-row-101');
+    fireEvent.click(screen.getByTestId('backfill-row-102'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('backfill-row-101')).toBeNull();
+    });
+    fireEvent.change(screen.getByTestId('backfill-search-input'), { target: { value: 'no-such-video-xyz' } });
+    fireEvent.keyDown(screen.getByTestId('backfill-search-input'), { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('backfill-empty-list')).toBeTruthy();
+      expect(screen.queryByTestId('backfill-row-101')).toBeNull();
     });
   });
 });

@@ -675,6 +675,81 @@ describe('Issue #66 B5..B8: Atomic applyMediaBackfill, concurrency, rollback, an
         assert.equal(driftErr.ok, false);
         if (!driftErr.ok) assert.equal(driftErr.code, 'REVISION_CONFLICT');
         assert.deepEqual(countSnapshot(), before);
+
+        // 5. `create_performer_tag` colliding with an existing non-performer (`kind='custom'`) tag rejects and rolls back
+        const customKindErr = applyMediaBackfill(db, {
+          mediaId: String(mediaIds.fc2Empty),
+          expectedRevision: 1,
+          performerDecisions: [
+            {
+              rawName: 'AliasToCustom',
+              mode: 'create_performer_tag',
+              newTagName: 'SellerAlpha',
+              rememberRule: true,
+              rulePolicy: 'auto',
+            },
+          ],
+        });
+        assert.equal(customKindErr.ok, false);
+        if (!customKindErr.ok) assert.equal(customKindErr.code, 'TAG_NAME_CONFLICT');
+        assert.deepEqual(countSnapshot(), before);
+
+        // 6. Direct Host gate: buildBackfillDraftFromMetadata with pending performer blocks apply omitting performerDecisions
+        const pendingLookupDraft = buildBackfillDraftFromMetadata(
+          db,
+          String(mediaIds.fc2Empty),
+          {
+            category: 'ok',
+            reason: '',
+            sourceUrl: 'https://fc2cmadb.com/articles/1476760',
+            metadata: {
+              videoId: '1476760',
+              title: 'Pending Gate Test',
+              writer: '',
+              actresses: ['未知女優'],
+              mediaDate: '2025-10-01',
+              candidateTags: ['未知女優'],
+              sourceUrl: 'https://fc2cmadb.com/articles/1476760',
+              provider: 'FC2CMADB',
+            },
+          },
+          'FC2-PPV-1476760',
+          1,
+        );
+        assert.equal(pendingLookupDraft.ok, true);
+        const omittedPerformerErr = applyMediaBackfill(db, {
+          mediaId: String(mediaIds.fc2Empty),
+          expectedRevision: 1,
+          title: 'Bypass Attempt',
+        });
+        assert.equal(omittedPerformerErr.ok, false);
+        if (!omittedPerformerErr.ok) assert.equal(omittedPerformerErr.code, 'INVALID_INPUT');
+        assert.deepEqual(countSnapshot(), before);
+
+        // 7. Mid-lookup revision mismatch rejects stale FC2 article pairing
+        const staleLookupErr = buildBackfillDraftFromMetadata(
+          db,
+          String(mediaIds.fc2Empty),
+          {
+            category: 'ok',
+            reason: '',
+            sourceUrl: 'https://fc2cmadb.com/articles/1476760',
+            metadata: {
+              videoId: '1476760',
+              title: 'Old Article',
+              writer: '',
+              actresses: [],
+              mediaDate: '2025-10-01',
+              candidateTags: [],
+              sourceUrl: 'https://fc2cmadb.com/articles/1476760',
+              provider: 'FC2CMADB',
+            },
+          },
+          'FC2-PPV-1476760',
+          999,
+        );
+        assert.equal(staleLookupErr.ok, false);
+        assert.equal(staleLookupErr.code, 'REVISION_CONFLICT');
       } finally {
         db.close();
       }
@@ -824,9 +899,24 @@ describe('Issue #66 B5..B8: Atomic applyMediaBackfill, concurrency, rollback, an
       assert.equal(blockedRes.category, 'auth_or_blocked');
       assert.equal(fs.existsSync(backupDir), false);
 
-      // 6. applyMediaBackfill triggers daily auto-backup on success (after advancing clock)
+      // 6. Host enforces pending performer gate on applyMediaBackfill, then triggers daily auto-backup on valid apply
       await service.initialize();
+      const countBackups = () =>
+        fs.existsSync(backupDir) ? fs.readdirSync(backupDir).filter((f) => f.endsWith('.sqlite3')).length : 0;
+      const backupsAfterInit = countBackups();
       currentTime = new Date('2026-04-07T10:00:00.000Z');
+      const blockedBypass = await service.applyMediaBackfill({
+        mediaId: String(mediaIds.fc2Empty),
+        expectedRevision: 1,
+        provider: 'FC2CMADB',
+        sourceUrl: 'https://fc2cmadb.com/articles/1476760',
+        title: 'Bypass Without Performer Decisions',
+        addTagNames: ['ShouldNotWrite'],
+      });
+      assert.equal(blockedBypass.ok, false);
+      if (!blockedBypass.ok) assert.equal(blockedBypass.code, 'INVALID_INPUT');
+      assert.equal(countBackups(), backupsAfterInit, 'Rejected backfill must not trigger daily auto-backup');
+
       const applyRes = await service.applyMediaBackfill({
         mediaId: String(mediaIds.fc2Empty),
         expectedRevision: 1,
@@ -836,12 +926,52 @@ describe('Issue #66 B5..B8: Atomic applyMediaBackfill, concurrency, rollback, an
         catalogNumber: 'FC2-PPV-1476760',
         mediaDate: '2025-10-01',
         addTagNames: ['NewRemoteTag'],
+        performerDecisions: [
+          { rawName: '桜空もも', mode: 'auto', tagId: tagIds.performerAutoTag },
+          { rawName: '未知女優', mode: 'skip' },
+        ],
       });
       assert.equal(applyRes.ok, true);
-      const backupsAfterApply = fs.existsSync(backupDir)
-        ? fs.readdirSync(backupDir).filter((f) => f.endsWith('.sqlite3'))
-        : [];
-      assert.ok(backupsAfterApply.length >= 1, 'Expected daily auto-backup after successful applyMediaBackfill');
+      assert.ok(countBackups() > backupsAfterInit, 'Expected daily auto-backup after successful applyMediaBackfill');
+
+      // 6b. Concurrent media revision mutation during slow fetchBackfillMetadata returns REVISION_CONFLICT
+      mode = 'cmadb_deferred';
+      let mutatedMidFetch = false;
+      const concurrentFetcher = new MetadataFetcher({
+        cmadbBaseUrl: 'https://fc2cmadb.com',
+        ppvdbBaseUrl: 'https://fc2ppvdb.com',
+        retries: 1,
+        retryDelayMs: 0,
+        requestDelayMs: 0,
+        fetchImpl: async (url, init) => {
+          if (!mutatedMidFetch) {
+            mutatedMidFetch = true;
+            const { db: concurrentDb } = openMediaLibraryDatabase({ dbPath });
+            try {
+              concurrentDb
+                .prepare("UPDATE media_files SET catalog_number = 'FC2-PPV-9999999', revision = revision + 1 WHERE id = ?")
+                .run(mediaIds.fc2PrePopulated);
+            } finally {
+              concurrentDb.close();
+            }
+          }
+          return fetchImpl(url, init);
+        },
+      });
+      const concurrentService = new MediaLibrarySpikeService({
+        baseDir: dir,
+        dbPath,
+        metadataFetcher: concurrentFetcher,
+        autoDailyBackup: false,
+        now: () => currentTime,
+      });
+      const concurrentFetch = await concurrentService.fetchBackfillMetadata({
+        mediaId: String(mediaIds.fc2PrePopulated),
+      });
+      assert.equal(concurrentFetch.ok, false);
+      assert.equal(concurrentFetch.code, 'REVISION_CONFLICT');
+      assert.equal(concurrentFetch.media?.catalogNumber, 'FC2-PPV-9999999');
+      assert.equal(concurrentFetch.media?.revision, 2);
 
       // 7. READ_ONLY_DEGRADED mode: fetchBackfillMetadata still works read-only, applyMediaBackfill is rejected
       mode = 'cmadb_deferred';
@@ -901,7 +1031,7 @@ describe('Issue #66 B5..B8: Atomic applyMediaBackfill, concurrency, rollback, an
       }
       const frozenRes = await service.applyMediaBackfill({
         mediaId: String(mediaIds.fc2PrePopulated),
-        expectedRevision: 1,
+        expectedRevision: 2,
         performerDecisions: [
           {
             rawName: 'FrozenActress',

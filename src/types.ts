@@ -894,7 +894,7 @@ export interface BackfillSuggestedFields {
 
 export interface FetchBackfillMetadataResult {
   readonly ok: boolean;
-  readonly code?: 'INVALID_INPUT' | 'MEDIA_NOT_FOUND' | 'PATH_TRAVERSAL_REJECTED' | undefined;
+  readonly code?: 'INVALID_INPUT' | 'MEDIA_NOT_FOUND' | 'PATH_TRAVERSAL_REJECTED' | 'REVISION_CONFLICT' | undefined;
   readonly category: FetchedMetadataCandidate['category'];
   readonly reason: string;
   readonly provider: string | null;

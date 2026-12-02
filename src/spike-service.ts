@@ -433,6 +433,10 @@ export class MediaLibrarySpikeService {
   private readonly explicitRoots: readonly MediaRootConfig[] | undefined;
   private readonly explicitItems: readonly M1TestMediaItem[] | undefined;
   private readonly opener: NativeOpener;
+  private readonly lastBackfillFetchByMediaId = new Map<
+    string,
+    { readonly revision: number; readonly actresses: readonly string[] }
+  >();
   private readonly fileProbe: FileProbeFn;
   private initialization: Promise<void> | undefined;
   private degradedState: DegradedModeState = {
@@ -1900,12 +1904,32 @@ export class MediaLibrarySpikeService {
     const lookup = await provider.lookupFc2(prep.extracted.videoId);
 
     const dbAfter = new DatabaseSync(dbPath, { readOnly: true });
+    let result: FetchBackfillMetadataResult;
     try {
       dbAfter.exec('PRAGMA busy_timeout = 5000;');
-      return buildBackfillDraftFromMetadata(dbAfter, prep.mediaId, lookup, prep.extracted.code);
+      result = buildBackfillDraftFromMetadata(
+        dbAfter,
+        prep.mediaId,
+        lookup,
+        prep.extracted.code,
+        prep.media.revision,
+      );
     } finally {
       dbAfter.close();
     }
+
+    if (result.ok && result.media && result.remote) {
+      if (this.lastBackfillFetchByMediaId.size >= 64 && !this.lastBackfillFetchByMediaId.has(result.media.mediaId)) {
+        const oldestKey = this.lastBackfillFetchByMediaId.keys().next().value;
+        if (oldestKey !== undefined) this.lastBackfillFetchByMediaId.delete(oldestKey);
+      }
+      this.lastBackfillFetchByMediaId.set(result.media.mediaId, {
+        revision: result.media.revision,
+        actresses: [...result.remote.actresses],
+      });
+    }
+
+    return result;
   }
 
   async applyMediaBackfill(input: ApplyMediaBackfillInput): Promise<ApplyMediaBackfillResult> {
@@ -1931,6 +1955,12 @@ export class MediaLibrarySpikeService {
         failures: [],
       };
     }
+    const trimmedMediaId = typeof input?.mediaId === 'string' ? input.mediaId.trim() : '';
+    const recordedFetch = trimmedMediaId ? this.lastBackfillFetchByMediaId.get(trimmedMediaId) : undefined;
+    const requiredActresses =
+      recordedFetch && recordedFetch.revision === input?.expectedRevision
+        ? recordedFetch.actresses
+        : undefined;
     const res = await this.withInitializedDatabase((db) => {
       if (Array.isArray(input?.performerDecisions)) {
         for (const decision of input.performerDecisions) {
@@ -1955,9 +1985,10 @@ export class MediaLibrarySpikeService {
           }
         }
       }
-      return applyMediaBackfill(db, input, { now: this.now });
+      return applyMediaBackfill(db, input, { now: this.now, requiredActresses });
     });
     if (res.ok) {
+      if (trimmedMediaId) this.lastBackfillFetchByMediaId.delete(trimmedMediaId);
       await this.maybeTriggerDailyAutoBackup();
     }
     return res;
