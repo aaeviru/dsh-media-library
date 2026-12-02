@@ -1,6 +1,8 @@
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol';
 import type {
   AliasInput,
+  ApplyMediaBackfillInput,
+  ApplyMediaBackfillResult,
   CommitIngestionInput,
   CommitIngestionResult,
   CreateBackupInput,
@@ -14,6 +16,8 @@ import type {
   DeleteStagingFileResult,
   ExportMappingReportInput,
   ExportMappingReportResult,
+  FetchBackfillMetadataInput,
+  FetchBackfillMetadataResult,
   FetchedMetadataCandidate,
   FetchIngestionMetadataInput,
   GetMediaInput,
@@ -101,4 +105,6 @@ export interface MediaLibraryNamespace {
   listPerformerReviewQueue: (input?: ListPerformerReviewInput) => Promise<RemoteResult<PerformerReviewItem[]>>;
   resolvePerformerReview: (input: ResolvePerformerReviewInput) => Promise<RemoteResult<ResolvePerformerReviewResult>>;
   promotePerformerTagToManual: (input: PromotePerformerTagInput) => Promise<RemoteResult<PromotePerformerTagResult>>;
+  fetchBackfillMetadata: (input: FetchBackfillMetadataInput) => Promise<RemoteResult<FetchBackfillMetadataResult>>;
+  applyMediaBackfill: (input: ApplyMediaBackfillInput) => Promise<RemoteResult<ApplyMediaBackfillResult>>;
 }
