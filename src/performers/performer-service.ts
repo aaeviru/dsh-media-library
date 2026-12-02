@@ -10,6 +10,9 @@ import {
   type RunMutationOptions,
 } from '../mutations/transaction.ts';
 import type {
+  BackfillPerformerAutoMatch,
+  BackfillPerformerEvaluation,
+  BackfillPerformerPending,
   DeletePerformerAliasInput,
   DeletePerformerAliasResult,
   ListPerformerReviewInput,
@@ -263,6 +266,16 @@ export function deletePerformerAlias(
   return { ok: true };
 }
 
+function hydrateCandidateTagsByIds(db: DatabaseSync, ids: readonly number[]): PerformerCandidateTag[] {
+  const validIds = ids.filter((x): x is number => typeof x === 'number' && Number.isInteger(x) && x > 0);
+  if (validIds.length === 0) return [];
+  const placeholders = validIds.map(() => '?').join(', ');
+  const rows = db
+    .prepare(`SELECT id, name, kind FROM tags WHERE id IN (${placeholders}) AND archived_at IS NULL ORDER BY id ASC`)
+    .all(...validIds) as Array<{ id: number; name: string; kind: string }>;
+  return rows.map((r) => ({ id: Number(r.id), name: String(r.name), kind: String(r.kind) }));
+}
+
 function hydrateCandidateTags(db: DatabaseSync, rawJson: string): PerformerCandidateTag[] {
   let ids: number[] = [];
   try {
@@ -273,12 +286,7 @@ function hydrateCandidateTags(db: DatabaseSync, rawJson: string): PerformerCandi
   } catch {
     ids = [];
   }
-  if (ids.length === 0) return [];
-  const placeholders = ids.map(() => '?').join(', ');
-  const rows = db
-    .prepare(`SELECT id, name, kind FROM tags WHERE id IN (${placeholders}) AND archived_at IS NULL ORDER BY id ASC`)
-    .all(...ids) as Array<{ id: number; name: string; kind: string }>;
-  return rows.map((r) => ({ id: Number(r.id), name: String(r.name), kind: String(r.kind) }));
+  return hydrateCandidateTagsByIds(db, ids);
 }
 
 function mapReviewRow(db: DatabaseSync, row: Record<string, unknown>): PerformerReviewItem {
@@ -462,6 +470,109 @@ function tableHasColumn(db: DatabaseSync, tableName: string, columnName: string)
   return rows.some((row) => String(row.name) === columnName);
 }
 
+type PerformerRuleClassification =
+  | { readonly kind: 'auto'; readonly tagId: number; readonly tagName: string }
+  | { readonly kind: 'pending'; readonly reason: PerformerReviewReason; readonly candidateIds: readonly number[] };
+
+function classifyPerformerNameReadOnly(
+  db: DatabaseSync,
+  trimmed: string,
+  norm: string,
+  hasPerformerAliasesTable: boolean,
+): PerformerRuleClassification {
+  const rules = hasPerformerAliasesTable ? queryAliasesByNormalized(db, norm) : [];
+  const activeRules = rules.filter((r) => !r.archived_at);
+  const archivedRules = rules.filter((r) => Boolean(r.archived_at));
+
+  if (activeRules.length === 1 && activeRules[0]!.policy === 'auto' && archivedRules.length === 0) {
+    const match = activeRules[0]!;
+    return { kind: 'auto', tagId: Number(match.tag_id), tagName: String(match.tag_name) };
+  }
+
+  if (rules.length === 0) {
+    const exactMatches = queryExactActiveTagMatches(db, trimmed, norm);
+    if (exactMatches.length === 1) {
+      const match = exactMatches[0]!;
+      return { kind: 'auto', tagId: match.id, tagName: match.name };
+    }
+    if (exactMatches.length >= 2) {
+      return { kind: 'pending', reason: 'ambiguous', candidateIds: exactMatches.map((m) => m.id) };
+    }
+    return { kind: 'pending', reason: 'unknown', candidateIds: [] };
+  }
+
+  if (activeRules.length >= 2 || (activeRules.length === 1 && activeRules[0]!.policy === 'always_ask')) {
+    return { kind: 'pending', reason: 'ambiguous', candidateIds: activeRules.map((r) => Number(r.tag_id)) };
+  }
+  if (activeRules.length === 0 && archivedRules.length > 0) {
+    return { kind: 'pending', reason: 'archived_target', candidateIds: [] };
+  }
+  if (activeRules.length === 1 && archivedRules.length > 0) {
+    return { kind: 'pending', reason: 'ambiguous', candidateIds: activeRules.map((r) => Number(r.tag_id)) };
+  }
+  return { kind: 'pending', reason: 'unknown', candidateIds: [] };
+}
+
+/**
+ * Pure read-only performer classifier shared with Metadata Backfill (`Issue #66 B4`).
+ * Mirrors `evaluateManifestPerformers` rules without ever writing to SQLite tables.
+ */
+export function evaluatePerformerNamesReadOnly(
+  db: DatabaseSync,
+  rawActresses: readonly string[],
+  options?: { readonly mediaId?: number | null | undefined },
+): BackfillPerformerEvaluation {
+  if (!Array.isArray(rawActresses) || rawActresses.length === 0 || !tableExists(db, 'tags')) {
+    return { autoMatched: [], pending: [] };
+  }
+
+  const hasPerformerAliasesTable = tableExists(db, 'performer_aliases');
+  const mediaId =
+    typeof options?.mediaId === 'number' && Number.isSafeInteger(options.mediaId) && options.mediaId > 0
+      ? options.mediaId
+      : null;
+  const mediaTagStmt =
+    mediaId !== null && tableExists(db, 'media_tags')
+      ? db.prepare('SELECT source FROM media_tags WHERE media_id = ? AND tag_id = ? LIMIT 1')
+      : null;
+
+  const seenNorms = new Set<string>();
+  const autoMatched: BackfillPerformerAutoMatch[] = [];
+  const pending: BackfillPerformerPending[] = [];
+
+  for (const rawName of rawActresses) {
+    if (typeof rawName !== 'string') continue;
+    const trimmed = rawName.trim();
+    const norm = normalizePerformerName(trimmed);
+    if (!norm || seenNorms.has(norm)) continue;
+    seenNorms.add(norm);
+
+    const classification = classifyPerformerNameReadOnly(db, trimmed, norm, hasPerformerAliasesTable);
+    if (classification.kind === 'auto') {
+      const existing = mediaTagStmt
+        ? (mediaTagStmt.get(mediaId!, classification.tagId) as { source: string } | undefined)
+        : undefined;
+      autoMatched.push({
+        rawName: trimmed,
+        normalizedName: norm,
+        tagId: classification.tagId,
+        tagName: classification.tagName,
+        alreadyAssigned: existing !== undefined,
+        alreadyManual: existing?.source === 'manual',
+      });
+    } else {
+      pending.push({
+        rawName: trimmed,
+        normalizedName: norm,
+        reason: classification.reason,
+        candidateTags: hydrateCandidateTagsByIds(db, classification.candidateIds),
+      });
+    }
+  }
+
+  return { autoMatched, pending };
+}
+
 /**
  * Evaluate performer aliases for a manifest idempotently (`B1`, `B2`).
  * - Unique active `auto` rule -> `autoMatched` (`performer-rule`, confidence 1.0).
@@ -634,40 +745,14 @@ export function evaluateManifestPerformers(
     };
 
     // Evaluate deterministic performer_aliases rules first; explicit rules always win.
-    const rules = queryAliasesByNormalized(db, norm);
-    const activeRules = rules.filter((r) => !r.archived_at);
-    const archivedRules = rules.filter((r) => Boolean(r.archived_at));
-
-    if (activeRules.length === 1 && activeRules[0]!.policy === 'auto' && archivedRules.length === 0) {
-      const match = activeRules[0]!;
-      recordAutoMatch(Number(match.tag_id), String(match.tag_name));
+    const classification = classifyPerformerNameReadOnly(db, trimmed, norm, true);
+    if (classification.kind === 'auto') {
+      recordAutoMatch(classification.tagId, classification.tagName);
       continue;
     }
 
-    let reason: PerformerReviewReason = 'unknown';
-    let candidateIds: number[] = [];
-    if (rules.length === 0) {
-      // No explicit performer_aliases rule: fall back to deterministic exact-name match on active tags / tag_aliases.
-      const exactMatches = queryExactActiveTagMatches(db, trimmed, norm);
-      if (exactMatches.length === 1) {
-        const match = exactMatches[0]!;
-        recordAutoMatch(match.id, match.name);
-        continue;
-      }
-      if (exactMatches.length >= 2) {
-        reason = 'ambiguous';
-        candidateIds = exactMatches.map((m) => m.id);
-      }
-    } else if (activeRules.length >= 2 || (activeRules.length === 1 && activeRules[0]!.policy === 'always_ask')) {
-      reason = 'ambiguous';
-      candidateIds = activeRules.map((r) => Number(r.tag_id));
-    } else if (activeRules.length === 0 && archivedRules.length > 0) {
-      reason = 'archived_target';
-      candidateIds = [];
-    } else if (activeRules.length === 1 && archivedRules.length > 0) {
-      reason = 'ambiguous';
-      candidateIds = activeRules.map((r) => Number(r.tag_id));
-    }
+    const reason = classification.reason;
+    const candidateIds = classification.candidateIds;
 
     if (!readOnly) {
       db.prepare(

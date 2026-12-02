@@ -4,6 +4,8 @@ import { Config } from './config.ts';
 import { MediaLibrarySpikeService } from './spike-service.ts';
 import type {
   AliasInput,
+  ApplyMediaBackfillInput,
+  ApplyMediaBackfillResult,
   CommitIngestionInput,
   CommitIngestionResult,
   CreateBackupInput,
@@ -17,6 +19,8 @@ import type {
   DeleteStagingFileResult,
   ExportMappingReportInput,
   ExportMappingReportResult,
+  FetchBackfillMetadataInput,
+  FetchBackfillMetadataResult,
   FetchedMetadataCandidate,
   FetchIngestionMetadataInput,
   GetMediaInput,
@@ -414,5 +418,21 @@ export class MediaLibraryRemote extends TypertRemoteService {
   @Remote('promotePerformerTagToManual')
   async promotePerformerTagToManual(input: PromotePerformerTagInput): Promise<PromotePerformerTagResult> {
     return this.spikeService.promotePerformerTagToManual(input);
+  }
+
+  /**
+   * Pure read-only remote FC2 metadata lookup and preview assembly for an indexed media item.
+   */
+  @Remote('fetchBackfillMetadata')
+  async fetchBackfillMetadata(input: FetchBackfillMetadataInput): Promise<FetchBackfillMetadataResult> {
+    return this.spikeService.fetchBackfillMetadata(input);
+  }
+
+  /**
+   * Atomically apply a human-confirmed Metadata Backfill draft (additive-only tags, performers, and base fields).
+   */
+  @Remote('applyMediaBackfill')
+  async applyMediaBackfill(input: ApplyMediaBackfillInput): Promise<ApplyMediaBackfillResult> {
+    return this.spikeService.applyMediaBackfill(input);
   }
 }

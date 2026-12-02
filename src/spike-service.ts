@@ -8,6 +8,12 @@ import {
   openNativeAssociatedPath,
   revealNativePath,
 } from '@deepseek-ai/dsh-native-command';
+import {
+  applyMediaBackfill,
+  buildBackfillDraftFromMetadata,
+  createFc2BackfillMetadataProvider,
+  prepareBackfillLookup,
+} from './backfill/index.ts';
 import { collectDatabaseTableCounts } from './db/backup.ts';
 import {
   createOperationalBackup,
@@ -78,6 +84,8 @@ import {
 } from './search/search-repository.ts';
 import type {
   AliasInput,
+  ApplyMediaBackfillInput,
+  ApplyMediaBackfillResult,
   CommitIngestionInput,
   CommitIngestionResult,
   CreateBackupInput,
@@ -92,6 +100,8 @@ import type {
   DeletePerformerAliasResult,
   ExportMappingReportInput,
   ExportMappingReportResult,
+  FetchBackfillMetadataInput,
+  FetchBackfillMetadataResult,
   FetchedMetadataCandidate,
   FetchIngestionMetadataInput,
   GetMediaInput,
@@ -1789,6 +1799,167 @@ export class MediaLibrarySpikeService {
     }
     const res = await this.withInitializedDatabase((db) => promotePerformerTagToManual(db, input, { now: this.now }));
     if (res.ok) await this.maybeTriggerDailyAutoBackup();
+    return res;
+  }
+
+  // --- Issue #66: Metadata Backfill v1 (Indexed FC2 Videos) ---
+
+  async fetchBackfillMetadata(input: FetchBackfillMetadataInput): Promise<FetchBackfillMetadataResult> {
+    const raw = input as unknown as Record<string, unknown> | undefined;
+    if (raw && (raw.uncPath !== undefined || raw.tempPath !== undefined)) {
+      return {
+        ok: false,
+        code: 'PATH_TRAVERSAL_REJECTED',
+        category: 'client_error',
+        reason: 'Client must submit mediaId and optional catalogCodeOverride, not raw uncPath or tempPath.',
+        provider: null,
+        sourceUrl: '',
+        resolvedCode: null,
+        media: null,
+        remote: null,
+        suggested: null,
+        candidateTagPreviews: [],
+        performers: { autoMatched: [], pending: [] },
+      };
+    }
+
+    const rawMediaId = input?.mediaId;
+    const trimmedId = typeof rawMediaId === 'string' ? rawMediaId.trim() : '';
+    const numericId = /^\d+$/.test(trimmedId) ? Number(trimmedId) : NaN;
+    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+      return {
+        ok: false,
+        code: 'INVALID_INPUT',
+        category: 'client_error',
+        reason: 'Invalid mediaId: expected a positive numeric media identifier.',
+        provider: null,
+        sourceUrl: '',
+        resolvedCode: null,
+        media: null,
+        remote: null,
+        suggested: null,
+        candidateTagPreviews: [],
+        performers: { autoMatched: [], pending: [] },
+      };
+    }
+    if (input?.catalogCodeOverride !== undefined && typeof input.catalogCodeOverride !== 'string') {
+      return {
+        ok: false,
+        code: 'INVALID_INPUT',
+        category: 'client_error',
+        reason: 'catalogCodeOverride must be a string when provided.',
+        provider: null,
+        sourceUrl: '',
+        resolvedCode: null,
+        media: null,
+        remote: null,
+        suggested: null,
+        candidateTagPreviews: [],
+        performers: { autoMatched: [], pending: [] },
+      };
+    }
+
+    const dbPath = resolveLocalDatabasePath({ dbPath: this.localDatabasePath });
+    try {
+      fs.statSync(dbPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return {
+          ok: false,
+          code: 'MEDIA_NOT_FOUND',
+          category: 'client_error',
+          reason: `Media #${trimmedId} was not found.`,
+          provider: null,
+          sourceUrl: '',
+          resolvedCode: null,
+          media: null,
+          remote: null,
+          suggested: null,
+          candidateTagPreviews: [],
+          performers: { autoMatched: [], pending: [] },
+        };
+      }
+      throw err;
+    }
+
+    const prep = (() => {
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        db.exec('PRAGMA busy_timeout = 5000;');
+        return prepareBackfillLookup(db, trimmedId, input?.catalogCodeOverride);
+      } finally {
+        db.close();
+      }
+    })();
+
+    if (!prep.ready) {
+      return prep.result;
+    }
+
+    const provider = createFc2BackfillMetadataProvider(this.createMetadataFetcher());
+    const lookup = await provider.lookupFc2(prep.extracted.videoId);
+
+    const dbAfter = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      dbAfter.exec('PRAGMA busy_timeout = 5000;');
+      return buildBackfillDraftFromMetadata(dbAfter, prep.mediaId, lookup, prep.extracted.code);
+    } finally {
+      dbAfter.close();
+    }
+  }
+
+  async applyMediaBackfill(input: ApplyMediaBackfillInput): Promise<ApplyMediaBackfillResult> {
+    const raw = input as unknown as Record<string, unknown> | undefined;
+    if (raw && (raw.uncPath !== undefined || raw.tempPath !== undefined)) {
+      return {
+        ok: false,
+        code: 'INVALID_INPUT',
+        message: 'PATH_TRAVERSAL_REJECTED: Client must submit mediaId and backfill fields, not raw uncPath or tempPath.',
+        failures: [],
+      };
+    }
+    await this.initialize();
+    if (this.degradedState.degraded) {
+      return this.makeDegradedMutationError();
+    }
+    const activeDelete = hostRuntime[FILE_EXECUTION_KEY];
+    if (activeDelete?.databasePath === this.localDatabasePath && activeDelete.isStagingDelete) {
+      return {
+        ok: false,
+        code: 'IN_PROGRESS',
+        message: activeDelete.task.message || 'Staging soft-delete is currently running.',
+        failures: [],
+      };
+    }
+    const res = await this.withInitializedDatabase((db) => {
+      if (Array.isArray(input?.performerDecisions)) {
+        for (const decision of input.performerDecisions) {
+          if (
+            decision &&
+            typeof decision === 'object' &&
+            decision.mode !== 'skip' &&
+            decision.mode !== 'auto' &&
+            decision.rememberRule === true &&
+            typeof decision.rawName === 'string' &&
+            decision.rawName.trim().length > 0
+          ) {
+            const active = this.performerRuleTask(db, decision.rawName);
+            if (active) {
+              return {
+                ok: false as const,
+                code: 'IN_PROGRESS' as const,
+                message: `Task #${active.id} freezes this performer input.`,
+                failures: [],
+              };
+            }
+          }
+        }
+      }
+      return applyMediaBackfill(db, input, { now: this.now });
+    });
+    if (res.ok) {
+      await this.maybeTriggerDailyAutoBackup();
+    }
     return res;
   }
 

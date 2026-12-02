@@ -1,6 +1,7 @@
 export {
   deletePerformerAlias,
   evaluateManifestPerformers,
+  evaluatePerformerNamesReadOnly,
   getPerformerReviewItemById,
   listPerformerAliases,
   listPerformerReviewQueue,

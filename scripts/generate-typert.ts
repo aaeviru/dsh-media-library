@@ -22,6 +22,7 @@ const MUTATION_ERROR_CODES = [
   'MERGE_WOULD_CREATE_CYCLE',
   'TAG_ARCHIVED',
   'TAG_NOT_ARCHIVED',
+  'READ_ONLY_DEGRADED',
   'INTERNAL_ERROR',
 ];
 const codeUnion = `z.union([${MUTATION_ERROR_CODES.map(c => `z.literal('${c}')`).join(', ')}]).readonly()`;
@@ -170,6 +171,11 @@ const MUTATION_SCHEMAS = [
   `let _mediaLibrary_moveMediaResult$schema$value\nconst _mediaLibrary_moveMediaResult$schema = () => (_mediaLibrary_moveMediaResult$schema$value ??= z.object({ ok: ${BOOL}, code: ${STR}.optional(), message: ${STR}, mediaId: ${STR}.optional(), rootId: ${STR}.optional(), previousRelativePath: ${STR}.optional(), relativePath: ${STR}.optional(), revision: ${NUM}.optional(), mutationId: ${NUM}.optional() }).readonly())`,
   `let _mediaLibrary_deleteMediaInput$schema$value\nconst _mediaLibrary_deleteMediaInput$schema = () => (_mediaLibrary_deleteMediaInput$schema$value ??= z.object({ mediaId: ${STR}, expectedRevision: ${NUM} }).strict().readonly())`,
   `let _mediaLibrary_deleteMediaResult$schema$value\nconst _mediaLibrary_deleteMediaResult$schema = () => (_mediaLibrary_deleteMediaResult$schema$value ??= z.object({ ok: ${BOOL}, code: ${STR}.optional(), message: ${STR}, mediaId: ${STR}.optional(), deletedTagCount: ${NUM}.optional(), trashRelativePath: ${STR}.optional(), fileSize: ${NUM}.optional(), mutationId: ${NUM}.optional() }).readonly())`,
+  `let _mediaLibrary_fetchBackfillMetadataInput$schema$value\nconst _mediaLibrary_fetchBackfillMetadataInput$schema = () => (_mediaLibrary_fetchBackfillMetadataInput$schema$value ??= z.object({ mediaId: ${STR}, catalogCodeOverride: ${STR}.optional() }).strict().readonly())`,
+  `let _mediaLibrary_fetchBackfillMetadataResult$schema$value\nconst _mediaLibrary_fetchBackfillMetadataResult$schema = () => (_mediaLibrary_fetchBackfillMetadataResult$schema$value ??= z.object({ ok: ${BOOL}, code: z.enum(['INVALID_INPUT', 'MEDIA_NOT_FOUND', 'PATH_TRAVERSAL_REJECTED']).readonly().optional(), category: z.enum(['ok', 'not_found', 'auth_or_blocked', 'rate_limited', 'transient_http', 'transient_network', 'parse_error', 'client_error', 'no_code']).readonly(), reason: ${STR}, provider: ${STR}.nullable(), sourceUrl: ${STR}, resolvedCode: ${STR}.nullable(), media: _mediaLibrary_getMediaResult$schema(), remote: z.object({ title: ${STR}.nullable(), writer: ${STR}.nullable(), mediaDate: ${STR}.nullable(), actresses: z.array(${STR}).readonly(), candidateTags: z.array(${STR}).readonly() }).readonly().nullable(), suggested: z.object({ title: ${STR}.nullable(), catalogNumber: ${STR}.nullable(), mediaDate: ${STR}.nullable() }).readonly().nullable(), candidateTagPreviews: z.array(_mediaLibrary_normalTagPreviewEntry$schema()).readonly(), performers: z.object({ autoMatched: z.array(z.object({ rawName: ${STR}, normalizedName: ${STR}, tagId: ${NUM}, tagName: ${STR}, alreadyAssigned: ${BOOL}, alreadyManual: ${BOOL} }).readonly()).readonly(), pending: z.array(z.object({ rawName: ${STR}, normalizedName: ${STR}, reason: z.enum(['unknown', 'ambiguous', 'archived_target']).readonly(), candidateTags: z.array(_mediaLibrary_performerCandidateTag$schema()).readonly() }).readonly()).readonly() }).readonly() }).readonly())`,
+  `let _mediaLibrary_backfillPerformerDecision$schema$value\nconst _mediaLibrary_backfillPerformerDecision$schema = () => (_mediaLibrary_backfillPerformerDecision$schema$value ??= z.union([z.object({ rawName: ${STR}, mode: z.literal('auto').readonly(), tagId: ${NUM} }).strict().readonly(), z.object({ rawName: ${STR}, mode: z.literal('bind_existing').readonly(), tagId: ${NUM}, rememberRule: ${BOOL}.optional(), rulePolicy: z.enum(['auto', 'always_ask']).readonly().optional() }).strict().readonly(), z.object({ rawName: ${STR}, mode: z.literal('create_performer_tag').readonly(), newTagName: ${STR}.optional(), rememberRule: ${BOOL}.optional(), rulePolicy: z.enum(['auto', 'always_ask']).readonly().optional() }).strict().readonly(), z.object({ rawName: ${STR}, mode: z.literal('skip').readonly() }).strict().readonly()]).readonly())`,
+  `let _mediaLibrary_applyMediaBackfillInput$schema$value\nconst _mediaLibrary_applyMediaBackfillInput$schema = () => (_mediaLibrary_applyMediaBackfillInput$schema$value ??= z.object({ mediaId: ${STR}, expectedRevision: ${NUM}, provider: ${STR}.nullable().optional(), sourceUrl: ${STR}.nullable().optional(), title: ${STR}.nullable().optional(), mediaDate: ${STR}.nullable().optional(), catalogNumber: ${STR}.nullable().optional(), addTagIds: z.array(${NUM}).readonly().optional(), addTagNames: z.array(${STR}).readonly().optional(), performerDecisions: z.array(_mediaLibrary_backfillPerformerDecision$schema()).readonly().optional() }).strict().readonly())`,
+  `let _mediaLibrary_applyMediaBackfillResult$schema$value\nconst _mediaLibrary_applyMediaBackfillResult$schema = () => (_mediaLibrary_applyMediaBackfillResult$schema$value ??= z.union([z.object({ ok: z.literal(true).readonly(), mutationId: ${NUM}, mediaId: ${STR}, revision: ${NUM}, addedTagCount: ${NUM}, createdTagIds: z.array(${NUM}).readonly(), rememberedAliases: ${NUM}, media: _mediaLibrary_mediaDetailItem$schema() }).readonly(), _mediaLibrary_mutationError()]))`,
 ].join('\n\n');
 
 interface MutationMethodSpec {
@@ -206,6 +212,8 @@ const MUTATION_METHODS: MutationMethodSpec[] = [
   { name: 'deleteStagingFile', description: 'Safely soft-delete an unindexed video file inside the staging temp folder into <stagingDir>/.trash.', inputKey: 'deleteStagingFileInput', inputType: 'DeleteStagingFileInput', resultKey: 'deleteStagingFileResult', resultType: 'DeleteStagingFileResult', paramDescription: 'Manifest id and/or staging relativePath with expectedFileSize confirmation.', line: 327 },
   { name: 'moveMedia', description: 'Move a single indexed video file to a non-empty subdirectory under its allowlisted media root.', inputKey: 'moveMediaInput', inputType: 'MoveMediaInput', resultKey: 'moveMediaResult', resultType: 'MoveMediaResult', paramDescription: 'Media id, target subdirectory under root, and expected revision.', line: 174 },
   { name: 'deleteMedia', description: 'Soft-delete a single indexed video file into <root>/.trash and remove its catalog record and bound tags.', inputKey: 'deleteMediaInput', inputType: 'DeleteMediaInput', resultKey: 'deleteMediaResult', resultType: 'DeleteMediaResult', paramDescription: 'Media id and expected revision.', line: 182 },
+  { name: 'fetchBackfillMetadata', description: 'Pure read-only remote FC2 metadata lookup and preview assembly for an indexed media item.', inputKey: 'fetchBackfillMetadataInput', inputType: 'FetchBackfillMetadataInput', resultKey: 'fetchBackfillMetadataResult', resultType: 'FetchBackfillMetadataResult', paramDescription: 'Media id and optional catalogCodeOverride.', line: 426 },
+  { name: 'applyMediaBackfill', description: 'Atomically apply a human-confirmed Metadata Backfill draft (additive-only tags, performers, and base fields).', inputKey: 'applyMediaBackfillInput', inputType: 'ApplyMediaBackfillInput', resultKey: 'applyMediaBackfillResult', resultType: 'ApplyMediaBackfillResult', paramDescription: 'Media id, expectedRevision, confirmed metadata, additive tags, and performer decisions.', line: 434 },
 ];
 
 function mutationMethodEntry(m: MutationMethodSpec): string {
@@ -383,6 +391,7 @@ const _mediaLibrary_searchMediaInput$schema = () => (_mediaLibrary_searchMediaIn
   catalogMatchMode: z.union([z.literal('exact'), z.literal('prefix')]).optional().readonly(),
   tagIds: z.array(z.number()).optional().readonly(),
   tagNamesOrAliases: z.array(z.string()).optional().readonly(),
+  untaggedOnly: z.boolean().optional().readonly(),
   dateFrom: z.string().optional().readonly(),
   dateTo: z.string().optional().readonly(),
   sortBy: z.union([
@@ -446,8 +455,8 @@ const _mediaLibrary_getMediaInput$schema = () => (_mediaLibrary_getMediaInput$sc
   mediaId: z.string().readonly(),
 }))
 
-let _mediaLibrary_getMediaResult$schema$value
-const _mediaLibrary_getMediaResult$schema = () => (_mediaLibrary_getMediaResult$schema$value ??= z.object({
+let _mediaLibrary_mediaDetailItem$schema$value
+const _mediaLibrary_mediaDetailItem$schema = () => (_mediaLibrary_mediaDetailItem$schema$value ??= z.object({
   mediaId: z.string().readonly(),
   id: z.number().readonly(),
   rootId: z.string().readonly(),
@@ -472,7 +481,10 @@ const _mediaLibrary_getMediaResult$schema = () => (_mediaLibrary_getMediaResult$
     value: z.string().readonly(),
     isMultiline: z.boolean().readonly(),
   })).readonly(),
-}).nullable())
+}))
+
+let _mediaLibrary_getMediaResult$schema$value
+const _mediaLibrary_getMediaResult$schema = () => (_mediaLibrary_getMediaResult$schema$value ??= _mediaLibrary_mediaDetailItem$schema().nullable())
 
 let _mediaLibrary_importInput$schema$value
 const _mediaLibrary_importInput$schema = () => (_mediaLibrary_importInput$schema$value ??= z.object({
