@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-experimental-media-library",
-  "version": "0.7.12",
+  "version": "0.7.13",
   "private": true,
   "type": "module",
   "main": "lib/index.js",
