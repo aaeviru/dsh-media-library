@@ -14,6 +14,7 @@ When a helper enforces a Host security invariant (such as `stagingDir` or allowl
 
 ## 3. Filesystem vs Config Path Contract
 
-Distinguish filesystem relative paths from user-edited configuration paths:
-- **Filesystem filenames & relative paths** (`media_files.relative_path`, staging `relativePath`): preserve the raw string verbatim when splitting segments, resolving paths, or matching files; use `.trim()` only to test whether the input is blank so leading/trailing spaces cannot silently redirect operations to a sibling file.
-- **User-edited config directory & subdir paths** (`uncRoot`, `stagingDir`, `nasBackupDir`, `tagstudioCopyPath`, `ingestionTargetSubdir`): trim outer whitespace and validate at the config boundary using shared pure helpers (`parseCanonicalUncRoot`, `validateTargetSubdir`).
+All path normalization, joining, and validation across Host and Client goes through the single pure function `normalizePath(...parts)` in `src/paths.ts`:
+- **Unified `/` output & exact case**: Accepts Windows `\` or POSIX `/` on input, always outputs `/`, preserves original case (never apply `.toLowerCase()` case folding to paths), and preserves raw leading/trailing spaces on non-blank segments verbatim.
+- **Filesystem filenames & relative paths** (`media_files.relative_path`, staging `relativePath`): pass raw strings verbatim into `normalizePath(...)` without trimming outer spaces so leading/trailing spaces cannot silently redirect operations to a sibling file.
+- **User-edited config directory & subdir paths** (`uncRoot`, `stagingDir`, `nasBackupDir`, `tagstudioCopyPath`, `ingestionTargetSubdir`): call `.trim()` on the outer config input before passing it to `normalizePath(...)`, then check the required root kind (`startsWith('//')` for UNC roots; relative non-drive for `ingestionTargetSubdir`).

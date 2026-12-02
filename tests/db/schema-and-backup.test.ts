@@ -80,7 +80,7 @@ describe('Local SQLite Schema, Migration Runner & Backup/Restore (Issue #3 B1, B
       const res1 = await migrateDatabase(db, { dbPath })
       assert.equal(res1.previousVersion, 0)
       assert.equal(res1.currentVersion, CURRENT_SCHEMA_VERSION)
-      assert.deepEqual(res1.appliedVersions, [1, 2, 3, 4, 5, 6, 7])
+      assert.deepEqual(res1.appliedVersions, [1, 2, 3, 4, 5, 6, 7, 8])
       assert.equal(res1.preUpgradeBackupPath, null)
       assert.equal(res1.health.ok, true)
 
@@ -273,5 +273,152 @@ describe('Local SQLite Schema, Migration Runner & Backup/Restore (Issue #3 B1, B
     const bundlePkg = JSON.parse(readFileSync(path.join(repoRoot, 'bundle', 'package.json'), 'utf8')) as { version: string }
     assert.equal(APP_VERSION, rootPkg.version)
     assert.equal(APP_VERSION, bundlePkg.version)
+  })
+
+  it('Issue #84: migrates v7 mixed \\ and / paths to canonical / with pre-upgrade backup and preserves tags/text fields', async () => {
+    const dbPath = path.join(tempRoot, 'v7-to-v8', 'library.sqlite3')
+    const backupDir = path.join(tempRoot, 'v7-to-v8', 'backups')
+    const { db } = openMediaLibraryDatabase({ dbPath })
+    try {
+      await migrateDatabase(db, {
+        dbPath,
+        backupDir,
+        migrations: DEFAULT_MIGRATIONS.filter(m => m.version <= 7),
+      })
+      assert.equal(getCurrentSchemaVersion(db), 7)
+
+      db.exec(`
+        INSERT INTO media_roots (id, name, canonical_unc_root, enabled, created_at)
+        VALUES
+          ('nas-main', 'NAS Main', '\\\\SynologyNAS\\Media\\', 1, '2026-11-15T00:00:00Z'),
+          ('nas-dup', 'NAS Dup', '\\\\SynologyNAS\\\\MediaDup\\\\', 1, '2026-11-15T00:00:00Z'),
+          ('nas-ext', 'NAS Ext', '\\\\?\\UNC\\ArchiveNAS\\Share\\Sub\\', 1, '2026-11-15T00:00:00Z');
+
+        INSERT INTO media_files (id, root_id, relative_path, filename, extension, status, revision)
+        VALUES
+          (1, 'nas-main', '2026\\11\\clip-a.mp4', 'clip-a.mp4', 'mp4', 'indexed', 1),
+          (2, 'nas-main', '2026/12/clip-b.mkv', 'clip-b.mkv', 'mkv', 'indexed', 1),
+          (3, 'nas-ext', 'Mixed\\Sub/Dir\\clip-c.mp4', 'clip-c.mp4', 'mp4', 'indexed', 1);
+
+        INSERT INTO tags (id, name, normalized_name, kind, created_at, updated_at, revision)
+        VALUES (10, 'KeepTag', 'keeptag', 'custom', '2026-11-15T00:00:00Z', '2026-11-15T00:00:00Z', 1);
+        INSERT INTO media_tags (media_id, tag_id, source, created_at)
+        VALUES (1, 10, 'manual', '2026-11-15T00:00:00Z');
+        INSERT INTO media_text_fields (media_id, field_name, field_value)
+        VALUES (1, 'Note', 'Preserve backslash \\ inside text field');
+
+        INSERT INTO ingestion_manifests (
+          source_id, temp_path, target_root_id, target_relative_path, filename,
+          checksum_sha256, file_size, state, review_decision, created_at, updated_at
+        ) VALUES (
+          'staging:ingested/2026/11/pending.mp4:100',
+          '\\\\SynologyNAS\\Media\\temp\\sub\\pending.mp4',
+          'nas-main',
+          'ingested\\2026\\11\\pending.mp4',
+          'pending.mp4',
+          'abc123',
+          100,
+          'reviewed',
+          'approved',
+          '2026-11-15T00:00:00Z',
+          '2026-11-15T00:00:00Z'
+        );
+      `)
+
+      const upgrade = await migrateDatabase(db, { dbPath, backupDir })
+      assert.equal(upgrade.previousVersion, 7)
+      assert.equal(upgrade.currentVersion, 8)
+      assert.deepEqual(upgrade.appliedVersions, [8])
+      assert.equal(upgrade.health.ok, true)
+      assert.ok(upgrade.preUpgradeBackupPath && existsSync(upgrade.preUpgradeBackupPath))
+      assert.match(path.basename(upgrade.preUpgradeBackupPath), /^pre-migrate-v7-to-v8-/)
+
+      const roots = (
+        db
+          .prepare('SELECT id, canonical_unc_root FROM media_roots ORDER BY id ASC')
+          .all() as Array<{ id: string; canonical_unc_root: string }>
+      ).map(r => ({ ...r }))
+      assert.deepEqual(roots, [
+        { id: 'nas-dup', canonical_unc_root: '//SynologyNAS/MediaDup' },
+        { id: 'nas-ext', canonical_unc_root: '//ArchiveNAS/Share/Sub' },
+        { id: 'nas-main', canonical_unc_root: '//SynologyNAS/Media' },
+      ])
+
+      const files = (
+        db
+          .prepare('SELECT id, relative_path FROM media_files ORDER BY id ASC')
+          .all() as Array<{ id: number; relative_path: string }>
+      ).map(r => ({ ...r }))
+      assert.deepEqual(files, [
+        { id: 1, relative_path: '2026/11/clip-a.mp4' },
+        { id: 2, relative_path: '2026/12/clip-b.mkv' },
+        { id: 3, relative_path: 'Mixed/Sub/Dir/clip-c.mp4' },
+      ])
+
+      const manifest = {
+        ...(db
+          .prepare('SELECT temp_path, target_relative_path FROM ingestion_manifests LIMIT 1')
+          .get() as { temp_path: string; target_relative_path: string }),
+      }
+      assert.deepEqual(manifest, {
+        temp_path: '//SynologyNAS/Media/temp/sub/pending.mp4',
+        target_relative_path: 'ingested/2026/11/pending.mp4',
+      })
+
+      // Tags and text fields remain untouched (including literal backslashes inside text values)
+      const tagLink = db.prepare('SELECT media_id, tag_id FROM media_tags').all()
+      assert.equal(tagLink.length, 1)
+      const textField = db.prepare('SELECT field_value FROM media_text_fields WHERE media_id = 1').get() as {
+        field_value: string
+      }
+      assert.equal(textField.field_value, 'Preserve backslash \\ inside text field')
+    } finally {
+      db.close()
+    }
+  })
+
+  it('Issue #84: aborts and rolls back v7 -> v8 when media_files has colliding \\ and / paths under the same root_id', async () => {
+    const dbPath = path.join(tempRoot, 'v7-to-v8-collision', 'library.sqlite3')
+    const backupDir = path.join(tempRoot, 'v7-to-v8-collision', 'backups')
+    const { db } = openMediaLibraryDatabase({ dbPath })
+    try {
+      await migrateDatabase(db, {
+        dbPath,
+        backupDir,
+        migrations: DEFAULT_MIGRATIONS.filter(m => m.version <= 7),
+      })
+
+      db.exec(`
+        INSERT INTO media_roots (id, name, canonical_unc_root, enabled, created_at)
+        VALUES ('nas-main', 'NAS Main', '\\\\SynologyNAS\\Media', 1, '2026-11-15T00:00:00Z');
+        INSERT INTO media_files (id, root_id, relative_path, filename, extension, status, revision)
+        VALUES
+          (1, 'nas-main', 'a\\b.mp4', 'b.mp4', 'mp4', 'indexed', 1),
+          (2, 'nas-main', 'a/b.mp4', 'b.mp4', 'mp4', 'indexed', 1);
+      `)
+
+      await assert.rejects(
+        () => migrateDatabase(db, { dbPath, backupDir }),
+        /\(nas-main, a\/b\.mp4\)/,
+      )
+
+      // Rolled back cleanly to v7 with original rows intact
+      assert.equal(getCurrentSchemaVersion(db), 7)
+      const rootRow = db.prepare("SELECT canonical_unc_root FROM media_roots WHERE id = 'nas-main'").get() as {
+        canonical_unc_root: string
+      }
+      assert.equal(rootRow.canonical_unc_root, '\\\\SynologyNAS\\Media')
+      const files = (
+        db
+          .prepare('SELECT id, relative_path FROM media_files ORDER BY id ASC')
+          .all() as Array<{ id: number; relative_path: string }>
+      ).map(r => ({ ...r }))
+      assert.deepEqual(files, [
+        { id: 1, relative_path: 'a\\b.mp4' },
+        { id: 2, relative_path: 'a/b.mp4' },
+      ])
+    } finally {
+      db.close()
+    }
   })
 })

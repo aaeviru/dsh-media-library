@@ -41,7 +41,6 @@ import {
   listIngestionTasks,
   markInterruptedIngestionTasks,
   MetadataFetcher,
-  normalizeTargetSubdir,
   reconcileIngestionManifests,
   reviewIngestionManifest,
   scanStagingDirectory,
@@ -138,11 +137,8 @@ import type {
   UpsertPerformerAliasInput,
   UpsertPerformerAliasResult,
 } from './types.ts';
+import { normalizePath } from './paths.ts';
 import { APP_VERSION } from './version.ts';
-import {
-  normalizeCanonicalUncRoot,
-  resolveAllowlistedUncPath,
-} from './unc-path.ts';
 
 // Config/plugin replacement can create a second service while old async I/O is still alive.
 // Keep process-local ownership across module reloads; a true Host restart starts with an empty registry.
@@ -173,42 +169,42 @@ export const DEFAULT_M1_TEST_ITEMS: readonly M1TestMediaItem[] = [
   {
     mediaId: 'm1-basic-mkv',
     rootId: DEFAULT_M1_ROOT_ID,
-    relativePath: 'movies\\sample-basic.mkv',
+    relativePath: 'movies/sample-basic.mkv',
     label: 'Basic ASCII path (.mkv)',
     scenario: 'basic',
   },
   {
     mediaId: 'm1-spaces-mp4',
     rootId: DEFAULT_M1_ROOT_ID,
-    relativePath: 'movies\\Folder With Spaces\\Sample Video With Spaces.mp4',
+    relativePath: 'movies/Folder With Spaces/Sample Video With Spaces.mp4',
     label: 'Path containing spaces (.mp4)',
     scenario: 'spaces',
   },
   {
     mediaId: 'm1-cjk-mkv',
     rootId: DEFAULT_M1_ROOT_ID,
-    relativePath: '动画归档\\测试目录\\中文文件名测试_01.mkv',
+    relativePath: '动画归档/测试目录/中文文件名测试_01.mkv',
     label: 'Chinese / CJK directory and filename (.mkv)',
     scenario: 'cjk',
   },
   {
     mediaId: 'm1-comma-mkv',
     rootId: DEFAULT_M1_ROOT_ID,
-    relativePath: 'movies\\director, cut\\part 1, scene 2 [1080p].mkv',
+    relativePath: 'movies/director, cut/part 1, scene 2 [1080p].mkv',
     label: 'Path containing commas (explorer.exe /select, hazards)',
     scenario: 'comma',
   },
   {
     mediaId: 'm1-long-path-mkv',
     rootId: DEFAULT_M1_ROOT_ID,
-    relativePath: `${LONG_SUBDIR_A}\\${LONG_SUBDIR_B}\\${LONG_SUBDIR_C}\\deeply_nested_long_unc_path_sample_video_exceeding_260_characters.mkv`,
+    relativePath: `${LONG_SUBDIR_A}/${LONG_SUBDIR_B}/${LONG_SUBDIR_C}/deeply_nested_long_unc_path_sample_video_exceeding_260_characters.mkv`,
     label: 'Long UNC path (> 260 characters)',
     scenario: 'long_path',
   },
   {
     mediaId: 'm1-missing-file',
     rootId: DEFAULT_M1_ROOT_ID,
-    relativePath: 'movies\\__non_existent_m1_spike_target__.mkv',
+    relativePath: 'movies/__non_existent_m1_spike_target__.mkv',
     label: 'Missing target file (structured error check)',
     scenario: 'missing_file',
   },
@@ -439,7 +435,7 @@ export class MediaLibrarySpikeService {
       : path.join(this.localDataDir, 'library.sqlite3');
     this.backupDir = path.join(path.dirname(this.localDatabasePath), 'backups');
     this.spikeOverridePath = path.join(this.localDataDir, 'm1-spike.json');
-    this.configuredUncRoot = options.configuredUncRoot ?? '\\\\NAS\\MediaTest';
+    this.configuredUncRoot = options.configuredUncRoot ?? '//NAS/MediaTest';
     this.configuredTagStudioCopyPath = options.configuredTagStudioCopyPath ?? '';
     this.configuredNasBackupDir = options.configuredNasBackupDir ?? '';
     this.configuredStagingDir = options.configuredStagingDir ?? '';
@@ -731,14 +727,18 @@ export class MediaLibrarySpikeService {
   } {
     const override = this.readLocalOverrideFile();
     const rawUncRoot =
-      override?.uncRoot?.trim() || this.readConfiguredUncRoot().trim() || '\\\\NAS\\MediaTest';
-    const normalizedRoot = normalizeCanonicalUncRoot(rawUncRoot);
-    const activeUncRoot = normalizedRoot.ok ? normalizedRoot.canonicalRoot : rawUncRoot;
+      override?.uncRoot?.trim() || this.readConfiguredUncRoot().trim() || '//NAS/MediaTest';
+    const normalizedRoot = normalizePath(rawUncRoot);
+    const activeUncRoot =
+      normalizedRoot.ok && normalizedRoot.path.startsWith('//') ? normalizedRoot.path : rawUncRoot;
 
-    const defaultTagStudioSourcePath =
+    const rawTagStudioSourcePath =
       override?.tagstudioCopyPath?.trim() ||
       this.readConfiguredTagStudioCopyPath().trim() ||
       '';
+    const normTagStudioPath = rawTagStudioSourcePath ? normalizePath(rawTagStudioSourcePath) : null;
+    const defaultTagStudioSourcePath =
+      normTagStudioPath && normTagStudioPath.ok ? normTagStudioPath.path : rawTagStudioSourcePath;
 
     const roots: readonly MediaRootConfig[] =
       this.explicitRoots ??
@@ -765,6 +765,12 @@ export class MediaLibrarySpikeService {
 
   getSpikeStatus(): SpikeStatus {
     const { activeUncRoot, roots, items } = this.getEffectiveRootsAndItems();
+    const rawSubdir = this.readStringSetting(this.configuredTargetSubdir).trim();
+    const normSubdir = normalizePath(rawSubdir);
+    const ingestionTargetSubdir =
+      normSubdir.ok && !normSubdir.path.startsWith('/') && !/^[A-Za-z]:/.test(normSubdir.path)
+        ? normSubdir.path
+        : rawSubdir;
     return {
       platform: process.platform,
       nodeVersion: process.version,
@@ -773,7 +779,7 @@ export class MediaLibrarySpikeService {
       localDatabasePath: this.localDatabasePath,
       spikeOverridePath: this.spikeOverridePath,
       activeUncRoot,
-      ingestionTargetSubdir: normalizeTargetSubdir(this.readStringSetting(this.configuredTargetSubdir)),
+      ingestionTargetSubdir,
       ingestionAutoDateSubdir: this.readAutoDateSubdir(),
       roots,
       items,
@@ -963,12 +969,25 @@ export class MediaLibrarySpikeService {
     await this.initialize();
     const { roots } = this.getEffectiveRootsAndItems();
     const configuredStaging = this.readStringSetting(this.configuredStagingDir).trim();
-    const targetSubdir = normalizeTargetSubdir(this.readStringSetting(this.configuredTargetSubdir));
+    const rawSubdir = this.readStringSetting(this.configuredTargetSubdir).trim();
+    const normSubdir = normalizePath(rawSubdir);
+    const targetSubdir =
+      normSubdir.ok && !normSubdir.path.startsWith('/') && !/^[A-Za-z]:/.test(normSubdir.path)
+        ? normSubdir.path
+        : rawSubdir;
     const defaultRoot = roots.find((r) => r.rootId === DEFAULT_M1_ROOT_ID && r.enabled);
-    const isPlaceholderUnc = !configuredStaging && defaultRoot?.canonicalUncRoot.toLowerCase() === '\\\\nas\\mediatest';
-    const effectiveStagingDir =
-      configuredStaging ||
-      (defaultRoot ? path.join(defaultRoot.canonicalUncRoot, 'temp') : '');
+    const normDefaultRoot = defaultRoot ? normalizePath(defaultRoot.canonicalUncRoot.trim()) : null;
+    const isPlaceholderUnc =
+      !configuredStaging &&
+      normDefaultRoot !== null &&
+      normDefaultRoot.ok &&
+      normDefaultRoot.path === '//NAS/MediaTest';
+    const stagingRes = configuredStaging
+      ? normalizePath(configuredStaging)
+      : normDefaultRoot?.ok
+        ? normalizePath(normDefaultRoot.path, 'temp')
+        : null;
+    const effectiveStagingDir = stagingRes?.ok ? stagingRes.path : configuredStaging;
 
     if (isPlaceholderUnc) {
       return {
@@ -1031,10 +1050,19 @@ export class MediaLibrarySpikeService {
     const { roots } = this.getEffectiveRootsAndItems();
     const configured = this.readStringSetting(this.configuredStagingDir).trim();
     const root = roots.find(r => r.rootId === DEFAULT_M1_ROOT_ID && r.enabled);
-    if (!configured && (!root || root.canonicalUncRoot.toLowerCase() === '\\\\nas\\mediatest')) {
+    const normRoot = root ? normalizePath(root.canonicalUncRoot.trim()) : null;
+    if (!configured && (!normRoot || !normRoot.ok || normRoot.path === '//NAS/MediaTest')) {
       throw new Error('Staging directory is not configured.');
     }
-    return configured || path.win32.join(root!.canonicalUncRoot, 'temp');
+    const stagingRes = configured
+      ? normalizePath(configured)
+      : normRoot && normRoot.ok
+        ? normalizePath(normRoot.path, 'temp')
+        : null;
+    if (!stagingRes || !stagingRes.ok || !stagingRes.path) {
+      throw new Error('Staging directory is not configured.');
+    }
+    return stagingRes.path;
   }
 
   async fetchIngestionMetadata(input: FetchIngestionMetadataInput): Promise<FetchedMetadataCandidate> {
@@ -1081,7 +1109,7 @@ export class MediaLibrarySpikeService {
     try {
       const fetcher = this.createMetadataFetcher();
       const { roots } = this.getEffectiveRootsAndItems();
-      const targetSubdir = normalizeTargetSubdir(this.readStringSetting(this.configuredTargetSubdir));
+      const targetSubdir = this.readStringSetting(this.configuredTargetSubdir).trim();
       db = openMediaLibraryDatabase({ dbPath: this.localDatabasePath }).db;
       let manifestId = input.manifestId;
       if (!manifestId && (input as { readonly tempPath?: unknown }).tempPath !== undefined) {
@@ -1180,7 +1208,7 @@ export class MediaLibrarySpikeService {
       };
     }
     const { roots } = this.getEffectiveRootsAndItems();
-    const targetSubdir = normalizeTargetSubdir(this.readStringSetting(this.configuredTargetSubdir));
+    const targetSubdir = this.readStringSetting(this.configuredTargetSubdir).trim();
     stagingManifestOpsInFlight.set(
       this.localDatabasePath,
       (stagingManifestOpsInFlight.get(this.localDatabasePath) ?? 0) + 1,
@@ -1264,7 +1292,7 @@ export class MediaLibrarySpikeService {
           manifestId: input.manifestId,
           allowCrossDeviceCopy: this.readBooleanSetting(this.allowCrossDeviceCopy),
           stagingDir: this.ingestionStagingDir(),
-          targetSubdir: normalizeTargetSubdir(this.readStringSetting(this.configuredTargetSubdir)),
+          targetSubdir: this.readStringSetting(this.configuredTargetSubdir).trim(),
           autoDateSubdir: this.readAutoDateSubdir(),
           onPhase: phase => {
             updateIngestionPhase(db, lock.taskId, phase, this.now);
@@ -1351,15 +1379,24 @@ export class MediaLibrarySpikeService {
    */
   async openStagingFile(input: OpenStagingFileInput): Promise<MediaActionResult> {
     const startMs = Date.now();
-    const rawRel = typeof input?.relativePath === 'string' ? input.relativePath.trim() : '';
-    const mediaId = `staging:${rawRel}`;
+    const rawRel = typeof input?.relativePath === 'string' ? input.relativePath : '';
+    const mediaId = `staging:${rawRel.trim()}`;
 
     const { roots } = this.getEffectiveRootsAndItems();
     const configuredStaging = this.readStringSetting(this.configuredStagingDir).trim();
     const defaultRoot = roots.find((r) => r.rootId === DEFAULT_M1_ROOT_ID && r.enabled);
-    const isPlaceholderUnc = !configuredStaging && defaultRoot?.canonicalUncRoot.toLowerCase() === '\\\\nas\\mediatest';
-    const effectiveStagingDir =
-      configuredStaging || (defaultRoot ? path.join(defaultRoot.canonicalUncRoot, 'temp') : '');
+    const normDefaultRoot = defaultRoot ? normalizePath(defaultRoot.canonicalUncRoot.trim()) : null;
+    const isPlaceholderUnc =
+      !configuredStaging &&
+      normDefaultRoot !== null &&
+      normDefaultRoot.ok &&
+      normDefaultRoot.path === '//NAS/MediaTest';
+    const stagingRes = configuredStaging
+      ? normalizePath(configuredStaging)
+      : normDefaultRoot?.ok
+        ? normalizePath(normDefaultRoot.path, 'temp')
+        : null;
+    const effectiveStagingDir = stagingRes?.ok ? stagingRes.path : '';
 
     if (!effectiveStagingDir || isPlaceholderUnc) {
       return {
@@ -1372,18 +1409,15 @@ export class MediaLibrarySpikeService {
       };
     }
 
-    const normalizedRel = rawRel.replace(/\\/g, '/');
-    const segments = normalizedRel.split('/').filter(Boolean);
     const videoExts = new Set(['.avi', '.mkv', '.mp4', '.mov', '.wmv', '.m4v', '.ts']);
-    const ext = path.extname(rawRel).toLowerCase();
+    const stagingPrefix = effectiveStagingDir.endsWith('/') ? effectiveStagingDir : `${effectiveStagingDir}/`;
+    const joined = rawRel.trim().length > 0 ? normalizePath(effectiveStagingDir, rawRel) : null;
+    const ext = joined?.ok ? path.posix.extname(joined.path).toLowerCase() : '';
     if (
-      !rawRel ||
-      rawRel.includes('\0') ||
-      rawRel.startsWith('/') ||
-      rawRel.startsWith('\\') ||
-      /^[a-zA-Z]:/.test(rawRel) ||
-      segments.length === 0 ||
-      segments.some((s) => s === '.' || s === '..') ||
+      !joined ||
+      !joined.ok ||
+      !joined.path.startsWith(stagingPrefix) ||
+      joined.path.length <= stagingPrefix.length ||
       !videoExts.has(ext)
     ) {
       return {
@@ -1396,24 +1430,7 @@ export class MediaLibrarySpikeService {
       };
     }
 
-    const isWinStyle = effectiveStagingDir.startsWith('\\\\') || /^[a-zA-Z]:[\\/]/.test(effectiveStagingDir);
-    const resolvedPath = isWinStyle
-      ? path.win32.resolve(effectiveStagingDir, ...segments)
-      : path.resolve(effectiveStagingDir, ...segments);
-    const baseResolved = isWinStyle ? path.win32.resolve(effectiveStagingDir) : path.resolve(effectiveStagingDir);
-    const relCheck = isWinStyle
-      ? path.win32.relative(baseResolved, resolvedPath)
-      : path.relative(baseResolved, resolvedPath);
-    if (!relCheck || relCheck.startsWith('..') || (isWinStyle ? path.win32.isAbsolute(relCheck) : path.isAbsolute(relCheck))) {
-      return {
-        ok: false,
-        mediaId,
-        action: 'open',
-        code: 'PATH_TRAVERSAL_REJECTED',
-        message: `Resolved path escaped stagingDir: ${rawRel}`,
-        elapsedMs: Date.now() - startMs,
-      };
-    }
+    const resolvedPath = joined.path;
 
     const probe = await this.fileProbe(resolvedPath, this.readProbeTimeoutMs());
     if (!probe.ok) {
@@ -1484,10 +1501,18 @@ export class MediaLibrarySpikeService {
     const { roots } = this.getEffectiveRootsAndItems();
     const configuredStaging = this.readStringSetting(this.configuredStagingDir).trim();
     const defaultRoot = roots.find((r) => r.rootId === DEFAULT_M1_ROOT_ID && r.enabled);
+    const normDefaultRoot = defaultRoot ? normalizePath(defaultRoot.canonicalUncRoot.trim()) : null;
     const isPlaceholderUnc =
-      !configuredStaging && defaultRoot?.canonicalUncRoot.toLowerCase() === '\\\\nas\\mediatest';
-    const effectiveStagingDir =
-      configuredStaging || (defaultRoot ? path.win32.join(defaultRoot.canonicalUncRoot, 'temp') : '');
+      !configuredStaging &&
+      normDefaultRoot !== null &&
+      normDefaultRoot.ok &&
+      normDefaultRoot.path === '//NAS/MediaTest';
+    const stagingRes = configuredStaging
+      ? normalizePath(configuredStaging)
+      : normDefaultRoot?.ok
+        ? normalizePath(normDefaultRoot.path, 'temp')
+        : null;
+    const effectiveStagingDir = stagingRes?.ok ? stagingRes.path : '';
 
     if (!effectiveStagingDir || isPlaceholderUnc) {
       return {
@@ -1886,7 +1911,7 @@ export class MediaLibrarySpikeService {
               let effectiveRoots = defaultRoots;
               if (!hasRootAllowlistOverride && row.db_unc_root !== null) {
                 const useConfiguredRoot =
-                  activeUncRoot !== '\\\\NAS\\MediaTest' && activeUncRoot !== '\\\\NAS\\Media';
+                  activeUncRoot !== '//NAS/MediaTest' && activeUncRoot !== '//NAS/Media';
                 effectiveRoots = [
                   {
                     rootId: String(row.root_id),
@@ -1996,26 +2021,56 @@ export class MediaLibrarySpikeService {
       };
     }
 
-    const resolution = resolveAllowlistedUncPath(
-      target.roots,
-      target.rootId,
-      target.relativePath,
-    );
-    if (!resolution.ok) {
-      if (['UNMAPPED_ROOT', 'DISABLED_ROOT', 'INVALID_UNC_ROOT'].includes(resolution.code)) {
+    const rootConfig = target.roots.find((r) => r.rootId === target.rootId);
+    let resolveErr: { code: MediaActionErrorCode; message: string } | null = null;
+    let resolvedUncPath = '';
+    if (!rootConfig) {
+      resolveErr = { code: 'UNMAPPED_ROOT', message: `Unknown media root ID: ${target.rootId}` };
+    } else if (!rootConfig.enabled) {
+      resolveErr = {
+        code: 'DISABLED_ROOT',
+        message: `Media root '${target.rootId}' (${rootConfig.label}) is currently disabled.`,
+      };
+    } else {
+      const normRoot = normalizePath(rootConfig.canonicalUncRoot.trim());
+      if (!normRoot.ok || !normRoot.path.startsWith('//')) {
+        resolveErr = {
+          code: 'INVALID_UNC_ROOT',
+          message: normRoot.ok
+            ? `Root path must start with a UNC prefix: ${rootConfig.canonicalUncRoot}`
+            : normRoot.message,
+        };
+      } else if (!target.relativePath || target.relativePath.trim().length === 0) {
+        resolveErr = {
+          code: 'INVALID_RELATIVE_PATH',
+          message: 'Relative media path must be non-empty and must not contain NUL bytes.',
+        };
+      } else {
+        const joined = normalizePath(normRoot.path, target.relativePath);
+        if (!joined.ok) {
+          resolveErr = {
+            code: joined.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_RELATIVE_PATH',
+            message: joined.message,
+          };
+        } else {
+          resolvedUncPath = joined.path;
+        }
+      }
+    }
+
+    if (resolveErr) {
+      if (['UNMAPPED_ROOT', 'DISABLED_ROOT', 'INVALID_UNC_ROOT'].includes(resolveErr.code)) {
         this.persistMediaStatusIfInDb(target.numericDbId, 'unmapped');
       }
       return {
         ok: false,
         mediaId: target.mediaId,
         action,
-        code: resolution.code,
-        message: resolution.message,
+        code: resolveErr.code,
+        message: resolveErr.message,
         elapsedMs: Date.now() - startMs,
       };
     }
-
-    const { resolvedUncPath } = resolution;
 
     const probe = await this.fileProbe(resolvedUncPath, this.readProbeTimeoutMs());
     if (!probe.ok) {

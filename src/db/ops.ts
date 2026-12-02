@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { normalizePath } from '../paths.ts'
 import type {
   BackupKind,
   CreateBackupResult,
@@ -166,14 +167,21 @@ export async function createOperationalBackup(options: {
     const rawNasDir = options.nasBackupDir?.trim() ?? ''
     if (rawNasDir) {
       try {
-        fs.mkdirSync(rawNasDir, { recursive: true })
-        const dest = path.join(rawNasDir, path.basename(verified.backupPath))
-        fs.copyFileSync(verified.backupPath, dest)
-        pruneManagedBackups(rawNasDir, {
+        const normNasDir = normalizePath(rawNasDir)
+        if (!normNasDir.ok || !normNasDir.path) {
+          throw new Error(normNasDir.ok ? 'NAS backup directory is empty.' : normNasDir.message)
+        }
+        const destRes = normalizePath(normNasDir.path, path.basename(verified.backupPath))
+        if (!destRes.ok) {
+          throw new Error(destRes.message)
+        }
+        fs.mkdirSync(normNasDir.path, { recursive: true })
+        fs.copyFileSync(verified.backupPath, destRes.path)
+        pruneManagedBackups(normNasDir.path, {
           dailyRetention: options.dailyRetention,
           preMigrateRetention: options.preMigrateRetention,
         })
-        nasCopyPath = dest
+        nasCopyPath = destRes.path
       } catch (nasErr) {
         nasCopyWarning = `Local backup succeeded, but NAS archive copy failed: ${nasErr instanceof Error ? nasErr.message : String(nasErr)}`
       }

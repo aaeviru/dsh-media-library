@@ -17,7 +17,6 @@ export {
 } from './metadata-fetcher.ts';
 export {
   commitIngestionManifest,
-  computeIngestionTargetRelativePath,
   defaultIngestionFileOps,
   ensureManifestForStagingFile,
   fetchMetadataForManifest,
@@ -25,12 +24,10 @@ export {
   findManifestTask,
   listFrozenIngestionManifests,
   updateIngestionPhase,
-  validateStagingPath,
   getIngestionManifestById,
   listIngestionManifests,
   listIngestionTasks,
   markInterruptedIngestionTasks,
-  normalizeTargetSubdir,
   parseIsoYearMonth,
   previewStagingPlan,
   reconcileIngestionManifests,

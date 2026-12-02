@@ -1,4 +1,4 @@
-import { parseCanonicalUncRoot, validateTargetSubdir } from '../../types.ts';
+import { normalizePath } from '../../paths.ts';
 
 export type SettingsFieldGroup = 'pathsIngestion' | 'metadata' | 'backupProbe';
 export type SettingsFieldKind = 'uncRoot' | 'path' | 'targetSubdir' | 'url' | 'secret' | 'number' | 'boolean';
@@ -98,22 +98,27 @@ const FIELD_CODECS: Readonly<Record<SettingsFieldKind, SettingsFieldCodec>> = {
     parse(rawDraft) {
       const trimmed = String(rawDraft).trim();
       if (!trimmed) return fail('required');
-      const parsed = parseCanonicalUncRoot(trimmed);
-      return parsed.ok ? okSet(parsed.canonicalRoot) : fail('invalidUncRoot');
+      const parsed = normalizePath(trimmed);
+      return parsed.ok && parsed.path.startsWith('//') ? okSet(parsed.path) : fail('invalidUncRoot');
     },
   },
   path: {
     read: readString,
     parse(rawDraft, field) {
       const trimmed = String(rawDraft).trim();
-      return trimmed ? okSet(trimmed) : emptyResult(field);
+      if (!trimmed) return emptyResult(field);
+      const parsed = normalizePath(trimmed);
+      return okSet(parsed.ok ? parsed.path : trimmed);
     },
   },
   targetSubdir: {
     read: readString,
     parse(rawDraft) {
-      const parsed = validateTargetSubdir(String(rawDraft));
-      return parsed.ok ? okSet(parsed.normalized) : fail('invalidTargetSubdir');
+      const parsed = normalizePath(String(rawDraft).trim());
+      if (!parsed.ok || parsed.path.startsWith('/') || /^[A-Za-z]:/.test(parsed.path)) {
+        return fail('invalidTargetSubdir');
+      }
+      return okSet(parsed.path);
     },
   },
   url: {

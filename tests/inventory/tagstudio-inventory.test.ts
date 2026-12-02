@@ -10,9 +10,9 @@ import {
   extractCatalogNumber,
   extractIsoDate,
   inventoryTagStudioDatabase,
-  normalizeRelativeMediaPath,
   snapshotFileFingerprint,
 } from '../../src/inventory/tagstudio-inventory.ts'
+import { normalizePath } from '../../src/paths.ts'
 
 describe('TagStudio Read-Only Inventory & Multi-Candidate Comparator (Issue #2)', () => {
   let tempRoot: string
@@ -159,7 +159,7 @@ describe('TagStudio Read-Only Inventory & Multi-Candidate Comparator (Issue #2)'
     assert.equal(report.pathMapping.validRelativePaths, 5)
     assert.equal(report.pathMapping.unmappedOrInvalidPaths.length, 1)
     assert.equal(report.pathMapping.unmappedOrInvalidPaths[0]?.entryId, 6)
-    assert.equal(report.pathMapping.unmappedOrInvalidPaths[0]?.reason, 'PARENT_TRAVERSAL_SEGMENT')
+    assert.equal(report.pathMapping.unmappedOrInvalidPaths[0]?.reason, 'PATH_TRAVERSAL_REJECTED')
 
     // Disk check against mock_nas_media
     assert.equal(report.pathMapping.diskCheck.checked, true)
@@ -194,7 +194,7 @@ describe('TagStudio Read-Only Inventory & Multi-Candidate Comparator (Issue #2)'
     assert.equal(markdownText.includes('TagStudio Read-Only Inventory Report'), true)
   })
 
-  it('unit helpers: normalizeRelativeMediaPath, extractCatalogNumber, extractIsoDate handle edge cases', () => {
+  it('unit helpers: normalizePath, extractCatalogNumber, extractIsoDate handle edge cases', () => {
     assert.equal(extractCatalogNumber('fc2 ppv 1234567'), 'FC2-PPV-1234567')
     assert.equal(extractCatalogNumber('FC2-1476760-1hana.mp4'), 'FC2-PPV-1476760')
     assert.equal(extractCatalogNumber('2026-10-15_abp_909a.mp4'), 'ABP-909A')
@@ -208,11 +208,17 @@ describe('TagStudio Read-Only Inventory & Multi-Candidate Comparator (Issue #2)'
     assert.equal(extractIsoDate('2026.11.05'), '2026-11-05')
     assert.equal(extractIsoDate('release_20261105_cut.mkv'), '2026-11-05')
 
-    assert.equal(normalizeRelativeMediaPath('C:\\Users\\test\\a.mp4').ok, false)
-    assert.equal(normalizeRelativeMediaPath('\\\\NAS\\Share\\a.mp4').ok, false)
-    assert.equal(normalizeRelativeMediaPath('a/b/../../escape.mp4').ok, false)
-    const valid = normalizeRelativeMediaPath('2026/11/LIB-101/part 1, a.mkv')
+    const drive = normalizePath('C:\\Users\\test\\a.mp4')
+    assert.equal(drive.ok, true)
+    assert.equal(drive.ok && /^[A-Za-z]:/.test(drive.path), true)
+    const unc = normalizePath('\\\\NAS\\Share\\a.mp4')
+    assert.equal(unc.ok, true)
+    assert.equal(unc.ok && unc.path.startsWith('//'), true)
+    assert.equal(normalizePath('a/b/../../escape.mp4').ok, false)
+    const valid = normalizePath('2026/11/LIB-101/part 1, a.mkv')
     assert.equal(valid.ok, true)
-    assert.equal(valid.relativeWin32Path, '2026\\11\\LIB-101\\part 1, a.mkv')
+    if (valid.ok) {
+      assert.equal(valid.path, '2026/11/LIB-101/part 1, a.mkv')
+    }
   })
 })

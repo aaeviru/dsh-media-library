@@ -15,10 +15,9 @@ import {
   extractIsoDate,
   type FileFingerprint,
   normalizeLookupKey,
-  normalizeRelativeMediaPath,
   withReadOnlySqlite,
 } from '../inventory/tagstudio-inventory.ts'
-import { normalizeCanonicalUncRoot, resolveAllowlistedUncPath } from '../unc-path.ts'
+import { normalizePath } from '../paths.ts'
 
 export interface TagStudioImportOptions {
   readonly sourceDbPath: string
@@ -186,8 +185,7 @@ export interface TagStudioImportReport {
 
 function maskPathForSanitizedReport(rawPath: string, sanitize: boolean): string {
   if (!sanitize) return rawPath
-  const normalized = rawPath.replace(/\\/g, '/')
-  const parts = normalized.split('/').filter(Boolean)
+  const parts = rawPath.split(/[\\/]/).filter(Boolean)
   return parts
     .map((part, idx) => {
       const digest = createHash('sha256').update(part).digest('hex').slice(0, 6)
@@ -197,7 +195,7 @@ function maskPathForSanitizedReport(rawPath: string, sanitize: boolean): string 
       }
       return `dir_${digest}`
     })
-    .join('\\')
+    .join('/')
 }
 
 function hasTable(db: DatabaseSync, tableName: string): boolean {
@@ -273,22 +271,21 @@ function prepareScopedForceReimport(
     readonly sourceTags: readonly SourceTagRow[]
   },
 ): void {
-  const { rootId, rootName, canonicalUncRoot, sourceEntries, sourceTags } = options
-  const allowlistRoots = [{ rootId, label: rootName, canonicalUncRoot, enabled: true }]
+  const { rootId, canonicalUncRoot, sourceEntries, sourceTags } = options
 
   // 1. Collect incoming non-sidecar normalized relative paths under `rootId` to detect collisions with non-TagStudio rows.
-  const incomingPathsLower = new Set<string>()
+  const incomingPaths = new Set<string>()
   for (const entry of sourceEntries) {
-    const normPath = normalizeRelativeMediaPath(String(entry.path ?? ''))
-    if (!normPath.ok) continue
-    const uncRes = resolveAllowlistedUncPath(allowlistRoots, rootId, normPath.relativeWin32Path)
+    const normRel = normalizePath(String(entry.path ?? ''))
+    if (!normRel.ok || normRel.path.length === 0 || normRel.path.startsWith('/') || /^[A-Za-z]:/.test(normRel.path)) continue
+    const uncRes = normalizePath(canonicalUncRoot, normRel.path)
     if (!uncRes.ok) continue
-    const filename = path.win32.basename(uncRes.normalizedRelativePath)
+    const filename = path.posix.basename(normRel.path)
     const ext =
-      path.win32.extname(filename).replace(/^\./, '').toLowerCase() ||
+      path.posix.extname(filename).replace(/^\./, '').toLowerCase() ||
       String(entry.suffix ?? '').replace(/^\./, '').toLowerCase()
     if (ext === 'db' || ext === 'vsmeta') continue
-    incomingPathsLower.add(uncRes.normalizedRelativePath.toLowerCase())
+    incomingPaths.add(normRel.path)
   }
 
   const nonTagStudioRows = db
@@ -301,7 +298,8 @@ function prepareScopedForceReimport(
     .all(rootId) as Array<{ relative_path: string }>
   for (const row of nonTagStudioRows) {
     const rel = String(row.relative_path)
-    if (incomingPathsLower.has(rel.toLowerCase())) {
+    const normRow = normalizePath(rel)
+    if (incomingPaths.has(normRow.ok ? normRow.path : rel)) {
       throw new Error(
         `FORCE_REIMPORT_REFUSED: Cannot safely force re-import root "${rootId}": incoming TagStudio path "${rel}" collides with an existing non-TagStudio media entry.`,
       )
@@ -498,11 +496,11 @@ export async function importTagStudioDatabase(
   const mode = options.mode
   const rootId = (options.rootId ?? 'nas-main').trim()
   const rootName = (options.rootName ?? 'Synology NAS Media').trim()
-  const rootNorm = normalizeCanonicalUncRoot(options.canonicalUncRoot ?? '\\\\NAS\\Media')
-  if (!rootNorm.ok) {
-    throw new Error(`Invalid canonicalUncRoot: ${rootNorm.message}`)
+  const rootNorm = normalizePath((options.canonicalUncRoot ?? '//NAS/Media').trim())
+  if (!rootNorm.ok || !rootNorm.path.startsWith('//')) {
+    throw new Error(`Invalid canonicalUncRoot: ${rootNorm.ok ? `must be a UNC root: ${options.canonicalUncRoot}` : rootNorm.message}`)
   }
-  const canonicalUncRoot = rootNorm.canonicalRoot
+  const canonicalUncRoot = rootNorm.path
   const sanitize = options.sanitizeReport ?? false
   const nowFn = options.now ?? (() => new Date())
 
@@ -936,15 +934,6 @@ export async function importTagStudioDatabase(
       }
 
       // 5. Filter & import entries (`D2.2`, `D2.3`, `D2.5`) + text_fields
-      const allowlistRoots = [
-        {
-          rootId,
-          label: rootName,
-          canonicalUncRoot,
-          enabled: true,
-        },
-      ]
-
       const sourceEntryIdToTargetMediaId = new Map<number, number>()
       const skippedSidecarEntryIdSet = new Set<number>()
       const unmappedEntryIdSet = new Set<number>()
@@ -985,19 +974,24 @@ export async function importTagStudioDatabase(
       for (const entry of sourceSnapshot.entries) {
         const srcEntryId = Number(entry.id)
         const rawPath = String(entry.path ?? '')
-        const normPath = normalizeRelativeMediaPath(rawPath)
+        const normRel = normalizePath(rawPath)
 
-        if (!normPath.ok) {
+        if (
+          !normRel.ok ||
+          normRel.path.length === 0 ||
+          normRel.path.startsWith('/') ||
+          /^[A-Za-z]:/.test(normRel.path)
+        ) {
           unmappedEntryIdSet.add(srcEntryId)
           unmappedEntries.push({
             sourceEntryId: srcEntryId,
             rawPath: maskPathForSanitizedReport(rawPath, sanitize),
-            reason: normPath.reason ?? 'INVALID_RELATIVE_PATH',
+            reason: !normRel.ok ? normRel.code : 'INVALID_RELATIVE_PATH',
           })
           continue
         }
 
-        const uncResolution = resolveAllowlistedUncPath(allowlistRoots, rootId, normPath.relativeWin32Path)
+        const uncResolution = normalizePath(canonicalUncRoot, normRel.path)
         if (!uncResolution.ok) {
           unmappedEntryIdSet.add(srcEntryId)
           unmappedEntries.push({
@@ -1008,9 +1002,9 @@ export async function importTagStudioDatabase(
           continue
         }
 
-        const relativeWin32Path = uncResolution.normalizedRelativePath
-        const filename = path.win32.basename(relativeWin32Path)
-        const extFromFilename = path.win32.extname(filename).replace(/^\./, '').toLowerCase()
+        const relativePath = normRel.path
+        const filename = path.posix.basename(relativePath)
+        const extFromFilename = path.posix.extname(filename).replace(/^\./, '').toLowerCase()
         const extension = extFromFilename || String(entry.suffix ?? '').replace(/^\./, '').toLowerCase()
 
         // Rule D2.5: Skip .db (e.g. Thumbs.db) and .vsmeta system/sidecar files
@@ -1019,7 +1013,7 @@ export async function importTagStudioDatabase(
           const assocTags = (tagIdsByEntryId.get(srcEntryId) ?? []).filter(tid => sourceTagIdSet.has(tid))
           skippedSidecarEntries.push({
             sourceEntryId: srcEntryId,
-            relativePath: maskPathForSanitizedReport(relativeWin32Path, sanitize),
+            relativePath: maskPathForSanitizedReport(relativePath, sanitize),
             filename: sanitize ? `sidecar_${srcEntryId}.${extension}` : filename,
             extension,
             reason: extension === 'vsmeta' ? 'SYNOLOGY_VSMETA_SIDECAR' : 'SYSTEM_DB_SIDECAR',
@@ -1040,12 +1034,12 @@ export async function importTagStudioDatabase(
         }
 
         // Guard against duplicate normalized paths under the same root_id
-        const pathLookupKey = relativeWin32Path.toLowerCase()
+        const pathLookupKey = relativePath
         const existingOwnerEntryId = seenNormalizedRelativePaths.get(pathLookupKey)
         if (existingOwnerEntryId !== undefined) {
           duplicatePathEntries.push({
             sourceEntryId: srcEntryId,
-            normalizedRelativePath: maskPathForSanitizedReport(relativeWin32Path, sanitize),
+            normalizedRelativePath: maskPathForSanitizedReport(relativePath, sanitize),
             keptSourceEntryId: existingOwnerEntryId,
           })
           continue
@@ -1084,7 +1078,7 @@ export async function importTagStudioDatabase(
           }
         }
         if (!catalogNumber) {
-          const parentDir = path.win32.dirname(relativeWin32Path)
+          const parentDir = path.posix.dirname(relativePath)
           if (parentDir && parentDir !== '.') {
             const fromDir = extractCatalogNumber(parentDir)
             if (fromDir) {
@@ -1125,7 +1119,7 @@ export async function importTagStudioDatabase(
           }
         }
         if (!mediaDate) {
-          const fromPath = extractIsoDate(relativeWin32Path)
+          const fromPath = extractIsoDate(relativePath)
           if (fromPath) {
             mediaDate = fromPath
             dateSource = 'filename_or_path'
@@ -1146,7 +1140,7 @@ export async function importTagStudioDatabase(
         if (options.mediaRootDir) {
           const localMirrorPath = path.join(
             path.resolve(options.mediaRootDir),
-            ...relativeWin32Path.split('\\'),
+            ...relativePath.split('/'),
           )
           if (existsSync(localMirrorPath)) {
             const st = statSync(localMirrorPath)
@@ -1163,7 +1157,7 @@ export async function importTagStudioDatabase(
 
         const info = insertMediaFileStmt.run(
           rootId,
-          relativeWin32Path,
+          relativePath,
           filename,
           extension,
           title,

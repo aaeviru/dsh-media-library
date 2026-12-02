@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_MIGRATIONS, migrateDatabase } from '../../src/db/schema.ts';
+import { CURRENT_SCHEMA_VERSION, DEFAULT_MIGRATIONS, migrateDatabase } from '../../src/db/schema.ts';
 import {
   commitIngestionManifest,
   defaultIngestionFileOps,
@@ -34,13 +34,13 @@ function setupEnv(tmpDir: string) {
   const targetDir = path.join(nasRoot, 'ingested');
   fs.mkdirSync(tempDir, { recursive: true });
   const dbPath = path.join(tmpDir, 'library.sqlite3');
-  const uncRoot = '\\\\NAS\\MediaTest';
+  const uncRoot = '//NAS/MediaTest';
   const roots: MediaRootConfig[] = [
     { rootId: 'nas-main', label: 'NAS Main', canonicalUncRoot: uncRoot, enabled: true },
   ];
   const mapPath = (p: string): string => {
-    if (p.toLowerCase().startsWith(uncRoot.toLowerCase())) {
-      const rel = p.slice(uncRoot.length).replace(/^[\\/]+/, '').replace(/\\/g, '/');
+    if (p.startsWith(uncRoot)) {
+      const rel = p.slice(uncRoot.length).replace(/^\/+/, '');
       return rel ? path.join(nasRoot, rel) : nasRoot;
     }
     return p;
@@ -69,7 +69,7 @@ describe('Recoverable Media Ingestion & Metadata Fetcher (Issue #7 B1..B5)', () 
       const db = new DatabaseSync(dbPath);
       try {
         const mig = await migrateDatabase(db, { dbPath, appVersion: '0.6.0' });
-        assert.equal(mig.currentVersion, 7);
+        assert.equal(mig.currentVersion, CURRENT_SCHEMA_VERSION);
 
         const dryRun = await previewStagingPlan({
           stagingDir: tempDir,
@@ -459,7 +459,7 @@ describe('Recoverable Media Ingestion & Metadata Fetcher (Issue #7 B1..B5)', () 
         const versionRow = dbAfter
           .prepare(`SELECT MAX(version) AS v FROM schema_versions`)
           .get() as { v: number };
-        assert.equal(versionRow.v, 7);
+        assert.equal(versionRow.v, CURRENT_SCHEMA_VERSION);
       } finally {
         dbAfter.close();
       }
@@ -661,13 +661,13 @@ describe('Recoverable Media Ingestion & Metadata Fetcher (Issue #7 B1..B5)', () 
       fs.mkdirSync(homeStagingDir, { recursive: true });
       fs.mkdirSync(privateStagingDir, { recursive: true });
       const dbPath = path.join(tmpDir, 'library.sqlite3');
-      const uncRoot = '\\\\iriyano\\Private';
+      const uncRoot = '//iriyano/Private';
       const roots: MediaRootConfig[] = [
         { rootId: 'nas-main', label: 'Private NAS', canonicalUncRoot: uncRoot, enabled: true },
       ];
       const mapPath = (p: string): string => {
-        if (p.toLowerCase().startsWith(uncRoot.toLowerCase())) {
-          const rel = p.slice(uncRoot.length).replace(/^[\\/]+/, '').replace(/\\/g, '/');
+        if (p.startsWith(uncRoot)) {
+          const rel = p.slice(uncRoot.length).replace(/^\/+/, '');
           return rel ? path.join(tmpDir, 'nas-root', rel) : path.join(tmpDir, 'nas-root');
         }
         return p;
