@@ -5,7 +5,14 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { applyMediaBackfill } from '../../src/backfill/index.ts';
 import { commitIngestionManifest, defaultIngestionFileOps, type IngestionFileOps } from '../../src/ingestion/index.ts';
-import { archiveTag } from '../../src/mutations/index.ts';
+import {
+  archiveTag,
+  findActiveTagByNameOrAlias,
+  resolveOrCreateCustomTag,
+  resolveOrCreatePerformerTag,
+  runMutation,
+  upsertPerformerAliasRow,
+} from '../../src/mutations/index.ts';
 import { resolvePerformerReview, upsertPerformerAlias } from '../../src/performers/index.ts';
 import { openSeededDb, tagRow } from './helpers.ts';
 
@@ -384,5 +391,252 @@ describe('Shared tag & performer_aliases write characterization pin (Issue #90)'
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('tag-write-helpers direct unit tests', () => {
+  it('findActiveTagByNameOrAlias resolves direct match, lowest-id active alias, and ignores archived or empty', async () => {
+    const s = await openSeededDb();
+    assert.equal(findActiveTagByNameOrAlias(s.db, ''), undefined);
+    assert.equal(findActiveTagByNameOrAlias(s.db, 'nonexistent'), undefined);
+
+    const directId = s.tag('Direct Match');
+    const lowAliasOwner = s.tag('Low Owner');
+    const highAliasOwner = s.tag('High Owner');
+    s.alias(highAliasOwner, 'Shared Alias');
+    s.alias(lowAliasOwner, 'Shared Alias');
+
+    const archivedId = s.tag('Archived Direct');
+    s.alias(archivedId, 'Archived Only Alias');
+    assert.ok(archiveTag(s.db, { tagId: archivedId, expectedRevision: 1 }).ok);
+
+    assert.deepEqual(findActiveTagByNameOrAlias(s.db, 'direct match'), { id: directId, name: 'Direct Match' });
+    assert.deepEqual(findActiveTagByNameOrAlias(s.db, 'shared alias'), { id: lowAliasOwner, name: 'Low Owner' });
+    assert.equal(findActiveTagByNameOrAlias(s.db, 'archived direct'), undefined);
+    assert.equal(findActiveTagByNameOrAlias(s.db, 'archived only alias'), undefined);
+  });
+
+  it('resolveOrCreateCustomTag reuses direct/alias, creates custom tag, and aborts on archived or empty input', async () => {
+    const s = await openSeededDb();
+    const directId = s.tag('Existing Direct');
+    const aliasOwnerId = s.tag('Alias Owner');
+    s.alias(aliasOwnerId, 'Mapped Alias');
+    const archivedId = s.tag('Archived Custom');
+    assert.ok(archiveTag(s.db, { tagId: archivedId, expectedRevision: 1 }).ok);
+
+    const fixedNow = () => new Date('2026-12-02T10:00:00.000Z');
+    const okOutcome = runMutation(
+      s.db,
+      'test.custom_tag',
+      (env) => {
+        const direct = resolveOrCreateCustomTag(env, '  existing direct  ');
+        const viaAlias = resolveOrCreateCustomTag(env, 'mapped alias');
+        const created = resolveOrCreateCustomTag(env, '  Fresh Custom  ');
+        return { payload: {}, result: { direct, viaAlias, created } };
+      },
+      { now: fixedNow },
+    );
+    assert.ok(okOutcome.ok);
+    assert.deepEqual(okOutcome.direct, { tagId: directId, created: false });
+    assert.deepEqual(okOutcome.viaAlias, { tagId: aliasOwnerId, created: false });
+    assert.equal(okOutcome.created.created, true);
+
+    const createdRow = s.db
+      .prepare('SELECT name, normalized_name, kind, created_at, updated_at, revision FROM tags WHERE id = ?')
+      .get(okOutcome.created.tagId) as {
+      name: string;
+      normalized_name: string;
+      kind: string;
+      created_at: string;
+      updated_at: string;
+      revision: number;
+    };
+    assert.deepEqual({ ...createdRow }, {
+      name: 'Fresh Custom',
+      normalized_name: 'fresh custom',
+      kind: 'custom',
+      created_at: '2026-12-02T10:00:00.000Z',
+      updated_at: '2026-12-02T10:00:00.000Z',
+      revision: 1,
+    });
+
+    const archivedOutcome = runMutation(s.db, 'test.custom_archived', (env) => ({
+      payload: {},
+      result: resolveOrCreateCustomTag(env, 'Archived Custom'),
+    }));
+    assert.equal(archivedOutcome.ok, false);
+    if (!archivedOutcome.ok) assert.equal(archivedOutcome.code, 'TAG_ARCHIVED');
+
+    const emptyOutcome = runMutation(s.db, 'test.custom_empty', (env) => ({
+      payload: {},
+      result: resolveOrCreateCustomTag(env, '   '),
+    }));
+    assert.equal(emptyOutcome.ok, false);
+    if (!emptyOutcome.ok) assert.equal(emptyOutcome.code, 'INVALID_INPUT');
+  });
+
+  it('resolveOrCreatePerformerTag enforces requirePerformerKind, rejects archived/empty, and creates performer tags', async () => {
+    const s = await openSeededDb();
+    const customId = s.tag('Existing Custom');
+    const archivedId = s.tag('Archived Perf');
+    assert.ok(archiveTag(s.db, { tagId: archivedId, expectedRevision: 1 }).ok);
+
+    const strictCollision = runMutation(s.db, 'test.perf_strict_collision', (env) => ({
+      payload: {},
+      result: resolveOrCreatePerformerTag(env, 'Existing Custom', { requirePerformerKind: true }),
+    }));
+    assert.equal(strictCollision.ok, false);
+    if (!strictCollision.ok) assert.equal(strictCollision.code, 'TAG_NAME_CONFLICT');
+
+    const permissiveReuse = runMutation(s.db, 'test.perf_permissive_reuse', (env) => ({
+      payload: {},
+      result: resolveOrCreatePerformerTag(env, '  Existing Custom ', { requirePerformerKind: false }),
+    }));
+    assert.ok(permissiveReuse.ok);
+    assert.deepEqual(
+      { tagId: permissiveReuse.tagId, tagName: permissiveReuse.tagName, created: permissiveReuse.created },
+      { tagId: customId, tagName: 'Existing Custom', created: false },
+    );
+
+    const createdOutcome = runMutation(s.db, 'test.perf_create_and_reuse', (env) => {
+      const created = resolveOrCreatePerformerTag(env, '  New Star ', { requirePerformerKind: true });
+      const reused = resolveOrCreatePerformerTag(env, 'new star', { requirePerformerKind: true });
+      return { payload: {}, result: { created, reused } };
+    });
+    assert.ok(createdOutcome.ok);
+    assert.equal(createdOutcome.created.created, true);
+    assert.equal(createdOutcome.created.tagName, 'New Star');
+    assert.deepEqual(createdOutcome.reused, {
+      tagId: createdOutcome.created.tagId,
+      tagName: 'new star',
+      created: false,
+    });
+    const perfRow = s.db.prepare('SELECT kind, name FROM tags WHERE id = ?').get(createdOutcome.created.tagId) as {
+      kind: string;
+      name: string;
+    };
+    assert.deepEqual({ ...perfRow }, { kind: 'performer', name: 'New Star' });
+
+    const archivedErr = runMutation(s.db, 'test.perf_archived', (env) => ({
+      payload: {},
+      result: resolveOrCreatePerformerTag(env, 'Archived Perf'),
+    }));
+    assert.equal(archivedErr.ok, false);
+    if (!archivedErr.ok) assert.equal(archivedErr.code, 'TAG_NAME_CONFLICT');
+
+    const emptyErr = runMutation(s.db, 'test.perf_empty', (env) => ({
+      payload: {},
+      result: resolveOrCreatePerformerTag(env, '   '),
+    }));
+    assert.equal(emptyErr.ok, false);
+    if (!emptyErr.ok) assert.equal(emptyErr.code, 'INVALID_INPUT');
+  });
+
+  it('upsertPerformerAliasRow returns exact row id on insert/update and handles explicit vs omitted note', async () => {
+    const s = await openSeededDb();
+    const tagId = s.tag('Star Tag');
+
+    const emptyErr = runMutation(s.db, 'test.alias_empty', (env) => ({
+      payload: {},
+      result: {
+        id: upsertPerformerAliasRow(env, {
+          normalizedName: '',
+          rawAlias: '',
+          tagId,
+          policy: 'auto',
+        }),
+      },
+    }));
+    assert.equal(emptyErr.ok, false);
+    if (!emptyErr.ok) assert.equal(emptyErr.code, 'INVALID_INPUT');
+
+    const insWithoutNote = runMutation(
+      s.db,
+      'test.alias_insert_no_note',
+      (env) => ({
+        payload: {},
+        result: {
+          id: upsertPerformerAliasRow(env, {
+            normalizedName: 'star one',
+            rawAlias: 'Star One',
+            tagId,
+            policy: 'auto',
+          }),
+        },
+      }),
+      { now: () => new Date('2026-12-01T00:00:00.000Z') },
+    );
+    assert.ok(insWithoutNote.ok);
+    const aliasId = insWithoutNote.id;
+    assert.ok(aliasId > 0);
+    const row1 = s.db
+      .prepare('SELECT id, raw_alias, policy, note, updated_at FROM performer_aliases WHERE id = ?')
+      .get(aliasId) as { id: number; raw_alias: string; policy: string; note: string; updated_at: string };
+    assert.deepEqual({ ...row1 }, {
+      id: aliasId,
+      raw_alias: 'Star One',
+      policy: 'auto',
+      note: '',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    });
+
+    const updWithNote = runMutation(
+      s.db,
+      'test.alias_update_with_note',
+      (env) => ({
+        payload: {},
+        result: {
+          id: upsertPerformerAliasRow(env, {
+            normalizedName: 'star one',
+            rawAlias: 'Star One Alt',
+            tagId,
+            policy: 'always_ask',
+            note: 'explicit-note',
+          }),
+        },
+      }),
+      { now: () => new Date('2026-12-02T00:00:00.000Z') },
+    );
+    assert.ok(updWithNote.ok);
+    assert.equal(updWithNote.id, aliasId);
+    const row2 = s.db
+      .prepare('SELECT id, raw_alias, policy, note, updated_at FROM performer_aliases WHERE id = ?')
+      .get(aliasId) as { id: number; raw_alias: string; policy: string; note: string; updated_at: string };
+    assert.deepEqual({ ...row2 }, {
+      id: aliasId,
+      raw_alias: 'Star One Alt',
+      policy: 'always_ask',
+      note: 'explicit-note',
+      updated_at: '2026-12-02T00:00:00.000Z',
+    });
+
+    const updOmitNote = runMutation(
+      s.db,
+      'test.alias_update_omit_note',
+      (env) => ({
+        payload: {},
+        result: {
+          id: upsertPerformerAliasRow(env, {
+            normalizedName: 'star one',
+            rawAlias: 'Star One Final',
+            tagId,
+            policy: 'auto',
+          }),
+        },
+      }),
+      { now: () => new Date('2026-12-03T00:00:00.000Z') },
+    );
+    assert.ok(updOmitNote.ok);
+    assert.equal(updOmitNote.id, aliasId);
+    const row3 = s.db
+      .prepare('SELECT id, raw_alias, policy, note, updated_at FROM performer_aliases WHERE id = ?')
+      .get(aliasId) as { id: number; raw_alias: string; policy: string; note: string; updated_at: string };
+    assert.deepEqual({ ...row3 }, {
+      id: aliasId,
+      raw_alias: 'Star One Final',
+      policy: 'auto',
+      note: 'explicit-note',
+      updated_at: '2026-12-03T00:00:00.000Z',
+    });
   });
 });

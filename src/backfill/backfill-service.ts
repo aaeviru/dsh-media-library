@@ -11,6 +11,11 @@ import {
   runMutation,
   type RunMutationOptions,
 } from '../mutations/transaction.ts';
+import {
+  resolveOrCreateCustomTag,
+  resolveOrCreatePerformerTag,
+  upsertPerformerAliasRow,
+} from '../mutations/tag-write-helpers.ts';
 import { evaluatePerformerNamesReadOnly, previewTagNames } from '../performers/index.ts';
 import { getMediaDetailInDatabase } from '../search/search-repository.ts';
 import {
@@ -602,39 +607,6 @@ export function applyMediaBackfill(
         `INSERT OR IGNORE INTO media_tags (media_id, tag_id, source, confidence, created_at)
          VALUES (?, ?, 'manual', NULL, ?)`,
       );
-      const upsertPerformerAliasStmt = env.db.prepare(
-        `INSERT INTO performer_aliases (normalized_name, raw_alias, tag_id, policy, note, created_at, updated_at)
-         VALUES (?, ?, ?, ?, '', ?, ?)
-         ON CONFLICT(normalized_name, tag_id) DO UPDATE SET
-           raw_alias = excluded.raw_alias,
-           policy = excluded.policy,
-           updated_at = excluded.updated_at`,
-      );
-      const selectTagByNormStmt = env.db.prepare(
-        'SELECT id, kind, archived_at FROM tags WHERE normalized_name = ? LIMIT 1',
-      );
-      const selectActiveTagByNormStmt = env.db.prepare(
-        'SELECT id, name FROM tags WHERE normalized_name = ? AND archived_at IS NULL LIMIT 1',
-      );
-      const selectActiveAliasTagStmt = env.db.prepare(
-        `SELECT tg.id, tg.name
-         FROM tag_aliases ta
-         JOIN tags tg ON tg.id = ta.tag_id
-         WHERE ta.normalized_alias = ? AND tg.archived_at IS NULL
-         ORDER BY tg.id ASC
-         LIMIT 1`,
-      );
-      const selectArchivedTagByNormStmt = env.db.prepare(
-        'SELECT id, name FROM tags WHERE normalized_name = ? AND archived_at IS NOT NULL LIMIT 1',
-      );
-      const insertPerformerTagStmt = env.db.prepare(
-        `INSERT INTO tags (name, normalized_name, kind, created_at, updated_at, revision)
-         VALUES (?, ?, 'performer', ?, ?, 1)`,
-      );
-      const insertCustomTagStmt = env.db.prepare(
-        `INSERT INTO tags (name, normalized_name, kind, created_at, updated_at, revision)
-         VALUES (?, ?, 'custom', ?, ?, 1)`,
-      );
 
       const addedTagIds: number[] = [];
       const createdTagIds: number[] = [];
@@ -670,7 +642,12 @@ export function applyMediaBackfill(
           assertNotArchived(tag);
           const policy: PerformerAliasPolicy = d.rulePolicy === 'always_ask' ? 'always_ask' : 'auto';
           if (d.rememberRule) {
-            upsertPerformerAliasStmt.run(entry.normalizedName, entry.rawName, tag.id, policy, env.now, env.now);
+            upsertPerformerAliasRow(env, {
+              normalizedName: entry.normalizedName,
+              rawAlias: entry.rawName,
+              tagId: tag.id,
+              policy,
+            });
             rememberedAliases += 1;
           }
           const ins = insertManualTagStmt.run(numericMediaId, tag.id, env.now);
@@ -687,45 +664,24 @@ export function applyMediaBackfill(
           continue;
         }
 
-        const tagName = cleanLabel(d.newTagName ?? entry.rawName, 'Performer tag name');
-        const tagNorm = normalizeLabel(tagName);
-        const existingTag = selectTagByNormStmt.get(tagNorm) as
-          | { id: number; kind: string; archived_at: string | null }
-          | undefined;
-
-        let resolvedTagId: number;
-        let created = false;
-        if (existingTag) {
-          if (existingTag.archived_at !== null) {
-            abort(
-              'TAG_NAME_CONFLICT',
-              `Tag "${tagName}" exists as an archived tag; restore or bind another tag.`,
-            );
-          }
-          if (existingTag.kind !== 'performer') {
-            abort(
-              'TAG_NAME_CONFLICT',
-              `Tag "${tagName}" already exists with kind "${existingTag.kind}"; choose "Bind Existing" instead of creating a new performer tag.`,
-            );
-          }
-          resolvedTagId = Number(existingTag.id);
-        } else {
-          const insTag = insertPerformerTagStmt.run(tagName, tagNorm, env.now, env.now);
-          resolvedTagId = Number(insTag.lastInsertRowid);
+        const resolved = resolveOrCreatePerformerTag(env, d.newTagName ?? entry.rawName, {
+          requirePerformerKind: true,
+        });
+        const resolvedTagId = resolved.tagId;
+        const tagName = resolved.tagName;
+        const created = resolved.created;
+        if (created) {
           createdTagIds.push(resolvedTagId);
-          created = true;
         }
 
         const policy: PerformerAliasPolicy = d.rulePolicy === 'always_ask' ? 'always_ask' : 'auto';
         if (d.rememberRule) {
-          upsertPerformerAliasStmt.run(
-            entry.normalizedName,
-            entry.rawName,
-            resolvedTagId,
+          upsertPerformerAliasRow(env, {
+            normalizedName: entry.normalizedName,
+            rawAlias: entry.rawName,
+            tagId: resolvedTagId,
             policy,
-            env.now,
-            env.now,
-          );
+          });
           rememberedAliases += 1;
         }
 
@@ -750,31 +706,12 @@ export function applyMediaBackfill(
         if (Number(ins.changes) > 0) addedTagIds.push(tag.id);
       }
       for (const tagName of addTagNames) {
-        const tagNorm = normalizeLabel(tagName);
-        let resolvedTagId: number | null = null;
-
-        const direct = selectActiveTagByNormStmt.get(tagNorm) as { id: number; name: string } | undefined;
-        if (direct) {
-          resolvedTagId = Number(direct.id);
-        } else {
-          const viaAlias = selectActiveAliasTagStmt.get(tagNorm) as { id: number; name: string } | undefined;
-          if (viaAlias) {
-            resolvedTagId = Number(viaAlias.id);
-          } else {
-            const archived = selectArchivedTagByNormStmt.get(tagNorm) as
-              | { id: number; name: string }
-              | undefined;
-            if (archived) {
-              abort('TAG_ARCHIVED', `Tag "${tagName}" is archived; restore it or choose another tag.`);
-            }
-            const insTag = insertCustomTagStmt.run(tagName, tagNorm, env.now, env.now);
-            resolvedTagId = Number(insTag.lastInsertRowid);
-            createdTagIds.push(resolvedTagId);
-          }
+        const resolved = resolveOrCreateCustomTag(env, tagName);
+        if (resolved.created) {
+          createdTagIds.push(resolved.tagId);
         }
-
-        const ins = insertManualTagStmt.run(numericMediaId, resolvedTagId, env.now);
-        if (Number(ins.changes) > 0) addedTagIds.push(resolvedTagId);
+        const ins = insertManualTagStmt.run(numericMediaId, resolved.tagId, env.now);
+        if (Number(ins.changes) > 0) addedTagIds.push(resolved.tagId);
       }
       const setClauses: string[] = ['revision = revision + 1'];
       const setParams: Array<string | number | null> = [];

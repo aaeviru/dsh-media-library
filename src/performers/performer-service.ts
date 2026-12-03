@@ -9,6 +9,7 @@ import {
   runMutation,
   type RunMutationOptions,
 } from '../mutations/transaction.ts';
+import { resolveOrCreatePerformerTag, upsertPerformerAliasRow } from '../mutations/tag-write-helpers.ts';
 import type {
   BackfillPerformerAutoMatch,
   BackfillPerformerEvaluation,
@@ -185,27 +186,17 @@ export function upsertPerformerAlias(
       const tag = requireTag(env.db, input.tagId);
       assertNotArchived(tag);
 
-      env.db
-        .prepare(
-          `INSERT INTO performer_aliases (normalized_name, raw_alias, tag_id, policy, note, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(normalized_name, tag_id) DO UPDATE SET
-             raw_alias = excluded.raw_alias,
-             policy = excluded.policy,
-             note = excluded.note,
-             updated_at = excluded.updated_at`,
-        )
-        .run(normalizedName, rawAlias, tag.id, policy, note, env.now, env.now);
-
-      const saved = env.db
-        .prepare(
-          `SELECT id FROM performer_aliases WHERE normalized_name = ? AND tag_id = ? LIMIT 1`,
-        )
-        .get(normalizedName, tag.id) as { id: number };
+      const aliasId = upsertPerformerAliasRow(env, {
+        normalizedName,
+        rawAlias,
+        tagId: tag.id,
+        policy,
+        note,
+      });
 
       return {
         payload: {
-          aliasId: Number(saved.id),
+          aliasId,
           normalizedName,
           rawAlias,
           tagId: tag.id,
@@ -213,7 +204,7 @@ export function upsertPerformerAlias(
           policy,
           note,
         },
-        result: { aliasId: Number(saved.id) },
+        result: { aliasId },
       };
     },
     options,
@@ -903,16 +894,12 @@ export function resolvePerformerReview(
         resolvedTagId = tag.id;
 
         if (rememberRule) {
-          env.db
-            .prepare(
-              `INSERT INTO performer_aliases (normalized_name, raw_alias, tag_id, policy, note, created_at, updated_at)
-               VALUES (?, ?, ?, ?, '', ?, ?)
-               ON CONFLICT(normalized_name, tag_id) DO UPDATE SET
-                 raw_alias = excluded.raw_alias,
-                 policy = excluded.policy,
-                 updated_at = excluded.updated_at`,
-            )
-            .run(normalizedName, rawName, resolvedTagId, rulePolicy, env.now, env.now);
+          upsertPerformerAliasRow(env, {
+            normalizedName,
+            rawAlias: rawName,
+            tagId: resolvedTagId,
+            policy: rulePolicy,
+          });
         }
 
         env.db
@@ -923,41 +910,19 @@ export function resolvePerformerReview(
           )
           .run(resolvedTagId, env.now, effectiveReviewId);
       } else if (input.mode === 'create_performer_tag') {
-        const tagName = (input.newTagName ?? rawName).trim();
-        const tagNorm = normalizeLabel(tagName);
-        if (!tagNorm) {
-          abort('INVALID_INPUT', 'Performer tag name cannot be empty.');
-        }
-        const existingTag = env.db
-          .prepare('SELECT id, archived_at FROM tags WHERE normalized_name = ? LIMIT 1')
-          .get(tagNorm) as { id: number; archived_at: string | null } | undefined;
-        if (existingTag) {
-          if (existingTag.archived_at) {
-            abort('TAG_NAME_CONFLICT', `Tag "${tagName}" exists as an archived tag; restore or bind another tag.`);
-          }
-          resolvedTagId = Number(existingTag.id);
-        } else {
-          const ins = env.db
-            .prepare(
-              `INSERT INTO tags (name, normalized_name, kind, created_at, updated_at, revision)
-               VALUES (?, ?, 'performer', ?, ?, 1)`,
-            )
-            .run(tagName, tagNorm, env.now, env.now);
-          createdTagId = Number(ins.lastInsertRowid);
-          resolvedTagId = createdTagId;
-        }
+        const resolved = resolveOrCreatePerformerTag(env, input.newTagName ?? rawName, {
+          requirePerformerKind: false,
+        });
+        resolvedTagId = resolved.tagId;
+        createdTagId = resolved.created ? resolved.tagId : null;
 
         if (rememberRule) {
-          env.db
-            .prepare(
-              `INSERT INTO performer_aliases (normalized_name, raw_alias, tag_id, policy, note, created_at, updated_at)
-               VALUES (?, ?, ?, ?, '', ?, ?)
-               ON CONFLICT(normalized_name, tag_id) DO UPDATE SET
-                 raw_alias = excluded.raw_alias,
-                 policy = excluded.policy,
-                 updated_at = excluded.updated_at`,
-            )
-            .run(normalizedName, rawName, resolvedTagId, rulePolicy, env.now, env.now);
+          upsertPerformerAliasRow(env, {
+            normalizedName,
+            rawAlias: rawName,
+            tagId: resolvedTagId,
+            policy: rulePolicy,
+          });
         }
 
         env.db

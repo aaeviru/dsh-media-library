@@ -10,7 +10,8 @@ import {
   type IngestionFileOps,
 } from '../fs-safe-ops.ts';
 import { extractCatalogNumber, extractIsoDate } from '../inventory/tagstudio-inventory.ts';
-import { normalizeLabel, runMutation } from '../mutations/transaction.ts';
+import { abort, normalizeLabel, runMutation } from '../mutations/transaction.ts';
+import { findActiveTagByNameOrAlias, resolveOrCreateCustomTag } from '../mutations/tag-write-helpers.ts';
 import { normalizePath } from '../paths.ts';
 import { parseIsoYearMonth } from '../types.ts';
 import type {
@@ -111,30 +112,6 @@ function mapManifestRow(row: Record<string, unknown>): IngestionManifest {
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
-}
-
-function resolveExistingTagByNameOrAlias(
-  db: DatabaseSync,
-  normalizedName: string,
-): { id: number; name: string } | undefined {
-  if (!normalizedName) return undefined;
-  const direct = db
-    .prepare('SELECT id, name FROM tags WHERE normalized_name = ? AND archived_at IS NULL LIMIT 1')
-    .get(normalizedName) as { id: number; name: string } | undefined;
-  if (direct) return { id: Number(direct.id), name: String(direct.name) };
-
-  const viaAlias = db
-    .prepare(
-      `SELECT t.id, t.name
-       FROM tag_aliases ta
-       JOIN tags t ON t.id = ta.tag_id
-       WHERE ta.normalized_alias = ?
-         AND t.archived_at IS NULL
-       ORDER BY t.id ASC
-       LIMIT 1`,
-    )
-    .get(normalizedName) as { id: number; name: string } | undefined;
-  return viaAlias ? { id: Number(viaAlias.id), name: String(viaAlias.name) } : undefined;
 }
 
 export function getIngestionManifestById(db: DatabaseSync, manifestId: number): IngestionManifest | null {
@@ -939,7 +916,7 @@ export async function fetchMetadataForManifest(
         ? (db.prepare('SELECT id, name FROM tags WHERE id = ? AND archived_at IS NULL LIMIT 1').get(t.tagId) as
             | { id: number; name: string }
             | undefined)
-        : resolveExistingTagByNameOrAlias(db, norm);
+        : findActiveTagByNameOrAlias(db, norm);
     const resolved: IngestionManifestTag = existingTag
       ? { tagId: Number(existingTag.id), name: String(existingTag.name) }
       : t;
@@ -956,7 +933,7 @@ export async function fetchMetadataForManifest(
     if (actressNormSet.has(normalizePerformerName(name))) continue;
     const norm = normalizeLabel(name);
     if (!norm || mergedTagNames.has(norm)) continue;
-    const existingTag = resolveExistingTagByNameOrAlias(db, norm);
+    const existingTag = findActiveTagByNameOrAlias(db, norm);
     if (existingTag && seenResolvedTagIds.has(existingTag.id)) continue;
     const resolved: IngestionManifestTag = existingTag ? { tagId: existingTag.id, name: existingTag.name } : { name };
     const canonicalNorm = normalizeLabel(resolved.name);
@@ -1069,7 +1046,7 @@ export function reviewIngestionManifest(
     } else if (existing && existing.archived_at !== null) {
       return { ok: false, code: 'TAG_ARCHIVED', message: `Tag "${existing.name}" is archived.` };
     } else {
-      const viaAlias = resolveExistingTagByNameOrAlias(db, norm);
+      const viaAlias = findActiveTagByNameOrAlias(db, norm);
       if (viaAlias) {
         if (seenTagIds.has(viaAlias.id)) continue;
         seenTagIds.add(viaAlias.id);
@@ -1186,7 +1163,8 @@ function indexManifestIntoDatabase(
   const outcome = runMutation<{ mediaId: number }>(
     db,
     'ingestion_commit',
-    ({ db: conn }) => {
+    (env) => {
+      const conn = env.db;
       const existingMedia = conn
         .prepare(
           `SELECT id FROM media_files
@@ -1233,31 +1211,14 @@ function indexManifestIntoDatabase(
       if (performerPreview.pendingReview.length) throw new Error('PERFORMER_REVIEW_REQUIRED: performer tags changed during execution.');
       const normalTagIds: number[] = [];
       for (const tagEntry of manifest.tags) {
-        let resolvedTagId = tagEntry.tagId;
-        if (!resolvedTagId) {
-          const norm = normalizeLabel(tagEntry.name);
-          const existing = resolveExistingTagByNameOrAlias(conn, norm);
-          if (existing) {
-            resolvedTagId = existing.id;
-          } else {
-            const archived = conn
-              .prepare('SELECT id FROM tags WHERE normalized_name = ? LIMIT 1')
-              .get(norm) as { id: number } | undefined;
-            if (archived) {
-              resolvedTagId = Number(archived.id);
-            } else {
-              const tagInsert = conn
-                .prepare(
-                  `INSERT INTO tags (name, normalized_name, kind, created_at, updated_at, revision)
-                   VALUES (?, ?, 'custom', ?, ?, 1)`,
-                )
-                .run(tagEntry.name.trim(), norm, ts, ts);
-              resolvedTagId = Number(tagInsert.lastInsertRowid);
-            }
-          }
+        let resolvedTagId: number;
+        if (tagEntry.tagId) {
+          const activeTag = conn.prepare('SELECT id FROM tags WHERE id = ? AND archived_at IS NULL').get(tagEntry.tagId);
+          if (!activeTag) abort('TAG_ARCHIVED', 'reviewed tag is no longer active.');
+          resolvedTagId = tagEntry.tagId;
+        } else {
+          resolvedTagId = resolveOrCreateCustomTag(env, tagEntry.name).tagId;
         }
-        const activeTag = conn.prepare('SELECT id FROM tags WHERE id = ? AND archived_at IS NULL').get(resolvedTagId);
-        if (!activeTag) throw new Error('TAG_ARCHIVED: reviewed tag is no longer active.');
         normalTagIds.push(resolvedTagId);
         conn
           .prepare(
