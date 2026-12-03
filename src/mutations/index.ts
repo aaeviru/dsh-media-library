@@ -16,3 +16,15 @@ export {
 export { previewMerge, mergeTags } from './merge.ts'
 export { moveIndexedMediaFile, softDeleteIndexedMediaFile } from './media-file-ops.ts'
 export { MAX_BATCH_MEDIA, runMutation, MutationAbort } from './transaction.ts'
+export {
+  findActiveTagByNameOrAlias,
+  resolveOrCreateCustomTag,
+  resolveOrCreatePerformerTag,
+  upsertPerformerAliasRow,
+  type ActiveTagMatch,
+  type ResolveOrCreateCustomTagOptions,
+  type ResolvedCustomTag,
+  type ResolveOrCreatePerformerTagOptions,
+  type ResolvedPerformerTag,
+  type UpsertPerformerAliasRowParams,
+} from './tag-write-helpers.ts'
