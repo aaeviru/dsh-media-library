@@ -56,7 +56,7 @@
 ```
 
 - **执行门禁**：只要 Behavior Table 中存在 `UNRESOLVED`（对应 `NEEDS_DECISION`），Worker 不得擅自编写猜测性的实现代码，必须等待人类在 Issue 中给出 `[DECISION]`。
-- **范围约束**：发现范围外问题时，Worker 应记录并交回人类或 Orchestrator，不得以“顺手修复”为由扩大 PR。
+- **范围约束**：发现范围外问题时，Worker 应记录并交回人类或 Orchestrator，不得以“顺手修复”为由扩大 PR。若 `Allowed paths` 阻拦复用已有模块并迫使产生重复逻辑或绕道实现，保持在原范围内完成交付，并在 PR `Tradeoffs` 与最终总结中事后主动告知被阻拦的复用点及产生的重复。
 
 ### 2.3 工作区交接文件与授权边界（Git SHA vs 人工批准）
 
