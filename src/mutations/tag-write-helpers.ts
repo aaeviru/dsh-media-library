@@ -7,6 +7,10 @@ export interface ActiveTagMatch {
   readonly name: string
 }
 
+export interface ResolveOrCreateCustomTagOptions {
+  readonly strictLabel?: boolean | undefined
+}
+
 export interface ResolvedCustomTag {
   readonly tagId: number
   readonly created: boolean
@@ -14,6 +18,7 @@ export interface ResolvedCustomTag {
 
 export interface ResolveOrCreatePerformerTagOptions {
   readonly requirePerformerKind?: boolean | undefined
+  readonly strictLabel?: boolean | undefined
 }
 
 export interface ResolvedPerformerTag {
@@ -58,8 +63,16 @@ export function findActiveTagByNameOrAlias(db: DatabaseSync, normalizedName: str
  * Resolve an active tag by name/alias or create a new `kind = 'custom'` tag inside an active
  * mutation transaction. Aborts with `TAG_ARCHIVED` if the normalized name belongs to an archived tag.
  */
-export function resolveOrCreateCustomTag(env: MutationEnv, rawName: string): ResolvedCustomTag {
-  const tagName = cleanLabel(rawName, 'Tag name')
+export function resolveOrCreateCustomTag(
+  env: MutationEnv,
+  rawName: string,
+  options?: ResolveOrCreateCustomTagOptions,
+): ResolvedCustomTag {
+  const tagName = options?.strictLabel
+    ? cleanLabel(rawName, 'Tag name')
+    : typeof rawName === 'string'
+      ? rawName.trim()
+      : ''
   const tagNorm = normalizeLabel(tagName)
   if (!tagNorm) {
     abort('INVALID_INPUT', 'Tag name cannot be empty.')
@@ -96,7 +109,11 @@ export function resolveOrCreatePerformerTag(
   rawName: string,
   options?: ResolveOrCreatePerformerTagOptions,
 ): ResolvedPerformerTag {
-  const tagName = cleanLabel(rawName, 'Performer tag name')
+  const tagName = options?.strictLabel
+    ? cleanLabel(rawName, 'Performer tag name')
+    : typeof rawName === 'string'
+      ? rawName.trim()
+      : ''
   const tagNorm = normalizeLabel(tagName)
   if (!tagNorm) {
     abort('INVALID_INPUT', 'Performer tag name cannot be empty.')

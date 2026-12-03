@@ -170,6 +170,18 @@ describe('Shared tag & performer_aliases write characterization pin (Issue #90)'
     if (!archivedErr.ok) {
       assert.equal(archivedErr.code, 'TAG_NAME_CONFLICT');
     }
+
+    // 5) resolvePerformerReview preserves >200-character name acceptance
+    const longName = 'A'.repeat(201);
+    const revLong = seedReviewRow(s.db, m1, longName, longName.toLowerCase());
+    const longRes = resolvePerformerReview(s.db, {
+      reviewId: revLong,
+      mode: 'create_performer_tag',
+      rememberRule: false,
+    });
+    assert.ok(longRes.ok);
+    assert.ok(longRes.createdTagId !== null && longRes.createdTagId !== undefined);
+    assert.equal(tagRow(s.db, longRes.createdTagId).name, longName);
   });
 
   it('applyMediaBackfill pins custom tag resolution (direct/alias lowest id/archived/create), performer kind guard, and alias note preservation', async () => {
@@ -303,6 +315,7 @@ describe('Shared tag & performer_aliases write characterization pin (Issue #90)'
 
       const okFile = path.join(stagingDir, 'ok.mkv');
       fs.writeFileSync(okFile, 'video-ok');
+      const longCustomTag = 'T'.repeat(201);
       const okManifestId = seedManifestRow(s.db, {
         sourceId: 'ingest-ok',
         tempPath: okFile,
@@ -313,6 +326,7 @@ describe('Shared tag & performer_aliases write characterization pin (Issue #90)'
           { name: 'ingest direct' },
           { name: 'ingest alias' },
           { name: 'Ingest Brand New' },
+          { name: longCustomTag },
         ],
       });
 
@@ -353,7 +367,12 @@ describe('Shared tag & performer_aliases write characterization pin (Issue #90)'
       assert.ok(tagIds.includes(directTagId));
       assert.ok(tagIds.includes(lowAliasOwner));
       assert.ok(!tagIds.includes(highAliasOwner));
-      assert.equal(tagIds.length, 3);
+      assert.equal(tagIds.length, 4);
+      const longTagRow = s.db
+        .prepare('SELECT id FROM tags WHERE normalized_name = ?')
+        .get(longCustomTag.toLowerCase()) as { id: number } | undefined;
+      assert.ok(longTagRow !== undefined);
+      assert.ok(tagIds.includes(Number(longTagRow.id)));
       for (const row of mediaTags) {
         assert.equal(row.source, 'ingestion');
       }
@@ -473,6 +492,21 @@ describe('tag-write-helpers direct unit tests', () => {
     }));
     assert.equal(emptyOutcome.ok, false);
     if (!emptyOutcome.ok) assert.equal(emptyOutcome.code, 'INVALID_INPUT');
+
+    const longName = 'C'.repeat(201);
+    const strictLong = runMutation(s.db, 'test.custom_strict_long', (env) => ({
+      payload: {},
+      result: resolveOrCreateCustomTag(env, longName, { strictLabel: true }),
+    }));
+    assert.equal(strictLong.ok, false);
+    if (!strictLong.ok) assert.equal(strictLong.code, 'INVALID_INPUT');
+
+    const permissiveLong = runMutation(s.db, 'test.custom_permissive_long', (env) => ({
+      payload: {},
+      result: resolveOrCreateCustomTag(env, longName, { strictLabel: false }),
+    }));
+    assert.ok(permissiveLong.ok);
+    assert.equal(permissiveLong.created, true);
   });
 
   it('resolveOrCreatePerformerTag enforces requirePerformerKind, rejects archived/empty, and creates performer tags', async () => {
@@ -530,6 +564,21 @@ describe('tag-write-helpers direct unit tests', () => {
     }));
     assert.equal(emptyErr.ok, false);
     if (!emptyErr.ok) assert.equal(emptyErr.code, 'INVALID_INPUT');
+
+    const longPerf = 'P'.repeat(201);
+    const strictLongPerf = runMutation(s.db, 'test.perf_strict_long', (env) => ({
+      payload: {},
+      result: resolveOrCreatePerformerTag(env, longPerf, { strictLabel: true }),
+    }));
+    assert.equal(strictLongPerf.ok, false);
+    if (!strictLongPerf.ok) assert.equal(strictLongPerf.code, 'INVALID_INPUT');
+
+    const permissiveLongPerf = runMutation(s.db, 'test.perf_permissive_long', (env) => ({
+      payload: {},
+      result: resolveOrCreatePerformerTag(env, longPerf, { strictLabel: false }),
+    }));
+    assert.ok(permissiveLongPerf.ok);
+    assert.equal(permissiveLongPerf.created, true);
   });
 
   it('upsertPerformerAliasRow returns exact row id on insert/update and handles explicit vs omitted note', async () => {

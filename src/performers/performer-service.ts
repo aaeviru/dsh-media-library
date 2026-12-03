@@ -912,6 +912,7 @@ export function resolvePerformerReview(
       } else if (input.mode === 'create_performer_tag') {
         const resolved = resolveOrCreatePerformerTag(env, input.newTagName ?? rawName, {
           requirePerformerKind: false,
+          strictLabel: false,
         });
         resolvedTagId = resolved.tagId;
         createdTagId = resolved.created ? resolved.tagId : null;

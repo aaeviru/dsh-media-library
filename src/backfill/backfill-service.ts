@@ -666,6 +666,7 @@ export function applyMediaBackfill(
 
         const resolved = resolveOrCreatePerformerTag(env, d.newTagName ?? entry.rawName, {
           requirePerformerKind: true,
+          strictLabel: true,
         });
         const resolvedTagId = resolved.tagId;
         const tagName = resolved.tagName;
@@ -706,7 +707,7 @@ export function applyMediaBackfill(
         if (Number(ins.changes) > 0) addedTagIds.push(tag.id);
       }
       for (const tagName of addTagNames) {
-        const resolved = resolveOrCreateCustomTag(env, tagName);
+        const resolved = resolveOrCreateCustomTag(env, tagName, { strictLabel: true });
         if (resolved.created) {
           createdTagIds.push(resolved.tagId);
         }

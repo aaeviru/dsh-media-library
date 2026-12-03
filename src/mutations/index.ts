@@ -22,6 +22,7 @@ export {
   resolveOrCreatePerformerTag,
   upsertPerformerAliasRow,
   type ActiveTagMatch,
+  type ResolveOrCreateCustomTagOptions,
   type ResolvedCustomTag,
   type ResolveOrCreatePerformerTagOptions,
   type ResolvedPerformerTag,

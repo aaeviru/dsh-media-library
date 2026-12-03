@@ -1217,7 +1217,7 @@ function indexManifestIntoDatabase(
           if (!activeTag) abort('TAG_ARCHIVED', 'reviewed tag is no longer active.');
           resolvedTagId = tagEntry.tagId;
         } else {
-          resolvedTagId = resolveOrCreateCustomTag(env, tagEntry.name).tagId;
+          resolvedTagId = resolveOrCreateCustomTag(env, tagEntry.name, { strictLabel: false }).tagId;
         }
         normalTagIds.push(resolvedTagId);
         conn
