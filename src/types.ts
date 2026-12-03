@@ -139,6 +139,7 @@ export interface SearchMediaInput {
   readonly catalogMatchMode?: CatalogMatchMode | undefined;
   readonly tagIds?: readonly number[] | undefined;
   readonly tagNamesOrAliases?: readonly string[] | undefined;
+  readonly untaggedOnly?: boolean | undefined;
   readonly dateFrom?: string | undefined;
   readonly dateTo?: string | undefined;
   readonly sortBy?: MediaSortField | undefined;
@@ -845,4 +846,166 @@ export interface DeleteMediaResult {
   readonly trashRelativePath?: string | undefined;
   readonly fileSize?: number | undefined;
   readonly mutationId?: number | undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Issue #66: Metadata Backfill v1 (Indexed FC2 Videos)
+// ---------------------------------------------------------------------------
+
+export interface BackfillPerformerAutoMatch {
+  readonly rawName: string;
+  readonly normalizedName: string;
+  readonly tagId: number;
+  readonly tagName: string;
+  readonly alreadyAssigned: boolean;
+  readonly alreadyManual: boolean;
+}
+
+export interface BackfillPerformerPending {
+  readonly rawName: string;
+  readonly normalizedName: string;
+  readonly reason: PerformerReviewReason;
+  readonly candidateTags: readonly PerformerCandidateTag[];
+}
+
+export interface BackfillPerformerEvaluation {
+  readonly autoMatched: readonly BackfillPerformerAutoMatch[];
+  readonly pending: readonly BackfillPerformerPending[];
+}
+
+export interface FetchBackfillMetadataInput {
+  readonly mediaId: string;
+  readonly catalogCodeOverride?: string | undefined;
+}
+
+export interface BackfillRemoteMetadata {
+  readonly title: string | null;
+  readonly writer: string | null;
+  readonly mediaDate: string | null;
+  readonly actresses: readonly string[];
+  readonly candidateTags: readonly string[];
+}
+
+export interface BackfillSuggestedFields {
+  readonly title: string | null;
+  readonly catalogNumber: string | null;
+  readonly mediaDate: string | null;
+}
+
+export interface FetchBackfillMetadataResult {
+  readonly ok: boolean;
+  readonly code?: 'INVALID_INPUT' | 'MEDIA_NOT_FOUND' | 'PATH_TRAVERSAL_REJECTED' | 'REVISION_CONFLICT' | undefined;
+  readonly category: FetchedMetadataCandidate['category'];
+  readonly reason: string;
+  readonly provider: string | null;
+  readonly sourceUrl: string;
+  readonly resolvedCode: string | null;
+  readonly media: MediaDetailItem | null;
+  readonly remote: BackfillRemoteMetadata | null;
+  readonly suggested: BackfillSuggestedFields | null;
+  readonly candidateTagPreviews: readonly NormalTagPreviewEntry[];
+  readonly performers: BackfillPerformerEvaluation;
+}
+
+export type BackfillPerformerDecision =
+  | {
+      readonly rawName: string;
+      readonly mode: 'auto';
+      readonly tagId: number;
+    }
+  | {
+      readonly rawName: string;
+      readonly mode: 'bind_existing';
+      readonly tagId: number;
+      readonly rememberRule?: boolean | undefined;
+      readonly rulePolicy?: PerformerAliasPolicy | undefined;
+    }
+  | {
+      readonly rawName: string;
+      readonly mode: 'create_performer_tag';
+      readonly newTagName?: string | undefined;
+      readonly rememberRule?: boolean | undefined;
+      readonly rulePolicy?: PerformerAliasPolicy | undefined;
+    }
+  | {
+      readonly rawName: string;
+      readonly mode: 'skip';
+    };
+
+export interface ApplyMediaBackfillInput {
+  readonly mediaId: string;
+  readonly expectedRevision: number;
+  readonly provider?: string | null | undefined;
+  readonly sourceUrl?: string | null | undefined;
+  readonly title?: string | null | undefined;
+  readonly mediaDate?: string | null | undefined;
+  readonly catalogNumber?: string | null | undefined;
+  readonly addTagIds?: readonly number[] | undefined;
+  readonly addTagNames?: readonly string[] | undefined;
+  readonly performerDecisions?: readonly BackfillPerformerDecision[] | undefined;
+}
+
+export interface ApplyMediaBackfillSuccess {
+  readonly ok: true;
+  readonly mutationId: number;
+  readonly mediaId: string;
+  readonly revision: number;
+  readonly addedTagCount: number;
+  readonly createdTagIds: readonly number[];
+  readonly rememberedAliases: number;
+  readonly media: MediaDetailItem;
+}
+
+export type ApplyMediaBackfillResult = ApplyMediaBackfillSuccess | MutationError;
+
+export interface ExtractedFc2Code {
+  readonly videoId: string;
+  readonly suffix: string;
+  readonly code: string;
+}
+
+const STRICT_FC2_PPV_RE = /(?<![A-Z0-9])FC2[-_ ]?PPV[-_ ]?(\d{5,9})(?:[-_](?:pt)?(\d{1,3}))?(?![A-Z0-9])/i;
+const MANUAL_FC2_PREFIX_RE = /^FC2[-_ ]?(\d{5,9})(?:[-_](?:pt)?(\d{1,3}))?$/i;
+const MANUAL_BARE_DIGITS_RE = /^(\d{5,9})(?:[-_](?:pt)?(\d{1,3}))?$/;
+
+function formatExtractedFc2Code(videoId: string, suffix: string): ExtractedFc2Code {
+  return {
+    videoId,
+    suffix,
+    code: suffix ? `FC2-PPV-${videoId}-${suffix}` : `FC2-PPV-${videoId}`,
+  };
+}
+
+export function extractFc2CodeFromText(text: string | null | undefined): ExtractedFc2Code | null {
+  if (typeof text !== 'string' || text.length === 0) return null;
+  const match = STRICT_FC2_PPV_RE.exec(text);
+  if (!match) return null;
+  return formatExtractedFc2Code(match[1]!, match[2] ?? '');
+}
+
+export function extractFc2CodeFromMedia(fields: {
+  readonly catalogNumber?: string | null | undefined;
+  readonly filename?: string | null | undefined;
+  readonly relativePath?: string | null | undefined;
+  readonly title?: string | null | undefined;
+}): ExtractedFc2Code | null {
+  return (
+    extractFc2CodeFromText(fields.catalogNumber) ??
+    extractFc2CodeFromText(fields.filename) ??
+    extractFc2CodeFromText(fields.relativePath) ??
+    extractFc2CodeFromText(fields.title)
+  );
+}
+
+export function parseManualFc2Code(raw: string | null | undefined): ExtractedFc2Code | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+
+  const strict = extractFc2CodeFromText(trimmed);
+  if (strict) return strict;
+
+  const match = MANUAL_FC2_PREFIX_RE.exec(trimmed) ?? MANUAL_BARE_DIGITS_RE.exec(trimmed);
+  if (!match) return null;
+  return formatExtractedFc2Code(match[1]!, match[2] ?? '');
 }

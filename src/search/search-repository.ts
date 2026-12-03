@@ -616,6 +616,18 @@ export function searchMediaInDatabase(
     baseParams.push(tagId)
   }
 
+  // 5. Untagged-only filter (Issue #66 B1): media with zero active tags
+  if (input?.untaggedOnly === true) {
+    const hasArchivedAt = getTableColumns(db, 'tags').has('archived_at')
+    if (hasArchivedAt) {
+      whereClauses.push(
+        'NOT EXISTS (SELECT 1 FROM media_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.media_id = mf.id AND t.archived_at IS NULL)',
+      )
+    } else {
+      whereClauses.push('NOT EXISTS (SELECT 1 FROM media_tags mt WHERE mt.media_id = mf.id)')
+    }
+  }
+
   const baseWhereSql = whereClauses.join(' AND ')
 
   const countRow = db

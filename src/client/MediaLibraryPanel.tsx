@@ -29,6 +29,10 @@ import type { MediaLibraryKey } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
 import { BatchTagBar } from './BatchTagBar.tsx';
 import { IngestionPanel } from './IngestionPanel.tsx';
+import {
+  MetadataBackfillPanel,
+  type MetadataBackfillFocusRequest,
+} from './MetadataBackfillPanel.tsx';
 import { TagManagementPanel } from './TagManagementPanel.tsx';
 import { MediaSortControls } from './ui/MediaSortControls.tsx';
 import {
@@ -41,7 +45,7 @@ import css from './ui/styles.module.css';
 
 type Translate = (key: MediaLibraryKey) => string;
 
-type ActiveTab = 'library' | 'ingestion' | 'tags' | 'ops' | 'diagnostics';
+type ActiveTab = 'library' | 'ingestion' | 'backfill' | 'tags' | 'ops' | 'diagnostics';
 
 let persistedActiveTab: ActiveTab = 'library';
 
@@ -131,6 +135,7 @@ export function MediaLibraryPanel({
   const [availableTags, setAvailableTags] = useState<readonly TagSummary[]>([]);
   const [tagAmbiguousAliases, setTagAmbiguousAliases] = useState<readonly AmbiguousAliasWarning[]>([]);
   const [selectedTags, setSelectedTags] = useState<readonly { id: number; name: string }[]>([]);
+  const [untaggedOnly, setUntaggedOnly] = useState(false);
   const [sortBy, setSortBy] = useState<MediaSortField>('media_date');
   const [sortOrder, setSortOrder] = useState<MediaSortOrder>('desc');
 
@@ -151,6 +156,7 @@ export function MediaLibraryPanel({
       dateFrom,
       dateTo,
       selectedTagIds: selectedTags.map((tag) => tag.id),
+      untaggedOnly,
       sortBy,
       sortOrder,
       tagSearchInput,
@@ -164,10 +170,16 @@ export function MediaLibraryPanel({
     dateFrom,
     dateTo,
     selectedTagIds: selectedTags.map((tag) => tag.id),
+    untaggedOnly,
     sortBy,
     sortOrder,
     tagSearchInput,
   });
+
+  // Metadata Backfill quick-jump focus request
+  const [backfillFocusRequest, setBackfillFocusRequest] =
+    useState<MetadataBackfillFocusRequest | null>(null);
+  const backfillFocusSeqRef = useRef(0);
 
   // Import form state
   const [importSourcePath, setImportSourcePath] = useState('');
@@ -294,6 +306,25 @@ export function MediaLibraryPanel({
   const handleTagsChanged = useCallback(async () => {
     await Promise.all([loadTags(coordinator.getDraft().tagSearchInput), executeSearch()]);
   }, [coordinator, loadTags, executeSearch]);
+
+  const handleBackfillApplied = useCallback(() => {
+    void Promise.all([
+      handleTagsChanged(),
+      mediaLibrary.getLibraryOverview().then((ov) => {
+        if (ov.ok) setOverview(ov.value);
+      }),
+    ]);
+  }, [handleTagsChanged, mediaLibrary]);
+
+  const openBackfillForMedia = useCallback(
+    (mediaId: string) => {
+      setContextMenu(null);
+      backfillFocusSeqRef.current += 1;
+      setBackfillFocusRequest({ mediaId, seq: backfillFocusSeqRef.current });
+      selectTab('backfill');
+    },
+    [selectTab],
+  );
 
   useLayoutEffect(() => {
     const menu = contextMenuRef.current;
@@ -494,6 +525,13 @@ export function MediaLibraryPanel({
     });
   }, [coordinator, executeSearch]);
 
+  const handleToggleUntaggedOnly = useCallback(() => {
+    const next = !untaggedOnly;
+    setUntaggedOnly(next);
+    coordinator.patchDraft({ untaggedOnly: next });
+    void executeSearch({ overrideUntaggedOnly: next });
+  }, [untaggedOnly, coordinator, executeSearch]);
+
   const handleResetFilters = useCallback(() => {
     setKeyword('');
     setCatalogNumber('');
@@ -501,6 +539,7 @@ export function MediaLibraryPanel({
     setDateFrom('');
     setDateTo('');
     setSelectedTags([]);
+    setUntaggedOnly(false);
     setSortBy('media_date');
     setSortOrder('desc');
     coordinator.patchDraft({
@@ -510,11 +549,13 @@ export function MediaLibraryPanel({
       dateFrom: '',
       dateTo: '',
       selectedTagIds: [],
+      untaggedOnly: false,
       sortBy: 'media_date',
       sortOrder: 'desc',
     });
     void executeSearch({
       overrideTagIds: [],
+      overrideUntaggedOnly: false,
       overrideKeyword: '',
       overrideCatalog: '',
       overrideCatalogMode: 'exact',
@@ -794,6 +835,17 @@ export function MediaLibraryPanel({
               className={cx(css.tabBtn, activeTab === 'ingestion' && css.tabBtnActive)}
             >
               {t('toggleIngestionPanel')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="toggle-backfill-panel-btn"
+              aria-selected={activeTab === 'backfill'}
+              aria-pressed={activeTab === 'backfill'}
+              onClick={() => toggleTab('backfill')}
+              className={cx(css.tabBtn, activeTab === 'backfill' && css.tabBtnActive)}
+            >
+              {t('toggleBackfillPanel')}
             </button>
             <button
               type="button"
@@ -1108,6 +1160,19 @@ export function MediaLibraryPanel({
         </div>
       ) : null}
 
+      {/* Issue #66 Metadata Backfill View (lazy-mounted, state-preserved) */}
+      {mountedTabs.has('backfill') ? (
+        <div hidden={activeTab !== 'backfill'} className={activeTab !== 'backfill' ? css.hiddenTab : undefined}>
+          <MetadataBackfillPanel
+            t={t}
+            mediaLibrary={mediaLibrary}
+            degraded={isDegraded}
+            focusRequest={backfillFocusRequest}
+            onApplied={handleBackfillApplied}
+          />
+        </div>
+      ) : null}
+
       {/* Issue #5 Tag & Alias Management View (lazy-mounted, state-preserved) */}
       {mountedTabs.has('tags') ? (
         <div hidden={activeTab !== 'tags'} className={activeTab !== 'tags' ? css.hiddenTab : undefined}>
@@ -1220,6 +1285,15 @@ export function MediaLibraryPanel({
                 placeholder={t('tagSearchPlaceholder')}
                 className={cx(css.control, css.controlFlex)}
               />
+              <button
+                type="button"
+                data-testid="untagged-only-toggle-btn"
+                aria-pressed={untaggedOnly}
+                onClick={handleToggleUntaggedOnly}
+                className={cx(css.btn, untaggedOnly && css.btnActive)}
+              >
+                {t('untaggedOnlyToggle')}
+              </button>
               <button
                 type="button"
                 data-testid="search-submit-btn"
@@ -1438,6 +1512,15 @@ export function MediaLibraryPanel({
                             </button>
                             <button
                               type="button"
+                              data-testid={`backfill-media-btn-${item.mediaId}`}
+                              disabled={isOpening || isRevealing}
+                              onClick={() => openBackfillForMedia(item.mediaId)}
+                              className={cx(css.btn, css.btnSm)}
+                            >
+                              {t('backfillBtn')}
+                            </button>
+                            <button
+                              type="button"
                               data-testid={`move-media-btn-${item.mediaId}`}
                               disabled={isDegraded || isOpening || isRevealing || moveSubmitting || deleteSubmitting}
                               onClick={() => openMoveDialog(item)}
@@ -1516,6 +1599,15 @@ export function MediaLibraryPanel({
             {t('contextMenuReveal')}
           </button>
           <div className={css.contextMenuDivider} />
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="ctx-backfill-media"
+            onClick={() => openBackfillForMedia(contextMenu.mediaId)}
+            className={css.contextMenuItem}
+          >
+            {t('contextMenuBackfill')}
+          </button>
           <button
             type="button"
             role="menuitem"

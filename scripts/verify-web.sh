@@ -777,6 +777,250 @@ try {
   assert.match(patchAfterUnset, /backupRetentionCount:\s*21\b/, `Expected backupRetentionCount: 21 preserved in patch:\n${patchAfterUnset}`);
   console.log("Issue #70 native SettingsPage E2E (validation, cancel, incremental patch, live hot-reload, unset): PASS");
 
+  // Issue #66 Metadata Backfill v1 E2E: untaggedOnly filter, Variant A standalone tab, quick jump,
+  // Human Review Gate (tag preview badges, performer disambiguation, clean cancel, atomic commit, 404 error).
+  const http = await import("node:http");
+  const mockBackfillServer = http.createServer((req, res) => {
+    if (req.url === "/articles/4512345") {
+      const payload = JSON.stringify({
+        props: {
+          article: {
+            video_id: "4512345",
+            title: "Issue66 Remote Backfill Title",
+            writer: { name: "BackfillWriter66" },
+            published_at: "2025-11-18",
+            actresses: [{ name: "AutoPerformer66" }, { name: "UnknownPerformer66" }],
+            tags: [{ name: "M3_Target_A" }, { name: "alpha" }, { name: "BackfillE2ENewTag" }],
+          },
+        },
+      });
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html><body><script data-page="app" type="application/json">${payload}</script></body></html>`);
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "text/plain" });
+    res.end("Not Found");
+  });
+  await new Promise((resolve) => mockBackfillServer.listen(0, "127.0.0.1", resolve));
+  const mockBackfillPort = mockBackfillServer.address().port;
+  const mockBackfillUrl = `http://127.0.0.1:${mockBackfillPort}`;
+
+  try {
+    // Point metadata base URLs to the local mock server via SettingsPage volatile hot-reload
+    await openMediaLibrarySettings();
+    await page.fill("[data-testid=\"settings-input-cmadbBaseUrl\"]", mockBackfillUrl);
+    await page.fill("[data-testid=\"settings-input-ppvdbBaseUrl\"]", mockBackfillUrl);
+    await page.click("[data-testid=\"settings-save-btn\"]");
+    await page.locator("[data-testid=\"settings-status-banner\"][role=\"status\"]").waitFor({ timeout: 10000 });
+
+    // Seed one auto performer rule and one clean untagged indexed video for Issue #66 E2E
+    const db66 = new DatabaseSync(path.join(process.env.DSH_HOME, "media-library/library.sqlite3"));
+    let untaggedMediaId;
+    let untaggedRevBefore;
+    let autoPerformerTagId;
+    try {
+      const rootRow66 = db66.prepare("SELECT id FROM media_roots LIMIT 1").get();
+      assert.ok(rootRow66, "Expected a media_roots row for Issue #66 E2E");
+      const nowIso66 = new Date().toISOString();
+      const insertedMedia66 = db66
+        .prepare(
+          "INSERT INTO media_files (root_id, relative_path, filename, extension, title, catalog_number, media_date, added_at, status, revision) VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?, 1)",
+        )
+        .run(rootRow66.id, "backfill/issue66_backfill_clip.mp4", "issue66_backfill_clip.mp4", "mp4", nowIso66, "indexed");
+      untaggedMediaId = Number(insertedMedia66.lastInsertRowid);
+      untaggedRevBefore = 1;
+
+      db66
+        .prepare("INSERT OR IGNORE INTO tags (name, normalized_name, kind, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, 1)")
+        .run("AutoPerformerTag66", "autoperformertag66", "performer", nowIso66, nowIso66);
+      autoPerformerTagId = Number(
+        db66.prepare("SELECT id FROM tags WHERE normalized_name = ?").get("autoperformertag66").id,
+      );
+      db66
+        .prepare(
+          "INSERT OR REPLACE INTO performer_aliases (normalized_name, raw_alias, tag_id, policy, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run("autoperformer66", "AutoPerformer66", autoPerformerTagId, "auto", "", nowIso66, nowIso66);
+    } finally {
+      db66.close();
+    }
+
+    await mediaBtn.click({ force: true });
+    await page.locator("[data-testid=\"tab-library-btn\"]").waitFor({ timeout: 10000 });
+    await page.click("[data-testid=\"tab-library-btn\"]");
+    await page.locator("[data-testid=\"untagged-only-toggle-btn\"]").waitFor({ timeout: 10000 });
+
+    // B1: Toggle untaggedOnly ON in Media Library -> tagged LIB-101 excluded; stacking keyword narrows to issue66_backfill_clip.mp4
+    await page.click("[data-testid=\"untagged-only-toggle-btn\"]");
+    await page.waitForFunction(
+      () => {
+        const btn = document.querySelector("[data-testid=\"untagged-only-toggle-btn\"]");
+        if (btn?.getAttribute("aria-pressed") !== "true") return false;
+        const submitBtn = document.querySelector("[data-testid=\"search-submit-btn\"]");
+        if (!submitBtn || submitBtn.disabled) return false;
+        const rows = Array.from(document.querySelectorAll("tr[data-testid^=\"media-row-\"]"));
+        return rows.length > 0 && !rows.some((r) => (r.textContent ?? "").includes("LIB-101"));
+      },
+      undefined,
+      { timeout: 10000 },
+    );
+    await page.fill("[data-testid=\"search-keyword-input\"]", "issue66_backfill_clip");
+    await page.click("[data-testid=\"search-submit-btn\"]");
+    await page.waitForFunction(
+      (targetId) => {
+        const submitBtn = document.querySelector("[data-testid=\"search-submit-btn\"]");
+        if (!submitBtn || submitBtn.disabled) return false;
+        const rows = Array.from(document.querySelectorAll("tr[data-testid^=\"media-row-\"]"));
+        return rows.length === 1 && rows[0]?.getAttribute("data-testid") === `media-row-${targetId}`;
+      },
+      untaggedMediaId,
+      { timeout: 10000 },
+    );
+
+    // B2: Right-click context menu quick-jump into standalone Metadata Backfill tab
+    const untaggedRowLoc = page.locator(`[data-testid="media-row-${untaggedMediaId}"]`);
+    await untaggedRowLoc.click({ button: "right" });
+    await page.locator("[data-testid=\"ctx-backfill-media\"]").waitFor({ timeout: 5000 });
+    await page.click("[data-testid=\"ctx-backfill-media\"]");
+    await page.locator("[data-testid=\"backfill-panel\"]").waitFor({ timeout: 10000 });
+    assert.equal(
+      await page.locator("[data-testid=\"library-main-view\"]").isVisible(),
+      false,
+      "Expected Media Library view to be hidden when Metadata Backfill tab is active",
+    );
+    assert.equal(
+      await page.locator("[data-testid=\"backfill-panel\"] select").count(),
+      0,
+      "Zero native <select> elements allowed in Metadata Backfill panel",
+    );
+    assert.equal(
+      await page.locator("[data-testid=\"backfill-untagged-toggle\"]").getAttribute("aria-pressed"),
+      "true",
+      "Metadata Backfill untagged-only toggle must default to ON",
+    );
+
+    // Variant A side-by-side master-detail layout check on 1440x900 desktop viewport
+    await page.locator("[data-testid=\"backfill-detail\"]").waitFor({ timeout: 10000 });
+    const bfListBox = await page.locator("[data-testid=\"backfill-list\"]").boundingBox();
+    const bfDetailBox = await page.locator("[data-testid=\"backfill-detail\"]").boundingBox();
+    assert.ok(
+      bfListBox && bfDetailBox && bfDetailBox.x >= bfListBox.x + bfListBox.width - 4,
+      `Expected side-by-side Variant A layout in MetadataBackfillPanel, got list=${JSON.stringify(bfListBox)} detail=${JSON.stringify(bfDetailBox)}`,
+    );
+
+    // B3 + B4 + B6: Manual FC2 override fetch -> pending performer blocks Apply -> Cancel leaves 0 DB writes
+    await page.fill("[data-testid=\"backfill-code-input\"]", "4512345");
+    await page.click("[data-testid=\"backfill-fetch-btn\"]");
+    await page.locator("[data-testid=\"backfill-apply-btn\"]").waitFor({ timeout: 10000 });
+    await page.locator("[data-testid=\"backfill-pending-gate\"]").waitFor({ timeout: 5000 });
+    assert.equal(
+      await page.locator("[data-testid=\"backfill-apply-btn\"]").isDisabled(),
+      true,
+      "Apply Backfill must be disabled while pending performers remain unresolved",
+    );
+
+    // Verify tag preview badges (name, alias, new) in candidate tag section
+    await page.waitForFunction(
+      () => {
+        const pills = Array.from(document.querySelectorAll("[data-testid=\"backfill-candidate-tags\"] [data-match-state]"));
+        const states = new Set(pills.map((el) => el.getAttribute("data-match-state")));
+        return states.has("name") && states.has("alias") && states.has("new");
+      },
+      undefined,
+      { timeout: 10000 },
+    );
+
+    // Verify zero performer_review_queue writes during fetch, and Cancel writes nothing
+    await page.click("[data-testid=\"backfill-cancel-btn\"]");
+    await page.locator("[data-testid=\"backfill-apply-btn\"]").waitFor({ state: "detached", timeout: 5000 });
+    const dbCancelCheck = new DatabaseSync(path.join(process.env.DSH_HOME, "media-library/library.sqlite3"));
+    try {
+      const revAfterCancel = Number(dbCancelCheck.prepare("SELECT revision FROM media_files WHERE id = ?").get(untaggedMediaId).revision);
+      assert.equal(revAfterCancel, untaggedRevBefore, "Cancel must not bump media_files.revision");
+      const queueCount = Number(
+        dbCancelCheck.prepare("SELECT COUNT(*) AS cnt FROM performer_review_queue WHERE media_id = ?").get(untaggedMediaId).cnt,
+      );
+      assert.equal(queueCount, 0, "Metadata Backfill preview must never write to performer_review_queue");
+    } finally {
+      dbCancelCheck.close();
+    }
+
+    // Re-fetch, resolve pending performer inline (create performer tag + remember rule), and Apply atomically
+    await page.fill("[data-testid=\"backfill-code-input\"]", "4512345");
+    await page.click("[data-testid=\"backfill-fetch-btn\"]");
+    await page.locator("[data-testid=\"backfill-perf-create-btn-unknownperformer66\"]").waitFor({ timeout: 10000 });
+    await page.click("[data-testid=\"backfill-perf-create-btn-unknownperformer66\"]");
+    await page.locator("[data-testid=\"backfill-pending-gate\"]").waitFor({ state: "detached", timeout: 5000 });
+    assert.equal(
+      await page.locator("[data-testid=\"backfill-apply-btn\"]").isDisabled(),
+      false,
+      "Apply Backfill must unlock once all pending performers are resolved",
+    );
+    await page.click("[data-testid=\"backfill-apply-btn\"]");
+    await page.locator("[data-testid=\"backfill-message\"]").waitFor({ timeout: 10000 });
+
+    // Verify SQLite atomic commit invariants (B5, B6, B7)
+    const dbAfterApply = new DatabaseSync(path.join(process.env.DSH_HOME, "media-library/library.sqlite3"));
+    try {
+      const updatedMedia = dbAfterApply
+        .prepare("SELECT title, catalog_number, catalog_source, media_date, date_source, revision FROM media_files WHERE id = ?")
+        .get(untaggedMediaId);
+      assert.equal(updatedMedia.title, "Issue66 Remote Backfill Title");
+      assert.equal(updatedMedia.catalog_number, "FC2-PPV-4512345");
+      assert.equal(updatedMedia.catalog_source, "manual");
+      assert.equal(updatedMedia.media_date, "2025-11-18");
+      assert.equal(updatedMedia.date_source, "manual");
+      assert.equal(Number(updatedMedia.revision), untaggedRevBefore + 1);
+
+      const boundTags = dbAfterApply
+        .prepare("SELECT t.name, t.kind, mt.source, mt.confidence FROM media_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.media_id = ?")
+        .all(untaggedMediaId);
+      const autoRow = boundTags.find((r) => r.name === "AutoPerformerTag66");
+      const createdPerfRow = boundTags.find((r) => r.name === "UnknownPerformer66");
+      const newTagRow = boundTags.find((r) => r.name === "BackfillE2ENewTag");
+      assert.ok(autoRow && autoRow.source === "performer-rule" && Number(autoRow.confidence) === 1, `Expected performer-rule auto tag, got ${JSON.stringify(autoRow)}`);
+      assert.ok(createdPerfRow && createdPerfRow.kind === "performer" && createdPerfRow.source === "manual" && createdPerfRow.confidence === null, `Expected created manual performer tag, got ${JSON.stringify(createdPerfRow)}`);
+      assert.ok(newTagRow && newTagRow.source === "manual" && newTagRow.confidence === null, `Expected manual normal tag, got ${JSON.stringify(newTagRow)}`);
+
+      const rememberedAlias = dbAfterApply
+        .prepare("SELECT policy FROM performer_aliases WHERE normalized_name = ? LIMIT 1")
+        .get("unknownperformer66");
+      assert.ok(rememberedAlias, "Expected remembered performer_aliases rule for UnknownPerformer66");
+
+      const queueCountAfter = Number(
+        dbAfterApply.prepare("SELECT COUNT(*) AS cnt FROM performer_review_queue WHERE media_id = ?").get(untaggedMediaId).cnt,
+      );
+      assert.equal(queueCountAfter, 0, "Apply Backfill must not write orphan rows to performer_review_queue");
+
+      const auditLog = dbAfterApply
+        .prepare("SELECT action, payload_json FROM mutation_log WHERE action = ? ORDER BY id DESC LIMIT 1")
+        .get("media.backfill");
+      assert.ok(auditLog, "Expected media.backfill row in mutation_log");
+      const auditPayload = JSON.parse(auditLog.payload_json);
+      assert.equal(auditPayload.provider, "FC2CMADB");
+      assert.ok(String(auditPayload.sourceUrl).includes("/articles/4512345"));
+    } finally {
+      dbAfterApply.close();
+    }
+
+    // B8: Remote 404 renders error card cleanly with category & URL and leaves revision untouched
+    await page.fill("[data-testid=\"backfill-code-input\"]", "9999999");
+    await page.click("[data-testid=\"backfill-fetch-btn\"]");
+    await page.locator("[data-testid=\"backfill-fetch-error\"]").waitFor({ timeout: 10000 });
+    const fetchErrText = await page.locator("[data-testid=\"backfill-fetch-error\"]").innerText();
+    assert.ok(fetchErrText.includes("not_found"), `Expected not_found category in error card, got: ${fetchErrText}`);
+
+    // Restore default cmadbBaseUrl / ppvdbBaseUrl
+    await openMediaLibrarySettings();
+    await page.fill("[data-testid=\"settings-input-cmadbBaseUrl\"]", "https://fc2cmadb.com");
+    await page.fill("[data-testid=\"settings-input-ppvdbBaseUrl\"]", "https://fc2ppvdb.com");
+    await page.click("[data-testid=\"settings-save-btn\"]");
+    await page.locator("[data-testid=\"settings-status-banner\"][role=\"status\"]").waitFor({ timeout: 10000 });
+    console.log("Issue #66 Metadata Backfill E2E (untaggedOnly, Variant A tab, quick-jump, Human Review Gate, cancel, atomic commit, 404): PASS");
+  } finally {
+    await new Promise((resolve) => mockBackfillServer.close(resolve));
+  }
+
   await mediaBtn.click({ force: true });
   await page.locator("[data-testid=\"tab-library-btn\"]").waitFor({ timeout: 10000 });
   await page.click("[data-testid=\"tab-library-btn\"]");

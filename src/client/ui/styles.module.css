@@ -1061,3 +1061,52 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+
+/* Issue #66: Metadata Backfill Workbench */
+.backfillToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.backfillCodeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.backfillMetaGrid3 {
+  display: grid;
+  grid-template-columns: minmax(220px, 2fr) minmax(130px, 1fr) minmax(140px, 1fr);
+  gap: 10px;
+  align-items: end;
+}
+
+@media (max-width: 780px) {
+  .backfillMetaGrid3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.backfillSourceLink {
+  color: var(--dsw-alias-state-business-primary);
+  text-decoration: underline;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.backfillSectionBox {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-module-platform);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.backfillRowTitle {
+  word-break: break-word;
+}

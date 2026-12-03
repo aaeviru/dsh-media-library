@@ -13,6 +13,7 @@ export interface SearchDraftState {
   readonly dateFrom: string;
   readonly dateTo: string;
   readonly selectedTagIds: readonly number[];
+  readonly untaggedOnly?: boolean | undefined;
   readonly sortBy: MediaSortField;
   readonly sortOrder: MediaSortOrder;
   readonly tagSearchInput: string;
@@ -23,6 +24,7 @@ export interface SearchExecutionOptions {
   readonly append?: boolean | undefined;
   readonly preserveAppliedFilters?: boolean | undefined;
   readonly overrideTagIds?: readonly number[] | undefined;
+  readonly overrideUntaggedOnly?: boolean | undefined;
   readonly overrideKeyword?: string | undefined;
   readonly overrideCatalog?: string | undefined;
   readonly overrideCatalogMode?: CatalogMatchMode | undefined;
@@ -37,6 +39,7 @@ interface AppliedSearchFilters {
   readonly catalogNumber: string | undefined;
   readonly catalogMatchMode: CatalogMatchMode;
   readonly tagIds: readonly number[] | undefined;
+  readonly untaggedOnly: boolean;
   readonly dateFrom: string | undefined;
   readonly dateTo: string | undefined;
   readonly limit: number;
@@ -47,6 +50,7 @@ const EMPTY_APPLIED_FILTERS: AppliedSearchFilters = {
   catalogNumber: undefined,
   catalogMatchMode: 'exact',
   tagIds: undefined,
+  untaggedOnly: false,
   dateFrom: undefined,
   dateTo: undefined,
   limit: 50,
@@ -58,9 +62,29 @@ function extractAppliedFilters(query: SearchMediaInput): AppliedSearchFilters {
     catalogNumber: query.catalogNumber,
     catalogMatchMode: query.catalogMatchMode ?? 'exact',
     tagIds: query.tagIds,
+    untaggedOnly: Boolean(query.untaggedOnly),
     dateFrom: query.dateFrom,
     dateTo: query.dateTo,
     limit: query.limit ?? 50,
+  };
+}
+
+function buildSearchMediaInput(
+  filters: AppliedSearchFilters,
+  sortBy: MediaSortField,
+  sortOrder: MediaSortOrder,
+): SearchMediaInput {
+  return {
+    text: filters.text,
+    catalogNumber: filters.catalogNumber,
+    catalogMatchMode: filters.catalogMatchMode,
+    tagIds: filters.tagIds,
+    untaggedOnly: filters.untaggedOnly || undefined,
+    dateFrom: filters.dateFrom,
+    dateTo: filters.dateTo,
+    limit: filters.limit,
+    sortBy,
+    sortOrder,
   };
 }
 
@@ -143,14 +167,11 @@ export class MediaSearchCoordinator {
       query = this.committedQuery!;
     } else if (options?.preserveAppliedFilters) {
       const baseFilters = this.inFlightFilters?.filters ?? this.committedFilters;
-      query = {
-        ...baseFilters,
-        sortBy: effectiveSortBy,
-        sortOrder: effectiveSortOrder,
-      };
+      query = buildSearchMediaInput(baseFilters, effectiveSortBy, effectiveSortOrder);
       this.inFlightFilters = { requestId, filters: baseFilters };
     } else {
       const effectiveTagIds = options?.overrideTagIds ?? current.selectedTagIds;
+      const effectiveUntaggedOnly = Boolean(options?.overrideUntaggedOnly ?? current.untaggedOnly);
       const effectiveKeyword = (options?.overrideKeyword ?? current.keyword).trim();
       const effectiveCatalog = (options?.overrideCatalog ?? current.catalogNumber).trim();
       const effectiveCatalogMode = options?.overrideCatalogMode ?? current.catalogMatchMode;
@@ -162,15 +183,12 @@ export class MediaSearchCoordinator {
         catalogNumber: effectiveCatalog || undefined,
         catalogMatchMode: effectiveCatalogMode,
         tagIds: effectiveTagIds.length > 0 ? effectiveTagIds : undefined,
+        untaggedOnly: effectiveUntaggedOnly,
         dateFrom: effectiveDateFrom || undefined,
         dateTo: effectiveDateTo || undefined,
         limit: 50,
       };
-      query = {
-        ...nextFilters,
-        sortBy: effectiveSortBy,
-        sortOrder: effectiveSortOrder,
-      };
+      query = buildSearchMediaInput(nextFilters, effectiveSortBy, effectiveSortOrder);
       this.inFlightFilters = { requestId, filters: nextFilters };
     }
 
