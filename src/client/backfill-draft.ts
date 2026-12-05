@@ -1,5 +1,5 @@
 import {
-  extractFc2CodeFromMedia,
+  extractBackfillRouteFromMedia,
   normalizeTagName,
   type ApplyMediaBackfillInput,
   type BackfillPerformerDecision,
@@ -128,7 +128,7 @@ export type BackfillPerformerResolution =
 export function createIdleBackfillDraft(
   media: Pick<MediaSearchItem, 'mediaId' | 'catalogNumber' | 'filename' | 'relativePath' | 'title'>,
 ): BackfillDraftState {
-  const extracted = extractFc2CodeFromMedia({
+  const route = extractBackfillRouteFromMedia({
     catalogNumber: media.catalogNumber,
     filename: media.filename,
     relativePath: media.relativePath,
@@ -137,7 +137,7 @@ export function createIdleBackfillDraft(
   return {
     phase: 'idle',
     mediaId: media.mediaId,
-    codeInput: extracted?.code ?? '',
+    codeInput: route?.parsed.code ?? '',
   };
 }
 

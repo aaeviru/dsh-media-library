@@ -1009,3 +1009,158 @@ export function parseManualFc2Code(raw: string | null | undefined): ExtractedFc2
   if (!match) return null;
   return formatExtractedFc2Code(match[1]!, match[2] ?? '');
 }
+
+export interface BackfillStandardCode {
+  readonly prefix: string;
+  readonly number: string;
+  readonly partSuffix: string;
+  readonly baseCode: string;
+  readonly code: string;
+  readonly baseSlug: string;
+  readonly slug: string;
+}
+
+export type BackfillLookupRoute =
+  | { readonly kind: 'fc2'; readonly parsed: ExtractedFc2Code }
+  | { readonly kind: 'avwiki'; readonly parsed: BackfillStandardCode };
+
+const BACKFILL_FC2_ANY_RE = /(?<![A-Za-z0-9])FC2[\s-_]*(?:PPV[\s-_]*)?(\d{5,9})(?![A-Za-z0-9])/i;
+const BACKFILL_STANDARD_PRODUCT_CODE_RE =
+  /(?<![A-Za-z0-9])(\d{0,3}[A-Za-z]{1,6}\d{0,2})[-_]([A-Za-z]{0,2})(\d{1,6})(?:[-_](?:(?:pt|part|cd|disc|disk)[-_]?)?(\d{1,2}))?(?![A-Za-z0-9])/gi;
+const BACKFILL_UNCENSORED_STUDIO_RE =
+  /(?<![A-Za-z0-9])(\d{6}[_-]\d{2,4})[-_](1pon(?:do)?|10mu(?:sume)?|carib(?:pr)?|pacopacomama)(?![A-Za-z0-9])/i;
+
+const BACKFILL_UNCENSORED_STUDIO_PREFIXES: ReadonlySet<string> = new Set([
+  '1PON',
+  '1PONDO',
+  '10MU',
+  '10MUSUME',
+  'CARIB',
+  'CARIBPR',
+  'PACOPACOMAMA',
+]);
+
+const BACKFILL_IGNORED_CATALOG_PREFIXES: ReadonlySet<string> = new Set([
+  'UTF',
+  'ISO',
+  'SHA',
+  'WIN',
+  'PART',
+  'CD',
+  'DISC',
+  'DISK',
+  'FPS',
+  'AAC',
+  'MP',
+  'WMV',
+  'AVI',
+  'MKV',
+  'VIDEO',
+  'AUDIO',
+  'SAMPLE',
+  'H264',
+  'H265',
+  'X264',
+  'X265',
+  'HEVC',
+  'AVC',
+  '1080P',
+  '720P',
+  '480P',
+  '2160P',
+  'FHD',
+  'UHD',
+  'MP3',
+  'MP4',
+  'MOV',
+  'FLV',
+  'WEBM',
+  'M4V',
+  'MPG',
+  'MPEG',
+  'FC2',
+  'PPV',
+]);
+
+export function extractStandardCodeFromText(text: string | null | undefined): BackfillStandardCode | null {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  if (BACKFILL_FC2_ANY_RE.test(text) || BACKFILL_UNCENSORED_STUDIO_RE.test(text)) {
+    return null;
+  }
+
+  for (const match of text.matchAll(BACKFILL_STANDARD_PRODUCT_CODE_RE)) {
+    const prefix = match[1]!.toUpperCase();
+    const numPrefix = (match[2] ?? '').toUpperCase();
+    const rawDigits = match[3]!;
+    const partSuffix = match[4] ?? '';
+
+    if (
+      !/[A-Z]/.test(prefix) ||
+      BACKFILL_IGNORED_CATALOG_PREFIXES.has(prefix) ||
+      BACKFILL_UNCENSORED_STUDIO_PREFIXES.has(prefix)
+    ) {
+      continue;
+    }
+    if (prefix.length === 1 && numPrefix.length === 0 && rawDigits.length < 4) {
+      continue;
+    }
+
+    const paddedDigits = rawDigits.length < 3 ? rawDigits.padStart(3, '0') : rawDigits;
+    const number = `${numPrefix}${paddedDigits}`;
+    const baseCode = `${prefix}-${number}`;
+    const code = partSuffix ? `${baseCode}-${partSuffix}` : baseCode;
+    const baseSlug = baseCode.toLowerCase();
+    const slug = code.toLowerCase();
+
+    return {
+      prefix,
+      number,
+      partSuffix,
+      baseCode,
+      code,
+      baseSlug,
+      slug,
+    };
+  }
+
+  return null;
+}
+
+export function extractBackfillRouteFromText(text: string | null | undefined): BackfillLookupRoute | null {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  const fc2 = extractFc2CodeFromText(text);
+  if (fc2) {
+    return { kind: 'fc2', parsed: fc2 };
+  }
+  const standard = extractStandardCodeFromText(text);
+  if (standard) {
+    return { kind: 'avwiki', parsed: standard };
+  }
+  return null;
+}
+
+export function extractBackfillRouteFromMedia(fields: {
+  readonly catalogNumber?: string | null | undefined;
+  readonly filename?: string | null | undefined;
+  readonly relativePath?: string | null | undefined;
+  readonly title?: string | null | undefined;
+}): BackfillLookupRoute | null {
+  return (
+    extractBackfillRouteFromText(fields.catalogNumber) ??
+    extractBackfillRouteFromText(fields.filename) ??
+    extractBackfillRouteFromText(fields.relativePath) ??
+    extractBackfillRouteFromText(fields.title)
+  );
+}
+
+export function parseManualBackfillRoute(raw: string | null | undefined): BackfillLookupRoute | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+
+  const fc2 = parseManualFc2Code(trimmed);
+  if (fc2) {
+    return { kind: 'fc2', parsed: fc2 };
+  }
+  return extractBackfillRouteFromText(trimmed);
+}

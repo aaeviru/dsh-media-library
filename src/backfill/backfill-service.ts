@@ -1,5 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { MetadataFetcher, ProviderLookupResult } from '../ingestion/metadata-fetcher.ts';
+import {
+  resolveMetadataLookupRoute,
+  type MetadataFetcher,
+  type MetadataLookupRoute,
+  type ProviderLookupResult,
+} from '../ingestion/metadata-fetcher.ts';
 import {
   abort,
   assertNotArchived,
@@ -31,22 +36,25 @@ import {
   type NormalTagPreviewEntry,
   type PerformerAliasPolicy,
 } from '../types.ts';
-import {
-  extractFc2CodeFromMedia,
-  parseManualFc2Code,
-  type ExtractedFc2Code,
-} from './fc2-code.ts';
+import { parseManualFc2Code } from './fc2-code.ts';
+
+export type BackfillLookupTarget =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'fc2_video_id'; readonly videoId: string };
 
 export interface BackfillMetadataProvider {
-  lookupFc2(videoId: string): Promise<ProviderLookupResult>;
+  lookup(target: BackfillLookupTarget): Promise<ProviderLookupResult>;
 }
 
-export function createFc2BackfillMetadataProvider(
+export function createBackfillMetadataProvider(
   fetcher: MetadataFetcher,
 ): BackfillMetadataProvider {
   return {
-    lookupFc2(videoId: string): Promise<ProviderLookupResult> {
-      return fetcher.lookup(videoId);
+    lookup(target: BackfillLookupTarget): Promise<ProviderLookupResult> {
+      if (target.kind === 'fc2_video_id') {
+        return fetcher.lookup(target.videoId);
+      }
+      return fetcher.lookupByText(target.text);
     },
   };
 }
@@ -57,7 +65,9 @@ export type PrepareBackfillLookupResult =
       readonly mediaId: string;
       readonly numericMediaId: number;
       readonly media: MediaDetailItem;
-      readonly extracted: ExtractedFc2Code;
+      readonly route: MetadataLookupRoute;
+      readonly lookupTarget: BackfillLookupTarget;
+      readonly resolvedCode: string;
     }
   | {
       readonly ready: false;
@@ -107,6 +117,20 @@ function hasMediaFilesTable(db: DatabaseSync): boolean {
   return row !== undefined;
 }
 
+function resolveHostBackfillRouteFromMedia(media: {
+  readonly catalogNumber: string | null;
+  readonly filename: string;
+  readonly relativePath: string;
+  readonly title: string | null;
+}): MetadataLookupRoute | null {
+  return (
+    resolveMetadataLookupRoute(media.catalogNumber) ??
+    resolveMetadataLookupRoute(media.filename) ??
+    resolveMetadataLookupRoute(media.relativePath) ??
+    resolveMetadataLookupRoute(media.title)
+  );
+}
+
 export function prepareBackfillLookup(
   db: DatabaseSync,
   mediaId: unknown,
@@ -149,36 +173,42 @@ export function prepareBackfillLookup(
   }
 
   const trimmedOverride = typeof catalogCodeOverride === 'string' ? catalogCodeOverride.trim() : '';
-  let extracted: ExtractedFc2Code | null;
+  let route: MetadataLookupRoute | null;
+  let lookupTarget: BackfillLookupTarget;
   if (trimmedOverride.length > 0) {
-    extracted = parseManualFc2Code(trimmedOverride);
-    if (!extracted) {
-      return {
-        ready: false,
-        result: makeEmptyFetchError({
-          category: 'no_code',
-          reason: `Invalid FC2 catalog code override "${trimmedOverride}". Expected an FC2-PPV number (5–9 digits).`,
-          media,
-        }),
-      };
+    const directRoute = resolveMetadataLookupRoute(trimmedOverride);
+    if (directRoute) {
+      route = directRoute;
+      lookupTarget = { kind: 'text', text: directRoute.parsed.code };
+    } else {
+      const manualFc2 = parseManualFc2Code(trimmedOverride);
+      if (!manualFc2) {
+        return {
+          ready: false,
+          result: makeEmptyFetchError({
+            category: 'no_code',
+            reason: `Invalid catalog code override "${trimmedOverride}". Expected an FC2-PPV number (5-9 digits) or a standard product code (e.g. ABP-576).`,
+            media,
+          }),
+        };
+      }
+      route = { kind: 'fc2', parsed: manualFc2 };
+      lookupTarget = { kind: 'fc2_video_id', videoId: manualFc2.videoId };
     }
   } else {
-    extracted = extractFc2CodeFromMedia({
-      catalogNumber: media.catalogNumber,
-      filename: media.filename,
-      relativePath: media.relativePath,
-      title: media.title,
-    });
-    if (!extracted) {
+    route = resolveHostBackfillRouteFromMedia(media);
+    if (!route) {
       return {
         ready: false,
         result: makeEmptyFetchError({
           category: 'no_code',
-          reason: 'No FC2-PPV code found in catalog number, filename, relative path, or title.',
+          reason:
+            'No supported FC2-PPV or standard product code found in catalog number, filename, relative path, or title.',
           media,
         }),
       };
     }
+    lookupTarget = { kind: 'text', text: route.parsed.code };
   }
 
   return {
@@ -186,7 +216,9 @@ export function prepareBackfillLookup(
     mediaId: canonicalMediaId,
     numericMediaId,
     media,
-    extracted,
+    route,
+    lookupTarget,
+    resolvedCode: route.parsed.code,
   };
 }
 

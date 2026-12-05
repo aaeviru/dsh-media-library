@@ -1,14 +1,21 @@
 export {
+  extractBackfillRouteFromMedia,
+  extractBackfillRouteFromText,
   extractFc2CodeFromMedia,
   extractFc2CodeFromText,
+  extractStandardCodeFromText,
+  parseManualBackfillRoute,
   parseManualFc2Code,
+  type BackfillLookupRoute,
+  type BackfillStandardCode,
   type ExtractedFc2Code,
 } from './fc2-code.ts';
 export {
   applyMediaBackfill,
   buildBackfillDraftFromMetadata,
-  createFc2BackfillMetadataProvider,
+  createBackfillMetadataProvider,
   prepareBackfillLookup,
+  type BackfillLookupTarget,
   type BackfillMetadataProvider,
   type PrepareBackfillLookupResult,
 } from './backfill-service.ts';
