@@ -36,6 +36,12 @@ type Translate = (key: MediaLibraryKey) => string;
 
 type BusyOp = null | 'scan' | 'fetch' | 'play' | 'approve' | 'delete';
 
+const SAFE_HTTP_URL_RE = /^https?:\/\//i;
+
+function isSafeHttpUrl(url: string | null | undefined): url is string {
+  return typeof url === 'string' && SAFE_HTTP_URL_RE.test(url.trim());
+}
+
 function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
@@ -114,6 +120,7 @@ export function IngestionPanel({
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [fetchErrorSourceUrl, setFetchErrorSourceUrl] = useState<string | null>(null);
   const [tagPickerQuery, setTagPickerQuery] = useState('');
   const [tagCandidates, setTagCandidates] = useState<readonly TagSummary[]>([]);
   const [pickedTagEntries, setPickedTagEntries] = useState<readonly NormalTagPreviewEntry[]>([]);
@@ -141,10 +148,24 @@ export function IngestionPanel({
     });
   }, []);
 
+  const clearError = useCallback(() => {
+    setError(null);
+    setFetchErrorSourceUrl(null);
+  }, []);
+
+  const handlePanelError = useCallback((msg: string | null) => {
+    setError(msg);
+    setFetchErrorSourceUrl(null);
+  }, []);
+
   const setSelectedKey = useCallback((next: string | null) => {
+    const changed = sessionCache.selectedKey !== next;
     sessionCache.selectedKey = next;
     setSelectedKeyState(next);
-    setConfirmDeleteKey(null);
+    if (changed) {
+      setConfirmDeleteKey(null);
+      setFetchErrorSourceUrl(null);
+    }
   }, []);
 
   const updateDraft = useCallback((key: string, patch: Partial<DraftFields>, fallback: DraftFields) => {
@@ -215,6 +236,7 @@ export function IngestionPanel({
         setManifests(mRes.value);
       } else {
         setError(mRes.error.message || t('rpcError'));
+        setFetchErrorSourceUrl(null);
       }
       if (paRes.ok) {
         setPerformerAliases(paRes.value);
@@ -231,11 +253,15 @@ export function IngestionPanel({
             setMessage(latest.message);
           } else {
             setError(latest.message);
+            if (latest.op !== 'fetch') {
+              setFetchErrorSourceUrl(null);
+            }
           }
         }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      setFetchErrorSourceUrl(null);
     }
   }, [mediaLibrary, t]);
 
@@ -259,7 +285,7 @@ export function IngestionPanel({
       if (!silent) {
         setBusyOp('scan');
         setMessage(null);
-        setError(null);
+        clearError();
       }
       try {
         const res = await mediaLibrary.scanStagingFiles();
@@ -290,7 +316,7 @@ export function IngestionPanel({
         if (!silent) setBusyOp(null);
       }
     },
-    [mediaLibrary, t],
+    [mediaLibrary, t, clearError],
   );
 
   useEffect(() => {
@@ -621,11 +647,11 @@ export function IngestionPanel({
 
   const handlePerformerChanged = useCallback(
     (msg: string) => {
-      setError(null);
+      clearError();
       setMessage(msg);
       void reloadServerState().then(() => reloadSelectedPreview());
     },
-    [reloadSelectedPreview, reloadServerState],
+    [clearError, reloadSelectedPreview, reloadServerState],
   );
 
   const remediationCount = useMemo(
@@ -641,7 +667,7 @@ export function IngestionPanel({
   const handleReconcile = async () => {
     setExecuting({ op: 'reconcile', key: null });
     setMessage(null);
-    setError(null);
+    clearError();
     try {
       const res = await mediaLibrary.reconcileIngestion();
       if (!res.ok) {
@@ -668,7 +694,7 @@ export function IngestionPanel({
   const handlePlay = async (entry: UnifiedStagingEntry) => {
     setBusyOp('play');
     setMessage(null);
-    setError(null);
+    clearError();
     try {
       const res =
         entry.manifest?.state === 'indexed' && entry.manifest.indexedMediaId !== null
@@ -693,7 +719,7 @@ export function IngestionPanel({
   const handleFetch = async (entry: UnifiedStagingEntry) => {
     setBusyOp('fetch');
     setMessage(null);
-    setError(null);
+    clearError();
     try {
       const res = await mediaLibrary.fetchIngestionMetadata(
         entry.manifest ? { manifestId: entry.manifest.id } : { relativePath: entry.relativePath },
@@ -714,6 +740,9 @@ export function IngestionPanel({
         setMessage(`Fetched from ${res.value.provider}: ${res.value.title ?? ''}`);
       } else {
         setError(`[${res.value.category}] ${res.value.reason}`);
+        setFetchErrorSourceUrl(
+          isSafeHttpUrl(res.value.sourceUrl) ? res.value.sourceUrl.trim() : null,
+        );
       }
       await reloadServerState();
       setTagPreviewRefreshTick((tick) => tick + 1);
@@ -748,7 +777,7 @@ export function IngestionPanel({
 
   const handleApprove = async (entry: UnifiedStagingEntry) => {
     setBusyOp('approve');
-    setError(null);
+    clearError();
     try {
       if (await approveEntry(entry)) setMessage(t('ingestionApproveBtn'));
       await reloadServerState();
@@ -759,7 +788,7 @@ export function IngestionPanel({
   const handleMoveAndIndex = async (entry: UnifiedStagingEntry) => {
     setExecuting({ op: 'commit', key: entry.key });
     setMessage(null);
-    setError(null);
+    clearError();
     try {
       const approvedManifest = await approveEntry(entry);
       if (!approvedManifest) {
@@ -792,7 +821,7 @@ export function IngestionPanel({
   const handleDeleteStagingFile = async (entry: UnifiedStagingEntry) => {
     setBusyOp('delete');
     setMessage(null);
-    setError(null);
+    clearError();
     try {
       const res = await mediaLibrary.deleteStagingFile({
         manifestId: entry.manifest?.id,
@@ -881,7 +910,7 @@ export function IngestionPanel({
           frozenManifestIds={frozenManifestIds}
           frozenPerformerNames={frozenPerformerNames}
           onChanged={handlePerformerChanged}
-          onError={setError}
+          onError={handlePanelError}
         />
       ) : null}
 
@@ -903,8 +932,21 @@ export function IngestionPanel({
         </div>
       ) : null}
       {error ? (
-        <div role="alert" data-testid="ingestion-error" className={cx(css.banner, css.bannerDanger)}>
-          {error}
+        <div role="alert" data-testid="ingestion-error" className={cx(css.banner, css.bannerDanger, css.stackSm)}>
+          <div>{error}</div>
+          {isSafeHttpUrl(fetchErrorSourceUrl) ? (
+            <div>
+              <a
+                href={fetchErrorSourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="ingestion-error-source-link"
+                className={css.backfillSourceLink}
+              >
+                {fetchErrorSourceUrl}
+              </a>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -981,8 +1023,22 @@ export function IngestionPanel({
                           })()}
                     </code>
                   </div>
-                  {selected.manifest?.metadataSource ? (
-                    <span className={css.mutedSm}>({selected.manifest.metadataSource})</span>
+                  {selected.manifest?.metadataSource?.trim() ? (
+                    isSafeHttpUrl(selected.manifest.metadataSource) ? (
+                      <a
+                        href={selected.manifest.metadataSource.trim()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="ingestion-source-link"
+                        className={css.backfillSourceLink}
+                      >
+                        {t('ingestionSourceLink')}
+                      </a>
+                    ) : (
+                      <span data-testid="ingestion-source-text" className={css.mutedSm}>
+                        ({selected.manifest.metadataSource})
+                      </span>
+                    )
                   ) : null}
                 </div>
 
@@ -1019,7 +1075,7 @@ export function IngestionPanel({
                     mediaLibrary={mediaLibrary}
                     disabled={busy || selectedFrozen || degraded || selected.manifest?.state === 'indexed'}
                     onChanged={handlePerformerChanged}
-                    onError={setError}
+                    onError={handlePanelError}
                   />
                 ) : null}
 

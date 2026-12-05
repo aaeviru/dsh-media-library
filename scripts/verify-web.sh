@@ -694,6 +694,9 @@ try {
   await page.click("[data-testid=\"toggle-ingestion-panel-btn\"]");
   await page.waitForSelector("[data-testid=\"ingestion-panel\"]");
   await page.click("[data-testid=\"ingestion-scan-btn\"]");
+  await page.waitForFunction(() =>
+    document.querySelector("[data-testid=\"ingestion-message\"]")?.textContent?.includes("Scanned")
+  );
   const ingestionRow97 = page.locator("[data-testid=\"ingestion-manifest-list\"] button", { hasText: "issue30-other.mp4" }).first();
   await ingestionRow97.waitFor({ timeout: 10000 });
   await ingestionRow97.click();
@@ -701,7 +704,14 @@ try {
   await page.click("[data-testid=\"ingestion-tag-picker-input\"]");
   await assertTagPickerGeometry("IngestionPanel", "ingestion-tag-picker-input", "ingestion-tag-picker-dropdown", false);
   await page.keyboard.press("Escape");
+  await page.locator("[data-testid=\"ingestion-manifest-list\"] button", { hasText: "issue39-switch.mp4" }).first().click();
+  const ingestionSourceLink = page.locator("[data-testid=\"ingestion-source-link\"]");
+  await ingestionSourceLink.waitFor({ timeout: 5000 });
+  assert.equal(await ingestionSourceLink.getAttribute("href"), "https://fc2cmadb.com/test");
+  assert.equal(await ingestionSourceLink.getAttribute("target"), "_blank");
+  assert.equal(await ingestionSourceLink.getAttribute("rel"), "noopener noreferrer");
   await page.click("[data-testid=\"toggle-ingestion-panel-btn\"]");
+  console.log("Issue #98 Ingestion source link E2E: PASS");
 
   const cordisPatchPath = path.join(process.env.DSH_HOME, "profiles/web/cordis.patch.yml");
   const openMediaLibrarySettings = async () => {
