@@ -3,7 +3,24 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { normalizePath } from '../paths.ts'
-import { normalizeTagName } from '../types.ts'
+import {
+  IGNORED_CATALOG_PREFIXES,
+  normalizeTagName,
+  parseFc2Code,
+  parseStandardProductCode,
+  resolveMetadataLookupRoute,
+  UNCENSORED_STUDIO_PREFIXES,
+  UNCENSORED_STUDIO_REGEX,
+} from '../types.ts'
+
+export {
+  IGNORED_CATALOG_PREFIXES,
+  parseFc2Code,
+  parseStandardProductCode,
+  resolveMetadataLookupRoute,
+  UNCENSORED_STUDIO_PREFIXES,
+  UNCENSORED_STUDIO_REGEX,
+}
 
 export interface FileFingerprint {
   readonly path: string
@@ -286,64 +303,10 @@ export function normalizeLookupKey(value: string): string {
  * Returns null if no recognizable catalog number pattern is present.
  */
 const FC2_REGEX = /(?<![A-Za-z0-9])FC2[\s-_]*(?:PPV[\s-_]*)?(\d{5,8})(?![A-Za-z0-9])/i
-export const UNCENSORED_STUDIO_REGEX =
-  /(?<![A-Za-z0-9])(\d{6}[_-]\d{2,4})[-_](1pon(?:do)?|10mu(?:sume)?|carib(?:pr)?|pacopacomama)(?![A-Za-z0-9])/i
 const NORMALIZED_UNCENSORED_STUDIO_REGEX =
   /(?<![A-Za-z0-9])(1pon(?:do)?|10mu(?:sume)?|carib(?:pr)?|pacopacomama)[-_](\d{6}[_-]\d{2,4})(?![A-Za-z0-9])/i
 const STANDARD_CATALOG_REGEX =
   /(?<![A-Za-z0-9])(\d{0,3}[A-Za-z]{1,6}\d{0,2})[-_]([A-Za-z]{0,2}\d{2,6})([A-Za-z])?(?![A-Za-z0-9])/gi
-
-export const UNCENSORED_STUDIO_PREFIXES: ReadonlySet<string> = new Set([
-  '1PON',
-  '1PONDO',
-  '10MU',
-  '10MUSUME',
-  'CARIB',
-  'CARIBPR',
-  'PACOPACOMAMA',
-])
-
-export const IGNORED_CATALOG_PREFIXES: ReadonlySet<string> = new Set([
-  'UTF',
-  'ISO',
-  'SHA',
-  'WIN',
-  'PART',
-  'CD',
-  'DISC',
-  'DISK',
-  'FPS',
-  'AAC',
-  'MP',
-  'WMV',
-  'AVI',
-  'MKV',
-  'VIDEO',
-  'AUDIO',
-  'SAMPLE',
-  'H264',
-  'H265',
-  'X264',
-  'X265',
-  'HEVC',
-  'AVC',
-  '1080P',
-  '720P',
-  '480P',
-  '2160P',
-  'FHD',
-  'UHD',
-  'MP3',
-  'MP4',
-  'MOV',
-  'FLV',
-  'WEBM',
-  'M4V',
-  'MPG',
-  'MPEG',
-  'FC2',
-  'PPV',
-])
 
 export function extractCatalogNumber(text: string | null | undefined): string | null {
   if (!text) return null
