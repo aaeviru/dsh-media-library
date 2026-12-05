@@ -1,29 +1,21 @@
 import {
-  IGNORED_CATALOG_PREFIXES,
-  UNCENSORED_STUDIO_PREFIXES,
-  UNCENSORED_STUDIO_REGEX,
-} from '../inventory/tagstudio-inventory.ts';
-import type { FetchedMetadataCandidate } from '../types.ts';
+  parseFc2Code,
+  parseStandardProductCode,
+  resolveMetadataLookupRoute,
+  type FetchedMetadataCandidate,
+  type MetadataLookupRoute,
+  type ParsedFc2Code,
+  type ParsedStandardProductCode,
+} from '../types.ts';
 
-export interface ParsedFc2Code {
-  readonly videoId: string;
-  readonly suffix: string;
-  readonly code: string;
-}
-
-export interface ParsedStandardProductCode {
-  readonly prefix: string;
-  readonly number: string;
-  readonly partSuffix: string;
-  readonly baseCode: string;
-  readonly code: string;
-  readonly baseSlug: string;
-  readonly slug: string;
-}
-
-export type MetadataLookupRoute =
-  | { readonly kind: 'fc2'; readonly parsed: ParsedFc2Code }
-  | { readonly kind: 'avwiki'; readonly parsed: ParsedStandardProductCode };
+export {
+  parseFc2Code,
+  parseStandardProductCode,
+  resolveMetadataLookupRoute,
+  type MetadataLookupRoute,
+  type ParsedFc2Code,
+  type ParsedStandardProductCode,
+};
 
 export interface ProviderMetadata {
   readonly videoId: string;
@@ -41,91 +33,6 @@ export interface ProviderLookupResult {
   readonly category: FetchedMetadataCandidate['category'];
   readonly reason: string;
   readonly sourceUrl: string;
-}
-
-const FC2_RE = /(?<![A-Z0-9])FC2[-_ ]?PPV[-_ ]?(\d{5,9})(?:[-_](?:pt)?(\d{1,3}))?(?![A-Z0-9])/i;
-const FC2_ANY_RE = /(?<![A-Za-z0-9])FC2[\s-_]*(?:PPV[\s-_]*)?(\d{5,9})(?![A-Za-z0-9])/i;
-const STANDARD_PRODUCT_CODE_RE =
-  /(?<![A-Za-z0-9])(\d{0,3}[A-Za-z]{1,6}\d{0,2})[-_]([A-Za-z]{0,2})(\d{1,6})(?:[-_](?:(?:pt|part|cd|disc|disk)[-_]?)?(\d{1,2}))?(?![A-Za-z0-9])/gi;
-
-export function parseFc2Code(text: string): ParsedFc2Code | null {
-  const match = FC2_RE.exec(text);
-  if (!match) return null;
-  const videoId = match[1]!;
-  const suffix = match[2] ?? '';
-  return {
-    videoId,
-    suffix,
-    code: `FC2-PPV-${videoId}${suffix ? `-${suffix}` : ''}`,
-  };
-}
-
-/**
- * Parse a standard maker product code for `av-wiki.net` routing:
- * - Zero-pads the numeric part to >= 3 digits (e.g. `ABP-76` -> `ABP-076` / slug `abp-076`)
- * - Preserves optional part suffix (e.g. `ABP-576-1` -> slug `abp-576-1`, baseSlug `abp-576`)
- * - Rejects FC2 codes, uncensored studio date codes, and `IGNORED_CATALOG_PREFIXES`
- */
-export function parseStandardProductCode(text: string | null | undefined): ParsedStandardProductCode | null {
-  if (!text || !text.trim()) return null;
-  if (FC2_ANY_RE.test(text) || UNCENSORED_STUDIO_REGEX.test(text)) {
-    return null;
-  }
-
-  for (const match of text.matchAll(STANDARD_PRODUCT_CODE_RE)) {
-    const prefix = match[1]!.toUpperCase();
-    const numPrefix = (match[2] ?? '').toUpperCase();
-    const rawDigits = match[3]!;
-    const partSuffix = match[4] ?? '';
-
-    if (
-      !/[A-Z]/.test(prefix) ||
-      IGNORED_CATALOG_PREFIXES.has(prefix) ||
-      UNCENSORED_STUDIO_PREFIXES.has(prefix)
-    ) {
-      continue;
-    }
-    if (prefix.length === 1 && numPrefix.length === 0 && rawDigits.length < 4) {
-      continue;
-    }
-
-    const paddedDigits = rawDigits.length < 3 ? rawDigits.padStart(3, '0') : rawDigits;
-    const number = `${numPrefix}${paddedDigits}`;
-    const baseCode = `${prefix}-${number}`;
-    const code = partSuffix ? `${baseCode}-${partSuffix}` : baseCode;
-    const baseSlug = baseCode.toLowerCase();
-    const slug = code.toLowerCase();
-
-    return {
-      prefix,
-      number,
-      partSuffix,
-      baseCode,
-      code,
-      baseSlug,
-      slug,
-    };
-  }
-
-  return null;
-}
-
-/**
- * Deterministic metadata lookup router:
- * - `FC2-PPV-*` always routes exclusively to FC2 providers and never falls back to `av-wiki.net`.
- * - Standard maker product codes route to `AVWIKI`.
- */
-export function resolveMetadataLookupRoute(text: string | null | undefined): MetadataLookupRoute | null {
-  if (!text || !text.trim()) return null;
-  const fc2 = parseFc2Code(text);
-  if (fc2) {
-    return { kind: 'fc2', parsed: fc2 };
-  }
-  const standard = parseStandardProductCode(text);
-  if (standard) {
-    return { kind: 'avwiki', parsed: standard };
-  }
-  return null;
 }
 
 function safeFromCodePoint(codePoint: number): string {

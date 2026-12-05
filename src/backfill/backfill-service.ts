@@ -1,10 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import {
-  resolveMetadataLookupRoute,
-  type MetadataFetcher,
-  type MetadataLookupRoute,
-  type ProviderLookupResult,
-} from '../ingestion/metadata-fetcher.ts';
+import type { MetadataFetcher, ProviderLookupResult } from '../ingestion/metadata-fetcher.ts';
 import {
   abort,
   assertNotArchived,
@@ -24,8 +19,11 @@ import {
 import { evaluatePerformerNamesReadOnly, previewTagNames } from '../performers/index.ts';
 import { getMediaDetailInDatabase } from '../search/search-repository.ts';
 import {
+  extractBackfillRouteFromMedia,
   normalizePerformerName,
   parseIsoYearMonth,
+  parseManualFc2Code,
+  resolveMetadataLookupRoute,
   type ApplyMediaBackfillInput,
   type ApplyMediaBackfillResult,
   type BackfillPerformerDecision,
@@ -33,10 +31,10 @@ import {
   type BackfillSuggestedFields,
   type FetchBackfillMetadataResult,
   type MediaDetailItem,
+  type MetadataLookupRoute,
   type NormalTagPreviewEntry,
   type PerformerAliasPolicy,
 } from '../types.ts';
-import { parseManualFc2Code } from './fc2-code.ts';
 
 export type BackfillLookupTarget =
   | { readonly kind: 'text'; readonly text: string }
@@ -117,20 +115,6 @@ function hasMediaFilesTable(db: DatabaseSync): boolean {
   return row !== undefined;
 }
 
-function resolveHostBackfillRouteFromMedia(media: {
-  readonly catalogNumber: string | null;
-  readonly filename: string;
-  readonly relativePath: string;
-  readonly title: string | null;
-}): MetadataLookupRoute | null {
-  return (
-    resolveMetadataLookupRoute(media.catalogNumber) ??
-    resolveMetadataLookupRoute(media.filename) ??
-    resolveMetadataLookupRoute(media.relativePath) ??
-    resolveMetadataLookupRoute(media.title)
-  );
-}
-
 export function prepareBackfillLookup(
   db: DatabaseSync,
   mediaId: unknown,
@@ -196,7 +180,7 @@ export function prepareBackfillLookup(
       lookupTarget = { kind: 'fc2_video_id', videoId: manualFc2.videoId };
     }
   } else {
-    route = resolveHostBackfillRouteFromMedia(media);
+    route = extractBackfillRouteFromMedia(media);
     if (!route) {
       return {
         ready: false,

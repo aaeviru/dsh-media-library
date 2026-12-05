@@ -20,6 +20,7 @@ import {
 import { migrateDatabase, openMediaLibraryDatabase } from '../../src/db/schema.ts';
 import {
   MetadataFetcher,
+  parseStandardProductCode,
   resolveMetadataLookupRoute,
   type FetchLike,
 } from '../../src/ingestion/metadata-fetcher.ts';
@@ -31,6 +32,7 @@ import { evaluatePerformerNamesReadOnly } from '../../src/performers/index.ts';
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts';
 import {
   extractBackfillRouteFromText as typesExtractBackfillRouteFromText,
+  extractStandardCodeFromText as typesExtractStandardCodeFromText,
 } from '../../src/types.ts';
 
 function makeTempDir(prefix: string): string {
@@ -1218,6 +1220,11 @@ describe('Issue #89 B1: Dual-route extraction, manual override, and Client/Host 
   });
 
   it('maintains 100% parity between Client src/types.ts extractBackfillRouteFromText and Host resolveMetadataLookupRoute', () => {
+    assert.strictEqual(extractBackfillRouteFromText, resolveMetadataLookupRoute);
+    assert.strictEqual(typesExtractBackfillRouteFromText, resolveMetadataLookupRoute);
+    assert.strictEqual(extractStandardCodeFromText, parseStandardProductCode);
+    assert.strictEqual(typesExtractStandardCodeFromText, parseStandardProductCode);
+
     const corpus: Array<string | null | undefined> = [
       null,
       undefined,
