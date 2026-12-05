@@ -544,12 +544,59 @@ try {
   const firstTwoCheckboxes = page.locator("input[data-testid^=\"select-media-checkbox-\"]");
   await firstTwoCheckboxes.nth(0).check();
   await firstTwoCheckboxes.nth(1).check();
+  const assertTagPickerGeometry = async (label, inputTestId, dropdownTestId, expectHorizontalRow = false) => {
+    const input = page.locator(`[data-testid="${inputTestId}"]`);
+    const dropdown = page.locator(`[data-testid="${dropdownTestId}"]`);
+    const wrap = input.locator("..");
+    await input.scrollIntoViewIfNeeded();
+    await dropdown.waitFor({ timeout: 5000 });
+    const inputBox = await input.boundingBox();
+    const wrapBox = await wrap.boundingBox();
+    const dropdownBox = await dropdown.boundingBox();
+    assert.ok(
+      inputBox && wrapBox && dropdownBox,
+      `${label}: missing boundingBox input=${JSON.stringify(inputBox)} wrap=${JSON.stringify(wrapBox)} dropdown=${JSON.stringify(dropdownBox)}`,
+    );
+    assert.ok(
+      inputBox.height > 0 && inputBox.height < 60,
+      `${label}: expected inputBox.height < 60, got ${inputBox.height}`,
+    );
+    assert.ok(
+      Math.abs(wrapBox.height - inputBox.height) <= 4,
+      `${label}: expected .comboboxWrap height (${wrapBox.height}) to match inputBox.height (${inputBox.height}) within 4px`,
+    );
+    assert.ok(
+      Math.abs(dropdownBox.y - (inputBox.y + inputBox.height + 4)) <= 4,
+      `${label}: expected dropdown y (${dropdownBox.y}) to hug input bottom+4 (${inputBox.y + inputBox.height + 4}) within 4px`,
+    );
+    const wrapStyle = await wrap.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { flexGrow: cs.flexGrow, flexShrink: cs.flexShrink, flexBasis: cs.flexBasis };
+    });
+    if (expectHorizontalRow) {
+      assert.equal(wrapStyle.flexGrow, "1", `${label}: expected horizontal flexGrow=1, got ${JSON.stringify(wrapStyle)}`);
+      assert.equal(wrapStyle.flexShrink, "1", `${label}: expected horizontal flexShrink=1, got ${JSON.stringify(wrapStyle)}`);
+      assert.equal(wrapStyle.flexBasis, "260px", `${label}: expected horizontal flexBasis=260px, got ${JSON.stringify(wrapStyle)}`);
+      assert.ok(
+        wrapBox.width >= 260 && inputBox.width >= 260,
+        `${label}: expected horizontal width >= 260, got wrap=${wrapBox.width} input=${inputBox.width}`,
+      );
+    } else {
+      assert.notEqual(
+        wrapStyle.flexBasis,
+        "260px",
+        `${label}: column .comboboxWrap must not inherit 260px flexBasis`,
+      );
+    }
+  };
+
   await page.waitForSelector("[data-testid=\"batch-tag-bar\"]");
   await page.click("[data-testid=\"batch-tag-input\"]");
   await page.fill("[data-testid=\"batch-tag-input\"]", "M3_Source_B");
   await page.waitForSelector("[data-testid=\"batch-tag-dropdown\"]");
   const dropdownBg = await page.locator("[data-testid=\"batch-tag-dropdown\"]").evaluate(el => getComputedStyle(el).backgroundColor);
   assert.notEqual(dropdownBg, "rgb(30, 30, 34)", `BatchTagBar dropdown must use DSH tokens instead of hardcoded #1e1e22, got: ${dropdownBg}`);
+  await assertTagPickerGeometry("BatchTagBar", "batch-tag-input", "batch-tag-dropdown", true);
   // Issue #47 B2: select option via keyboard (Enter on highlighted candidate)
   await page.keyboard.press("Enter");
   await page.waitForSelector("[data-testid=\"batch-result-banner\"]");
@@ -600,6 +647,7 @@ try {
   await page.click("[data-testid=\"tagmgmt-merge-source-select\"]");
   await page.fill("[data-testid=\"tagmgmt-merge-source-select\"]", "M3_Source_B");
   await page.waitForSelector("[data-testid=\"tagmgmt-merge-source-dropdown\"]");
+  await assertTagPickerGeometry("TagManagementPanel", "tagmgmt-merge-source-select", "tagmgmt-merge-source-dropdown", true);
   await page.keyboard.press("Enter");
   await page.click("[data-testid=\"tagmgmt-merge-preview-btn\"]");
   await page.waitForSelector("[data-testid=\"tagmgmt-merge-preview\"]");
@@ -642,6 +690,18 @@ try {
 
   const { verifyIngestionWeb } = await import(`${process.env.VERIFY_REPO_ROOT}/scripts/verify-ingestion-web.mjs`);
   await verifyIngestionWeb(page);
+
+  await page.click("[data-testid=\"toggle-ingestion-panel-btn\"]");
+  await page.waitForSelector("[data-testid=\"ingestion-panel\"]");
+  await page.click("[data-testid=\"ingestion-scan-btn\"]");
+  const ingestionRow97 = page.locator("[data-testid=\"ingestion-manifest-list\"] button", { hasText: "issue30-other.mp4" }).first();
+  await ingestionRow97.waitFor({ timeout: 10000 });
+  await ingestionRow97.click();
+  await page.waitForSelector("[data-testid=\"ingestion-tag-picker-input\"]");
+  await page.click("[data-testid=\"ingestion-tag-picker-input\"]");
+  await assertTagPickerGeometry("IngestionPanel", "ingestion-tag-picker-input", "ingestion-tag-picker-dropdown", false);
+  await page.keyboard.press("Escape");
+  await page.click("[data-testid=\"toggle-ingestion-panel-btn\"]");
 
   const cordisPatchPath = path.join(process.env.DSH_HOME, "profiles/web/cordis.patch.yml");
   const openMediaLibrarySettings = async () => {
@@ -942,6 +1002,20 @@ try {
       undefined,
       { timeout: 10000 },
     );
+
+    await page.click("[data-testid=\"backfill-perf-picker-input-unknownperformer66\"]");
+    await assertTagPickerGeometry(
+      "MetadataBackfillPanelPerformerEditor",
+      "backfill-perf-picker-input-unknownperformer66",
+      "backfill-perf-picker-dropdown-unknownperformer66",
+      true,
+    );
+    await page.keyboard.press("Escape");
+
+    await page.click("[data-testid=\"backfill-tag-picker-input\"]");
+    await assertTagPickerGeometry("MetadataBackfillPanel", "backfill-tag-picker-input", "backfill-tag-picker-dropdown", false);
+    await page.keyboard.press("Escape");
+    console.log("Issue #97 TagPicker dropdown geometry E2E (all 5 column + horizontal row call sites): PASS");
 
     // Verify zero performer_review_queue writes during fetch, and Cancel writes nothing
     await page.click("[data-testid=\"backfill-cancel-btn\"]");

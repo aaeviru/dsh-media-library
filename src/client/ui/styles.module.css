@@ -614,8 +614,14 @@
 /* Floating dropdown & context menu using DSH surface tokens (adapts to light & dark themes) */
 .comboboxWrap {
   position: relative;
-  flex: 1 1 260px;
+  width: 100%;
   min-width: 220px;
+}
+
+.row > .comboboxWrap,
+.rowTight > .comboboxWrap {
+  flex: 1 1 260px;
+  width: auto;
 }
 
 .dropdownMenu {
