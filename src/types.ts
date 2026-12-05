@@ -1024,6 +1024,7 @@ export type ExtractedFc2Code = ParsedFc2Code;
 export interface ParsedStandardProductCode {
   readonly prefix: string;
   readonly number: string;
+  readonly letterSuffix?: string | undefined;
   readonly partSuffix: string;
   readonly baseCode: string;
   readonly code: string;
@@ -1044,7 +1045,7 @@ const MANUAL_FC2_PREFIX_RE = /^FC2[-_ ]?(\d{5,9})(?:[-_](?:pt)?(\d{1,3}))?$/i;
 const MANUAL_BARE_DIGITS_RE = /^(\d{5,9})(?:[-_](?:pt)?(\d{1,3}))?$/;
 const FC2_ANY_RE = /(?<![A-Za-z0-9])FC2[\s-_]*(?:PPV[\s-_]*)?(\d{5,9})(?![A-Za-z0-9])/i;
 const STANDARD_PRODUCT_CODE_RE =
-  /(?<![A-Za-z0-9])(\d{0,3}[A-Za-z]{1,6}\d{0,2})[-_]([A-Za-z]{0,2})(\d{1,6})(?:[-_](?:(?:pt|part|cd|disc|disk)[-_]?)?(\d{1,2}))?(?![A-Za-z0-9])/gi;
+  /(?<![A-Za-z0-9])(\d{0,3}[A-Za-z]{1,6}\d{0,2})[-_]([A-Za-z]{0,2})(\d{1,6})([A-Za-z])?(?:[-_](?:(?:pt|part|cd|disc|disk)[-_]?)?(\d{1,2}))?(?![A-Za-z0-9])/gi;
 
 function formatParsedFc2Code(videoId: string, suffix: string): ParsedFc2Code {
   return {
@@ -1075,7 +1076,8 @@ export function parseStandardProductCode(text: string | null | undefined): Parse
     const prefix = match[1]!.toUpperCase();
     const numPrefix = (match[2] ?? '').toUpperCase();
     const rawDigits = match[3]!;
-    const partSuffix = match[4] ?? '';
+    const letterSuffix = (match[4] ?? '').toUpperCase();
+    const partSuffix = match[5] ?? '';
 
     if (
       !/[A-Z]/.test(prefix) ||
@@ -1091,13 +1093,15 @@ export function parseStandardProductCode(text: string | null | undefined): Parse
     const paddedDigits = rawDigits.length < 3 ? rawDigits.padStart(3, '0') : rawDigits;
     const number = `${numPrefix}${paddedDigits}`;
     const baseCode = `${prefix}-${number}`;
-    const code = partSuffix ? `${baseCode}-${partSuffix}` : baseCode;
+    const codeWithLetter = `${baseCode}${letterSuffix}`;
+    const code = partSuffix ? `${codeWithLetter}-${partSuffix}` : codeWithLetter;
     const baseSlug = baseCode.toLowerCase();
     const slug = code.toLowerCase();
 
     return {
       prefix,
       number,
+      ...(letterSuffix ? { letterSuffix } : {}),
       partSuffix,
       baseCode,
       code,

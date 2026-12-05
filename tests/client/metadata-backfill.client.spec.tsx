@@ -523,6 +523,36 @@ describe('backfill-draft pure state machine (Issue #66)', () => {
         title: null,
       }),
     ).toEqual({ phase: 'idle', mediaId: '209', codeInput: '' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '210',
+        catalogNumber: null,
+        filename: 'OLM-344E.mp4',
+        relativePath: 'inbox/OLM-344E.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '210', codeInput: 'OLM-344E' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '211',
+        catalogNumber: null,
+        filename: 'OLM-344E-1.mp4',
+        relativePath: 'inbox/OLM-344E-1.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '211', codeInput: 'OLM-344E-1' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '212',
+        catalogNumber: null,
+        filename: 'OLM-344EX.mp4',
+        relativePath: 'inbox/OLM-344EX.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '212', codeInput: '' });
   });
 
   it('transitions ready draft, enforces pending performer gate, supports reset, and builds exact Apply payload', () => {
