@@ -1032,6 +1032,8 @@ try {
       dbQueueBefore89.close();
     }
 
+    await page.fill("[data-testid=\"backfill-search-input\"]", "ABP-576-sample");
+    await page.click("[data-testid=\"backfill-refresh-btn\"]");
     const avWikiRowLoc = page.locator(`[data-testid="backfill-row-${avWikiMediaId}"]`);
     await avWikiRowLoc.waitFor({ timeout: 10000 });
     await avWikiRowLoc.click();
