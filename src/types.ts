@@ -1054,14 +1054,16 @@ function formatParsedFc2Code(videoId: string, suffix: string): ParsedFc2Code {
   };
 }
 
-export function parseFc2Code(text: string | null | undefined): ParsedFc2Code | null {
-  if (typeof text !== 'string' || text.length === 0) return null;
+export function parseFc2Code(text: string): ParsedFc2Code | null {
   const match = STRICT_FC2_PPV_RE.exec(text);
   if (!match) return null;
   return formatParsedFc2Code(match[1]!, match[2] ?? '');
 }
 
-export const extractFc2CodeFromText = parseFc2Code;
+export function extractFc2CodeFromText(text: string | null | undefined): ExtractedFc2Code | null {
+  if (typeof text !== 'string' || text.length === 0) return null;
+  return parseFc2Code(text);
+}
 
 export function parseStandardProductCode(text: string | null | undefined): ParsedStandardProductCode | null {
   if (typeof text !== 'string' || !text.trim()) return null;
@@ -1131,10 +1133,10 @@ export function extractFc2CodeFromMedia(fields: {
   readonly title?: string | null | undefined;
 }): ParsedFc2Code | null {
   return (
-    parseFc2Code(fields.catalogNumber) ??
-    parseFc2Code(fields.filename) ??
-    parseFc2Code(fields.relativePath) ??
-    parseFc2Code(fields.title)
+    extractFc2CodeFromText(fields.catalogNumber) ??
+    extractFc2CodeFromText(fields.filename) ??
+    extractFc2CodeFromText(fields.relativePath) ??
+    extractFc2CodeFromText(fields.title)
   );
 }
 

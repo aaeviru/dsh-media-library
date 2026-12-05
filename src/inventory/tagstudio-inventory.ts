@@ -6,12 +6,18 @@ import { normalizePath } from '../paths.ts'
 import {
   IGNORED_CATALOG_PREFIXES,
   normalizeTagName,
+  parseFc2Code,
+  parseStandardProductCode,
+  resolveMetadataLookupRoute,
   UNCENSORED_STUDIO_PREFIXES,
   UNCENSORED_STUDIO_REGEX,
 } from '../types.ts'
 
 export {
   IGNORED_CATALOG_PREFIXES,
+  parseFc2Code,
+  parseStandardProductCode,
+  resolveMetadataLookupRoute,
   UNCENSORED_STUDIO_PREFIXES,
   UNCENSORED_STUDIO_REGEX,
 }

@@ -1,7 +1,10 @@
 import {
+  IGNORED_CATALOG_PREFIXES,
   parseFc2Code,
   parseStandardProductCode,
   resolveMetadataLookupRoute,
+  UNCENSORED_STUDIO_PREFIXES,
+  UNCENSORED_STUDIO_REGEX,
   type FetchedMetadataCandidate,
   type MetadataLookupRoute,
   type ParsedFc2Code,
@@ -9,9 +12,12 @@ import {
 } from '../types.ts';
 
 export {
+  IGNORED_CATALOG_PREFIXES,
   parseFc2Code,
   parseStandardProductCode,
   resolveMetadataLookupRoute,
+  UNCENSORED_STUDIO_PREFIXES,
+  UNCENSORED_STUDIO_REGEX,
   type MetadataLookupRoute,
   type ParsedFc2Code,
   type ParsedStandardProductCode,
