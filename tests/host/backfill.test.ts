@@ -1251,6 +1251,12 @@ describe('Issue #89 B1: Dual-route extraction, manual override, and Client/Host 
       'v-10.mp4',
       'SSIS-999.mp4',
       'MIDE-001.mp4',
+      'OLM-344E',
+      'OLM-344E.mp4',
+      'OLM-344E-1.mp4',
+      'OLM-34E',
+      'OLM-344EX',
+      'ABC-123AB',
       '061315_01-10mu-1080p.mp4',
       '052615_086-1pon.mp4',
       '052215_221-caribpr.mp4',
@@ -1662,6 +1668,113 @@ describe('Issue #89 B2 & B4: Host dual-route AV-WIKI backfill E2E, hot-reload, i
       ]);
     } finally {
       globalThis.fetch = originalFetch;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('Issue #96 B3: falls back from trailing-letter slugs to base slug while preserving OLM-344E in resolvedCode and suggested.catalogNumber', async () => {
+    const dir = makeTempDir('backfill-trailing-letter-');
+    const dbPath = path.join(dir, 'media-library', 'library.sqlite3');
+    try {
+      await seedLibraryDb(dbPath);
+      let olmLetterId = 0;
+      let olmLetterPartWithCatalogId = 0;
+      let olmLetterPartNoCatalogId = 0;
+      const { db: seedDb } = openMediaLibraryDatabase({ dbPath });
+      try {
+        const now = '2026-04-01T00:00:00.000Z';
+        const insertMedia = seedDb.prepare(
+          `INSERT INTO media_files
+             (root_id, relative_path, filename, extension, title, catalog_number, catalog_source, media_date, date_source, added_at, status, revision)
+           VALUES ('nas-main', ?, ?, '.mp4', ?, ?, ?, ?, ?, ?, 'indexed', 1)`,
+        );
+        olmLetterId = Number(
+          insertMedia.run('std/OLM-344E.mp4', 'OLM-344E.mp4', null, null, null, null, null, now).lastInsertRowid,
+        );
+        olmLetterPartWithCatalogId = Number(
+          insertMedia.run('std/OLM-344E-1.mp4', 'OLM-344E-1.mp4', null, 'OLM-344E', 'filename', null, null, now)
+            .lastInsertRowid,
+        );
+        olmLetterPartNoCatalogId = Number(
+          insertMedia.run('std-part/OLM-344E-1.mp4', 'OLM-344E-1.mp4', null, null, null, null, null, now)
+            .lastInsertRowid,
+        );
+      } finally {
+        seedDb.close();
+      }
+
+      const seenUrls: string[] = [];
+      const fetcher = new MetadataFetcher({
+        retries: 1,
+        requestDelayMs: 0,
+        retryDelayMs: 0,
+        fetchImpl: async (url) => {
+          seenUrls.push(url);
+          if (url === 'https://av-wiki.net/olm-344/') {
+            return {
+              status: 200,
+              ok: true,
+              text: async () =>
+                makeAvWikiArticleHtml({
+                  code: 'OLM-344',
+                  title: 'OLM Base Entry Title',
+                  maker: 'OLM Maker',
+                  actresses: ['桜空もも'],
+                  mediaDate: '2024-07-01',
+                }),
+            };
+          }
+          return { status: 404, ok: false, text: async () => 'Not Found' };
+        },
+      });
+
+      const service = new MediaLibrarySpikeService({
+        baseDir: dir,
+        dbPath,
+        metadataFetcher: fetcher,
+        autoDailyBackup: false,
+      });
+
+      const resLetter = await service.fetchBackfillMetadata({ mediaId: String(olmLetterId) });
+      assert.equal(resLetter.ok, true);
+      assert.equal(resLetter.provider, 'AVWIKI');
+      assert.equal(resLetter.sourceUrl, 'https://av-wiki.net/olm-344/');
+      assert.equal(resLetter.resolvedCode, 'OLM-344E');
+      assert.equal(resLetter.suggested?.catalogNumber, 'OLM-344E');
+      assert.deepEqual(seenUrls, [
+        'https://av-wiki.net/olm-344e/',
+        'https://av-wiki.net/olm-344/',
+      ]);
+
+      seenUrls.length = 0;
+      const resPartWithCatalog = await service.fetchBackfillMetadata({
+        mediaId: String(olmLetterPartWithCatalogId),
+      });
+      assert.equal(resPartWithCatalog.ok, true);
+      assert.equal(resPartWithCatalog.provider, 'AVWIKI');
+      assert.equal(resPartWithCatalog.sourceUrl, 'https://av-wiki.net/olm-344/');
+      assert.equal(resPartWithCatalog.resolvedCode, 'OLM-344E');
+      assert.equal(resPartWithCatalog.suggested?.catalogNumber, 'OLM-344E');
+      assert.deepEqual(seenUrls, [
+        'https://av-wiki.net/olm-344e/',
+        'https://av-wiki.net/olm-344/',
+      ]);
+
+      seenUrls.length = 0;
+      const resPartNoCatalog = await service.fetchBackfillMetadata({
+        mediaId: String(olmLetterPartNoCatalogId),
+      });
+      assert.equal(resPartNoCatalog.ok, true);
+      assert.equal(resPartNoCatalog.provider, 'AVWIKI');
+      assert.equal(resPartNoCatalog.sourceUrl, 'https://av-wiki.net/olm-344/');
+      assert.equal(resPartNoCatalog.resolvedCode, 'OLM-344E-1');
+      assert.equal(resPartNoCatalog.suggested?.catalogNumber, 'OLM-344E-1');
+      assert.deepEqual(seenUrls, [
+        'https://av-wiki.net/olm-344e-1/',
+        'https://av-wiki.net/olm-344e/',
+        'https://av-wiki.net/olm-344/',
+      ]);
+    } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

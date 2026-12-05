@@ -469,15 +469,16 @@ function extractOgTitle(html: string): string {
 
 function buildAvWikiCodePattern(productCode: string): string {
   const normalized = cleanMetadataText(productCode).toUpperCase();
-  const parsed = /^([A-Z0-9]+)-([A-Z]{0,2})(\d+)(?:-(\d+))?$/.exec(normalized);
+  const parsed = /^([A-Z0-9]+)-([A-Z]{0,2})(\d+)([A-Z])?(?:-(\d+))?$/.exec(normalized);
   if (!parsed) {
     return escapeRegExp(normalized);
   }
   const prefix = escapeRegExp(parsed[1]!);
   const numPrefix = escapeRegExp(parsed[2] ?? '');
   const unpaddedDigits = parsed[3]!.replace(/^0+/, '') || '0';
-  const suffix = parsed[4] ? `(?:[-_ ]?${escapeRegExp(parsed[4])})?` : '';
-  return `${prefix}[-_ ]?${numPrefix}0*${escapeRegExp(unpaddedDigits)}${suffix}`;
+  const letterSuffix = parsed[4] ? `${escapeRegExp(parsed[4])}?` : '';
+  const suffix = parsed[5] ? `(?:[-_ ]?${escapeRegExp(parsed[5])})?` : '';
+  return `${prefix}[-_ ]?${numPrefix}0*${escapeRegExp(unpaddedDigits)}${letterSuffix}${suffix}`;
 }
 
 function stripAvWikiTitle(raw: string, productCode: string): string {
@@ -671,13 +672,17 @@ export function parseAvWikiHtml(html: string, productCode: string, sourceUrl: st
 
   if (requestedParsed && pageProductCodeRaw) {
     const pageParsed = parseStandardProductCode(pageProductCodeRaw);
-    if (pageParsed && pageParsed.baseCode !== requestedParsed.baseCode) {
-      return {
-        metadata: null,
-        category: 'parse_error',
-        reason: `AV-WIKI product code mismatch: expected ${requestedParsed.baseCode}, got ${pageParsed.baseCode}.`,
-        sourceUrl,
-      };
+    if (pageParsed) {
+      const expectedCanon = `${requestedParsed.baseCode}${requestedParsed.letterSuffix ?? ''}`;
+      const actualCanon = `${pageParsed.baseCode}${pageParsed.letterSuffix ?? ''}`;
+      if (actualCanon !== expectedCanon) {
+        return {
+          metadata: null,
+          category: 'parse_error',
+          reason: `AV-WIKI product code mismatch: expected ${expectedCanon}, got ${actualCanon}.`,
+          sourceUrl,
+        };
+      }
     }
   }
 
@@ -991,40 +996,46 @@ export class MetadataFetcher {
       };
     }
 
-    const primary = await this.fetchAndParseWithRetry(
-      () => `${this.resolveAvWikiBaseUrl()}/${parsed.slug}/`,
-      '',
-      (html, url) => parseAvWikiHtml(html, parsed.code, url),
-    );
-    if (primary.metadata) {
-      return {
-        metadata: primary.metadata,
-        category: primary.category,
-        reason: primary.reason,
-        sourceUrl: primary.sourceUrl,
-      };
-    }
-
-    if (parsed.slug !== parsed.baseSlug && primary.category === 'not_found') {
-      const fallback = await this.fetchAndParseWithRetry(
-        () => `${this.resolveAvWikiBaseUrl()}/${parsed.baseSlug}/`,
-        '',
-        (html, url) => parseAvWikiHtml(html, parsed.baseCode, url),
-      );
-      return {
-        metadata: fallback.metadata,
-        category: fallback.category,
-        reason: fallback.reason,
-        sourceUrl: fallback.sourceUrl,
-      };
-    }
-
-    return {
-      metadata: null,
-      category: primary.category,
-      reason: primary.reason,
-      sourceUrl: primary.sourceUrl,
+    const candidates: Array<{ readonly code: string; readonly slug: string }> = [];
+    const seenSlugs = new Set<string>();
+    const pushCandidate = (code: string, slug: string) => {
+      if (seenSlugs.has(slug)) return;
+      seenSlugs.add(slug);
+      candidates.push({ code, slug });
     };
+
+    pushCandidate(parsed.code, parsed.slug);
+    if (parsed.letterSuffix) {
+      const letterCode = `${parsed.baseCode}${parsed.letterSuffix}`;
+      pushCandidate(letterCode, letterCode.toLowerCase());
+    }
+    pushCandidate(parsed.baseCode, parsed.baseSlug);
+
+    let last: ProviderLookupResult = {
+      metadata: null,
+      category: 'not_found',
+      reason: 'No candidate slugs available.',
+      sourceUrl: '',
+    };
+
+    for (const candidate of candidates) {
+      const res = await this.fetchAndParseWithRetry(
+        () => `${this.resolveAvWikiBaseUrl()}/${candidate.slug}/`,
+        '',
+        (html, url) => parseAvWikiHtml(html, candidate.code, url),
+      );
+      last = {
+        metadata: res.metadata,
+        category: res.category,
+        reason: res.reason,
+        sourceUrl: res.sourceUrl,
+      };
+      if (res.metadata || res.category !== 'not_found') {
+        return last;
+      }
+    }
+
+    return last;
   }
 
   async lookupByText(text: string): Promise<ProviderLookupResult> {

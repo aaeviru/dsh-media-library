@@ -847,6 +847,7 @@ export async function fetchMetadataForManifest(
     !catalogRoute.parsed.partSuffix &&
     filenameRoute?.kind === 'avwiki' &&
     filenameRoute.parsed.baseCode === catalogRoute.parsed.baseCode &&
+    (filenameRoute.parsed.letterSuffix ?? '') === (catalogRoute.parsed.letterSuffix ?? '') &&
     filenameRoute.parsed.partSuffix
       ? filenameRoute
       : (catalogRoute ?? filenameRoute);
