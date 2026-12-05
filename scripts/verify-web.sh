@@ -544,12 +544,46 @@ try {
   const firstTwoCheckboxes = page.locator("input[data-testid^=\"select-media-checkbox-\"]");
   await firstTwoCheckboxes.nth(0).check();
   await firstTwoCheckboxes.nth(1).check();
+  const assertTagPickerGeometry = async (label, inputTestId, dropdownTestId, minWidth = 0) => {
+    const input = page.locator(`[data-testid="${inputTestId}"]`);
+    const dropdown = page.locator(`[data-testid="${dropdownTestId}"]`);
+    const wrap = input.locator("..");
+    await input.scrollIntoViewIfNeeded();
+    await dropdown.waitFor({ timeout: 5000 });
+    const inputBox = await input.boundingBox();
+    const wrapBox = await wrap.boundingBox();
+    const dropdownBox = await dropdown.boundingBox();
+    assert.ok(
+      inputBox && wrapBox && dropdownBox,
+      `${label}: missing boundingBox input=${JSON.stringify(inputBox)} wrap=${JSON.stringify(wrapBox)} dropdown=${JSON.stringify(dropdownBox)}`,
+    );
+    assert.ok(
+      inputBox.height > 0 && inputBox.height < 60,
+      `${label}: expected inputBox.height < 60, got ${inputBox.height}`,
+    );
+    assert.ok(
+      Math.abs(wrapBox.height - inputBox.height) <= 4,
+      `${label}: expected .comboboxWrap height (${wrapBox.height}) to match inputBox.height (${inputBox.height}) within 4px`,
+    );
+    assert.ok(
+      Math.abs(dropdownBox.y - (inputBox.y + inputBox.height + 4)) <= 4,
+      `${label}: expected dropdown y (${dropdownBox.y}) to hug input bottom+4 (${inputBox.y + inputBox.height + 4}) within 4px`,
+    );
+    if (minWidth > 0) {
+      assert.ok(
+        wrapBox.width >= minWidth && inputBox.width >= minWidth,
+        `${label}: expected width >= ${minWidth}, got wrap=${wrapBox.width} input=${inputBox.width}`,
+      );
+    }
+  };
+
   await page.waitForSelector("[data-testid=\"batch-tag-bar\"]");
   await page.click("[data-testid=\"batch-tag-input\"]");
   await page.fill("[data-testid=\"batch-tag-input\"]", "M3_Source_B");
   await page.waitForSelector("[data-testid=\"batch-tag-dropdown\"]");
   const dropdownBg = await page.locator("[data-testid=\"batch-tag-dropdown\"]").evaluate(el => getComputedStyle(el).backgroundColor);
   assert.notEqual(dropdownBg, "rgb(30, 30, 34)", `BatchTagBar dropdown must use DSH tokens instead of hardcoded #1e1e22, got: ${dropdownBg}`);
+  await assertTagPickerGeometry("BatchTagBar", "batch-tag-input", "batch-tag-dropdown", 220);
   // Issue #47 B2: select option via keyboard (Enter on highlighted candidate)
   await page.keyboard.press("Enter");
   await page.waitForSelector("[data-testid=\"batch-result-banner\"]");
@@ -642,6 +676,17 @@ try {
 
   const { verifyIngestionWeb } = await import(`${process.env.VERIFY_REPO_ROOT}/scripts/verify-ingestion-web.mjs`);
   await verifyIngestionWeb(page);
+
+  await page.click("[data-testid=\"toggle-ingestion-panel-btn\"]");
+  await page.waitForSelector("[data-testid=\"ingestion-panel\"]");
+  const ingestionRow97 = page.locator("[data-testid^=\"ingestion-row-\"]", { hasText: "issue39-switch.mp4" }).first();
+  await ingestionRow97.waitFor({ timeout: 10000 });
+  await ingestionRow97.click();
+  await page.waitForSelector("[data-testid=\"ingestion-tag-picker-input\"]");
+  await page.click("[data-testid=\"ingestion-tag-picker-input\"]");
+  await assertTagPickerGeometry("IngestionPanel", "ingestion-tag-picker-input", "ingestion-tag-picker-dropdown");
+  await page.keyboard.press("Escape");
+  await page.click("[data-testid=\"toggle-ingestion-panel-btn\"]");
 
   const cordisPatchPath = path.join(process.env.DSH_HOME, "profiles/web/cordis.patch.yml");
   const openMediaLibrarySettings = async () => {
@@ -942,6 +987,11 @@ try {
       undefined,
       { timeout: 10000 },
     );
+
+    await page.click("[data-testid=\"backfill-tag-picker-input\"]");
+    await assertTagPickerGeometry("MetadataBackfillPanel", "backfill-tag-picker-input", "backfill-tag-picker-dropdown");
+    await page.keyboard.press("Escape");
+    console.log("Issue #97 TagPicker dropdown geometry E2E (Ingestion + Backfill column flex): PASS");
 
     // Verify zero performer_review_queue writes during fetch, and Cancel writes nothing
     await page.click("[data-testid=\"backfill-cancel-btn\"]");
