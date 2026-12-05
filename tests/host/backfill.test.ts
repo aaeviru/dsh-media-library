@@ -7,15 +7,31 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   applyMediaBackfill,
   buildBackfillDraftFromMetadata,
+  createBackfillMetadataProvider,
+  extractBackfillRouteFromMedia,
+  extractBackfillRouteFromText,
   extractFc2CodeFromMedia,
   extractFc2CodeFromText,
+  extractStandardCodeFromText,
+  parseManualBackfillRoute,
   parseManualFc2Code,
   prepareBackfillLookup,
 } from '../../src/backfill/index.ts';
 import { migrateDatabase, openMediaLibraryDatabase } from '../../src/db/schema.ts';
-import { MetadataFetcher, type FetchLike } from '../../src/ingestion/metadata-fetcher.ts';
+import {
+  MetadataFetcher,
+  resolveMetadataLookupRoute,
+  type FetchLike,
+} from '../../src/ingestion/metadata-fetcher.ts';
+import {
+  IGNORED_CATALOG_PREFIXES,
+  UNCENSORED_STUDIO_PREFIXES,
+} from '../../src/inventory/tagstudio-inventory.ts';
 import { evaluatePerformerNamesReadOnly } from '../../src/performers/index.ts';
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts';
+import {
+  extractBackfillRouteFromText as typesExtractBackfillRouteFromText,
+} from '../../src/types.ts';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(tmpdir(), prefix));
@@ -1050,6 +1066,515 @@ describe('Issue #66 B5..B8: Atomic applyMediaBackfill, concurrency, rollback, an
       assert.equal(frozenRes.ok, false);
       if (!frozenRes.ok) assert.equal(frozenRes.code, 'IN_PROGRESS');
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+function makeAvWikiArticleHtml(opts: {
+  code: string;
+  title: string;
+  maker?: string;
+  actresses?: readonly string[];
+  mediaDate?: string;
+  pageProductCode?: string;
+}): string {
+  const actressHtml = (opts.actresses ?? [])
+    .map((name, i) => `<a href="https://av-wiki.net/av-actress/a-${i}/">${name}</a>`)
+    .join(' ');
+  const rows: string[] = [];
+  if (opts.actresses && opts.actresses.length > 0) {
+    rows.push(`<dt>AV女優名</dt><dd>${actressHtml}</dd>`);
+  }
+  if (opts.maker) {
+    rows.push(`<dt>メーカー</dt><dd><a href="https://av-wiki.net/maker/m/">${opts.maker}</a></dd>`);
+  }
+  rows.push(`<dt>メーカー品番</dt><dd>${opts.pageProductCode ?? opts.code}</dd>`);
+  if (opts.mediaDate) {
+    rows.push(`<dt>配信開始日</dt><dd>${opts.mediaDate}</dd>`);
+  }
+  return `<!doctype html><html><head><title>${opts.code}：${opts.title}に出てるAV女優名まとめ | AV-WIKI</title></head><body><article><dl>${rows.join('')}</dl></article></body></html>`;
+}
+
+describe('Issue #89 B1: Dual-route extraction, manual override, and Client/Host parity', () => {
+  it('resolves priority catalogNumber > filename > relativePath > title, promotes part suffix, isolates FC2, and rejects blocklisted prefixes', () => {
+    assert.deepEqual(extractStandardCodeFromText('ABP-76.mp4'), {
+      prefix: 'ABP',
+      number: '076',
+      partSuffix: '',
+      baseCode: 'ABP-076',
+      code: 'ABP-076',
+      baseSlug: 'abp-076',
+      slug: 'abp-076',
+    });
+    assert.equal(extractStandardCodeFromText('300MAAN-341.mp4')?.code, '300MAAN-341');
+    assert.equal(extractStandardCodeFromText('T-28634.mp4')?.code, 'T-28634');
+    assert.equal(extractStandardCodeFromText('v-10.mp4'), null);
+    assert.equal(extractStandardCodeFromText('061315_01-10mu.mp4'), null);
+    assert.equal(extractStandardCodeFromText('10MU-061315_01.mp4'), null);
+    assert.equal(extractStandardCodeFromText('1080P-001.mp4'), null);
+    assert.equal(extractStandardCodeFromText('FC2-PPV-1476760 ABP-576.mp4'), null);
+    assert.equal(extractStandardCodeFromText('FC2-1476760 ABP-576.mp4'), null);
+
+    const fc2Mixed = extractBackfillRouteFromText('FC2-PPV-1476760 ABP-576.mp4');
+    assert.equal(fc2Mixed?.kind, 'fc2');
+    assert.equal(fc2Mixed?.kind === 'fc2' ? fc2Mixed.parsed.videoId : '', '1476760');
+    assert.equal(extractBackfillRouteFromText('FC2-1476760 ABP-576.mp4'), null);
+
+    assert.equal(
+      extractBackfillRouteFromMedia({
+        catalogNumber: 'FC2-PPV-1111111',
+        filename: 'ABP-576.mp4',
+        relativePath: 'dir/SSIS-999.mp4',
+        title: 'MIDV-001',
+      })?.kind,
+      'fc2',
+    );
+    assert.equal(
+      extractBackfillRouteFromMedia({
+        catalogNumber: 'ABP-576',
+        filename: 'SSIS-999.mp4',
+        relativePath: 'dir/MIDV-001.mp4',
+        title: 'IPX-100',
+      })?.parsed.code,
+      'ABP-576',
+    );
+    assert.equal(
+      extractBackfillRouteFromMedia({
+        catalogNumber: null,
+        filename: 'SSIS-999.mp4',
+        relativePath: 'dir/MIDV-001.mp4',
+        title: 'IPX-100',
+      })?.parsed.code,
+      'SSIS-999',
+    );
+    assert.equal(
+      extractBackfillRouteFromMedia({
+        catalogNumber: '',
+        filename: 'clip.mp4',
+        relativePath: 'dir/MIDV-001/clip.mp4',
+        title: 'IPX-100',
+      })?.parsed.code,
+      'MIDV-001',
+    );
+    assert.equal(
+      extractBackfillRouteFromMedia({
+        catalogNumber: null,
+        filename: 'clip.mp4',
+        relativePath: 'misc/clip.mp4',
+        title: 'Title IPX-100 Special',
+      })?.parsed.code,
+      'IPX-100',
+    );
+
+    const promoted = extractBackfillRouteFromMedia({
+      catalogNumber: 'ABP-576',
+      filename: 'ABP-576-1.mp4',
+      relativePath: 'inbox/ABP-576-1.mp4',
+      title: null,
+    });
+    assert.equal(promoted?.kind, 'avwiki');
+    assert.equal(promoted?.parsed.code, 'ABP-576-1');
+
+    const unpromotedDifferentBase = extractBackfillRouteFromMedia({
+      catalogNumber: 'ABP-576',
+      filename: 'SSIS-999-1.mp4',
+    });
+    assert.equal(unpromotedDifferentBase?.parsed.code, 'ABP-576');
+
+    const unpromotedExistingSuffix = extractBackfillRouteFromMedia({
+      catalogNumber: 'ABP-576-2',
+      filename: 'ABP-576-1.mp4',
+    });
+    assert.equal(unpromotedExistingSuffix?.parsed.code, 'ABP-576-2');
+
+    assert.equal(parseManualBackfillRoute('4512345')?.kind, 'fc2');
+    assert.equal(parseManualBackfillRoute('4512345')?.parsed.code, 'FC2-PPV-4512345');
+    assert.equal(parseManualBackfillRoute('FC2-1234567')?.kind, 'fc2');
+    assert.equal(parseManualBackfillRoute('FC2-1234567')?.parsed.code, 'FC2-PPV-1234567');
+    assert.equal(parseManualBackfillRoute('ABP-576')?.kind, 'avwiki');
+    assert.equal(parseManualBackfillRoute('ABP-576')?.parsed.code, 'ABP-576');
+    assert.equal(parseManualBackfillRoute('abp_76')?.parsed.code, 'ABP-076');
+    assert.equal(parseManualBackfillRoute('ABP-576-1')?.parsed.code, 'ABP-576-1');
+    assert.equal(parseManualBackfillRoute('300MAAN-341')?.parsed.code, '300MAAN-341');
+    assert.equal(parseManualBackfillRoute('SSIS-999')?.parsed.code, 'SSIS-999');
+
+    assert.equal(parseManualBackfillRoute(''), null);
+    assert.equal(parseManualBackfillRoute('   '), null);
+    assert.equal(parseManualBackfillRoute('FC2-123'), null);
+    assert.equal(parseManualBackfillRoute('1234'), null);
+    assert.equal(parseManualBackfillRoute('1080P-001'), null);
+    assert.equal(parseManualBackfillRoute('10MU-061315_01'), null);
+    assert.equal(parseManualBackfillRoute('061315_01-10mu'), null);
+  });
+
+  it('maintains 100% parity between Client src/types.ts extractBackfillRouteFromText and Host resolveMetadataLookupRoute', () => {
+    const corpus: Array<string | null | undefined> = [
+      null,
+      undefined,
+      '',
+      '   ',
+      'FC2-PPV-1476760.mp4',
+      'fc2_ppv_4512345_pt2.mp4',
+      'FC2-PPV-1476760 ABP-576.mp4',
+      'FC2-1476760.mp4',
+      'FC2-1476760 ABP-576.mp4',
+      'FC2-123.mp4',
+      'FC2-PPV-123.mp4',
+      'ABP-576.mp4',
+      'ABP-76.mp4',
+      'abp_76.mp4',
+      'ABP-576-1.mp4',
+      'ABP-576-pt2.mp4',
+      'ABP-576_cd1.mp4',
+      'ABP-576-disc-2.mp4',
+      '300MAAN-341.mp4',
+      '200GANA-2871.mp4',
+      'T-28634.mp4',
+      'T-123.mp4',
+      'v-10.mp4',
+      'SSIS-999.mp4',
+      'MIDE-001.mp4',
+      '061315_01-10mu-1080p.mp4',
+      '052615_086-1pon.mp4',
+      '052215_221-caribpr.mp4',
+      '010120_001-pacopacomama.mp4',
+      '10MU-061315_01',
+      'CARIB-052215_221',
+      'random-home-clip.mp4',
+      'sample_1080p_h264.mp4',
+      ...[...IGNORED_CATALOG_PREFIXES].map((p) => `${p}-123.mp4`),
+      ...[...UNCENSORED_STUDIO_PREFIXES].map((p) => `${p}-123.mp4`),
+    ];
+
+    for (const sample of corpus) {
+      assert.deepEqual(
+        typesExtractBackfillRouteFromText(sample),
+        resolveMetadataLookupRoute(sample),
+        `Parity mismatch for input: ${String(sample)}`,
+      );
+      assert.deepEqual(
+        extractBackfillRouteFromText(sample),
+        resolveMetadataLookupRoute(sample),
+        `Re-export parity mismatch for input: ${String(sample)}`,
+      );
+    }
+  });
+});
+
+describe('Issue #89 B2 & B4: Host dual-route AV-WIKI backfill E2E, hot-reload, isolation, and applyMediaBackfill', () => {
+  it('auto-detects standard code, promotes part suffix with base fallback, honors manual standard override, isolates FC2 404, and commits AVWIKI backfill safely', async () => {
+    const dir = makeTempDir('backfill-avwiki-e2e-');
+    const dbPath = path.join(dir, 'media-library', 'library.sqlite3');
+    try {
+      const { mediaIds, tagIds } = await seedLibraryDb(dbPath);
+      let avWikiEmptyId = 0;
+      let avWikiPartId = 0;
+      const { db: seedDb } = openMediaLibraryDatabase({ dbPath });
+      try {
+        const now = '2026-04-01T00:00:00.000Z';
+        const insertMedia = seedDb.prepare(
+          `INSERT INTO media_files
+             (root_id, relative_path, filename, extension, title, catalog_number, catalog_source, media_date, date_source, added_at, status, revision)
+           VALUES ('nas-main', ?, ?, '.mp4', ?, ?, ?, ?, ?, ?, 'indexed', 1)`,
+        );
+        avWikiEmptyId = Number(
+          insertMedia.run('std/ABP-576.mp4', 'ABP-576.mp4', null, null, null, null, null, now).lastInsertRowid,
+        );
+        avWikiPartId = Number(
+          insertMedia.run(
+            'std/ABP-576-1.mp4',
+            'ABP-576-1.mp4',
+            null,
+            'ABP-576',
+            'filename',
+            null,
+            null,
+            now,
+          ).lastInsertRowid,
+        );
+        seedDb
+          .prepare(`INSERT INTO media_tags (media_id, tag_id, source, confidence, created_at) VALUES (?, ?, 'manual', NULL, ?)`)
+          .run(avWikiEmptyId, tagIds.existingManual, now);
+      } finally {
+        seedDb.close();
+      }
+
+      const seenUrls: string[] = [];
+      let fc2Always404 = false;
+      const fetchImpl: FetchLike = async (url) => {
+        seenUrls.push(url);
+        if (fc2Always404 && (url.includes('fc2cmadb') || url.includes('fc2ppvdb'))) {
+          return { status: 404, ok: false, text: async () => 'Not Found' };
+        }
+        if (url === 'https://av-wiki.net/abp-576-1/') {
+          return { status: 404, ok: false, text: async () => 'Not Found' };
+        }
+        if (url === 'https://av-wiki.net/abp-576/') {
+          return {
+            status: 200,
+            ok: true,
+            text: async () =>
+              makeAvWikiArticleHtml({
+                code: 'ABP-576',
+                title: '風俗タワー 性感フルコース',
+                maker: 'プレステージ',
+                actresses: ['桜空もも', '新人AV女優'],
+                mediaDate: '2017-03-10',
+              }),
+          };
+        }
+        if (url === 'https://av-wiki.net/ssis-999/') {
+          return {
+            status: 200,
+            ok: true,
+            text: async () =>
+              makeAvWikiArticleHtml({
+                code: 'SSIS-999',
+                title: 'Override Standard Title',
+                maker: 'エスワン',
+                actresses: ['ExactActress'],
+                mediaDate: '2024-05-01',
+              }),
+          };
+        }
+        return { status: 404, ok: false, text: async () => 'Not Found' };
+      };
+
+      const fetcher = new MetadataFetcher({
+        fetchImpl,
+        retries: 1,
+        requestDelayMs: 0,
+        retryDelayMs: 0,
+      });
+
+      const provider = createBackfillMetadataProvider(fetcher);
+      const roPrepDb = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const partPrep = prepareBackfillLookup(roPrepDb, String(avWikiPartId));
+        assert.equal(partPrep.ready, true);
+        if (partPrep.ready) {
+          assert.equal(partPrep.route.kind, 'avwiki');
+          assert.equal(partPrep.resolvedCode, 'ABP-576-1');
+          const directLookup = await provider.lookup(partPrep.route);
+          assert.equal(directLookup.metadata?.provider, 'AVWIKI');
+        }
+      } finally {
+        roPrepDb.close();
+      }
+      seenUrls.length = 0;
+
+      const service = new MediaLibrarySpikeService({
+        baseDir: dir,
+        dbPath,
+        metadataFetcher: fetcher,
+        autoDailyBackup: false,
+        now: () => new Date('2026-04-06T10:00:00.000Z'),
+      });
+
+      const autoRes = await service.fetchBackfillMetadata({ mediaId: String(avWikiEmptyId) });
+      assert.equal(autoRes.ok, true);
+      assert.equal(autoRes.provider, 'AVWIKI');
+      assert.equal(autoRes.sourceUrl, 'https://av-wiki.net/abp-576/');
+      assert.equal(autoRes.resolvedCode, 'ABP-576');
+      assert.equal(autoRes.remote?.title, '風俗タワー 性感フルコース');
+      assert.equal(autoRes.remote?.writer, 'プレステージ');
+      assert.equal(autoRes.remote?.mediaDate, '2017-03-10');
+      assert.deepEqual(autoRes.remote?.actresses, ['桜空もも', '新人AV女優']);
+      assert.deepEqual(autoRes.suggested, {
+        title: '風俗タワー 性感フルコース',
+        catalogNumber: 'ABP-576',
+        mediaDate: '2017-03-10',
+      });
+      assert.equal(autoRes.performers.autoMatched.length, 1);
+      assert.equal(autoRes.performers.pending.length, 1);
+      assert.equal(autoRes.performers.pending[0]?.rawName, '新人AV女優');
+      assert.deepEqual(seenUrls, ['https://av-wiki.net/abp-576/']);
+
+      const roQueueDb = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const queueCnt = roQueueDb
+          .prepare('SELECT COUNT(*) AS cnt FROM performer_review_queue')
+          .get() as { cnt: number };
+        assert.equal(Number(queueCnt.cnt), 0);
+      } finally {
+        roQueueDb.close();
+      }
+
+      seenUrls.length = 0;
+      const partFallbackRes = await service.fetchBackfillMetadata({ mediaId: String(avWikiPartId) });
+      assert.equal(partFallbackRes.ok, true);
+      assert.equal(partFallbackRes.provider, 'AVWIKI');
+      assert.equal(partFallbackRes.resolvedCode, 'ABP-576-1');
+      assert.equal(partFallbackRes.sourceUrl, 'https://av-wiki.net/abp-576/');
+      assert.deepEqual(seenUrls, [
+        'https://av-wiki.net/abp-576-1/',
+        'https://av-wiki.net/abp-576/',
+      ]);
+
+      seenUrls.length = 0;
+      const manualOverrideRes = await service.fetchBackfillMetadata({
+        mediaId: String(mediaIds.nonFc2),
+        catalogCodeOverride: 'SSIS-999',
+      });
+      assert.equal(manualOverrideRes.ok, true);
+      assert.equal(manualOverrideRes.provider, 'AVWIKI');
+      assert.equal(manualOverrideRes.resolvedCode, 'SSIS-999');
+      assert.equal(manualOverrideRes.sourceUrl, 'https://av-wiki.net/ssis-999/');
+      assert.equal(manualOverrideRes.remote?.title, 'Override Standard Title');
+      assert.equal(manualOverrideRes.performers.autoMatched[0]?.tagId, tagIds.exactNameTag);
+      assert.deepEqual(seenUrls, ['https://av-wiki.net/ssis-999/']);
+
+      seenUrls.length = 0;
+      const badOverrideRes = await service.fetchBackfillMetadata({
+        mediaId: String(mediaIds.nonFc2),
+        catalogCodeOverride: 'FC2-123',
+      });
+      assert.equal(badOverrideRes.ok, false);
+      assert.equal(badOverrideRes.category, 'no_code');
+      assert.equal(seenUrls.length, 0);
+
+      seenUrls.length = 0;
+      fc2Always404 = true;
+      const fc2MissRes = await service.fetchBackfillMetadata({ mediaId: String(mediaIds.fc2Empty) });
+      assert.equal(fc2MissRes.ok, false);
+      assert.equal(fc2MissRes.category, 'not_found');
+      assert.deepEqual(seenUrls, [
+        'https://fc2cmadb.com/articles/1476760',
+        'https://fc2ppvdb.com/articles/1476760',
+      ]);
+      assert.equal(seenUrls.some((u) => u.includes('av-wiki')), false);
+
+      await service.initialize();
+      const gateBlocked = await service.applyMediaBackfill({
+        mediaId: String(avWikiEmptyId),
+        expectedRevision: 1,
+        provider: 'AVWIKI',
+        sourceUrl: 'https://av-wiki.net/abp-576/',
+        title: '風俗タワー 性感フルコース',
+      });
+      assert.equal(gateBlocked.ok, false);
+      if (!gateBlocked.ok) assert.equal(gateBlocked.code, 'INVALID_INPUT');
+
+      const applyRes = await service.applyMediaBackfill({
+        mediaId: String(avWikiEmptyId),
+        expectedRevision: 1,
+        provider: 'AVWIKI',
+        sourceUrl: 'https://av-wiki.net/abp-576/',
+        title: '風俗タワー 性感フルコース',
+        catalogNumber: 'ABP-576',
+        mediaDate: '2017-03-10',
+        addTagNames: ['プレステージ'],
+        performerDecisions: [
+          { rawName: '桜空もも', mode: 'auto', tagId: tagIds.performerAutoTag },
+          {
+            rawName: '新人AV女優',
+            mode: 'create_performer_tag',
+            newTagName: '新人AV女優',
+            rememberRule: true,
+            rulePolicy: 'auto',
+          },
+        ],
+      });
+      if (!applyRes.ok) assert.fail(`Expected AVWIKI apply ok, got ${applyRes.code}: ${applyRes.message}`);
+      assert.equal(applyRes.revision, 2);
+      assert.equal(applyRes.media.catalogNumber, 'ABP-576');
+      assert.equal(applyRes.media.mediaDate, '2017-03-10');
+      assert.ok(applyRes.media.tags.some((t) => t.id === tagIds.existingManual));
+      assert.ok(applyRes.media.tags.some((t) => t.name === 'プレステージ'));
+      assert.ok(applyRes.media.tags.some((t) => t.name === '新人AV女優'));
+
+      const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const auditRow = checkDb
+          .prepare('SELECT action, payload_json, result FROM mutation_log WHERE id = ?')
+          .get(applyRes.mutationId) as { action: string; payload_json: string; result: string };
+        assert.equal(auditRow.action, 'media.backfill');
+        assert.equal(auditRow.result, 'success');
+        const payload = JSON.parse(auditRow.payload_json) as Record<string, unknown>;
+        assert.equal(payload.provider, 'AVWIKI');
+        assert.equal(payload.sourceUrl, 'https://av-wiki.net/abp-576/');
+      } finally {
+        checkDb.close();
+      }
+
+      const degradedService = new MediaLibrarySpikeService({
+        baseDir: dir,
+        dbPath,
+        metadataFetcher: fetcher,
+        supportedMaxVersion: 1,
+        autoDailyBackup: false,
+      });
+      await degradedService.initialize();
+      const degradedApply = await degradedService.applyMediaBackfill({
+        mediaId: String(avWikiEmptyId),
+        expectedRevision: 2,
+        provider: 'AVWIKI',
+        sourceUrl: 'https://av-wiki.net/abp-576/',
+      });
+      assert.equal(degradedApply.ok, false);
+      if (!degradedApply.ok) assert.equal(degradedApply.code, 'READ_ONLY_DEGRADED');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('honors volatile configuredAvWikiBaseUrl hot-reload across consecutive fetchBackfillMetadata calls', async () => {
+    const dir = makeTempDir('backfill-avwiki-hotreload-');
+    const dbPath = path.join(dir, 'media-library', 'library.sqlite3');
+    const originalFetch = globalThis.fetch;
+    try {
+      const { mediaIds } = await seedLibraryDb(dbPath);
+      const seenUrls: string[] = [];
+      let activeAvWikiBaseUrl = 'https://mirror-one.av-wiki.local/';
+
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        seenUrls.push(url);
+        return {
+          status: 200,
+          ok: true,
+          text: async () =>
+            makeAvWikiArticleHtml({
+              code: 'ABP-576',
+              title: 'Hot Reload Title',
+              maker: 'プレステージ',
+              actresses: ['桜空もも'],
+              mediaDate: '2017-03-10',
+            }),
+        } as unknown as Response;
+      }) as typeof fetch;
+
+      const service = new MediaLibrarySpikeService({
+        baseDir: dir,
+        dbPath,
+        configuredAvWikiBaseUrl: () => activeAvWikiBaseUrl,
+        autoDailyBackup: false,
+      });
+
+      const first = await service.fetchBackfillMetadata({
+        mediaId: String(mediaIds.nonFc2),
+        catalogCodeOverride: 'ABP-576',
+      });
+      assert.equal(first.ok, true);
+      assert.equal(first.provider, 'AVWIKI');
+      assert.equal(first.sourceUrl, 'https://mirror-one.av-wiki.local/abp-576/');
+
+      activeAvWikiBaseUrl = 'https://mirror-two.av-wiki.local/';
+      const second = await service.fetchBackfillMetadata({
+        mediaId: String(mediaIds.nonFc2),
+        catalogCodeOverride: 'ABP-576',
+      });
+      assert.equal(second.ok, true);
+      assert.equal(second.provider, 'AVWIKI');
+      assert.equal(second.sourceUrl, 'https://mirror-two.av-wiki.local/abp-576/');
+
+      assert.deepEqual(seenUrls, [
+        'https://mirror-one.av-wiki.local/abp-576/',
+        'https://mirror-two.av-wiki.local/abp-576/',
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

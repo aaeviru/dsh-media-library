@@ -11,7 +11,7 @@ import {
 import {
   applyMediaBackfill,
   buildBackfillDraftFromMetadata,
-  createFc2BackfillMetadataProvider,
+  createBackfillMetadataProvider,
   prepareBackfillLookup,
 } from './backfill/index.ts';
 import { collectDatabaseTableCounts } from './db/backup.ts';
@@ -1900,8 +1900,8 @@ export class MediaLibrarySpikeService {
       return prep.result;
     }
 
-    const provider = createFc2BackfillMetadataProvider(this.createMetadataFetcher());
-    const lookup = await provider.lookupFc2(prep.extracted.videoId);
+    const provider = createBackfillMetadataProvider(this.createMetadataFetcher());
+    const lookup = await provider.lookup(prep.route);
 
     const dbAfter = new DatabaseSync(dbPath, { readOnly: true });
     let result: FetchBackfillMetadataResult;
@@ -1911,7 +1911,7 @@ export class MediaLibrarySpikeService {
         dbAfter,
         prep.mediaId,
         lookup,
-        prep.extracted.code,
+        prep.resolvedCode,
         prep.media.revision,
       );
     } finally {
