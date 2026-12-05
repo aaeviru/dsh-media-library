@@ -1145,20 +1145,9 @@ export function extractBackfillRouteFromMedia(fields: {
   readonly relativePath?: string | null | undefined;
   readonly title?: string | null | undefined;
 }): BackfillLookupRoute | null {
-  const catalogRoute = extractBackfillRouteFromText(fields.catalogNumber);
-  const filenameRoute = extractBackfillRouteFromText(fields.filename);
-  if (
-    catalogRoute?.kind === 'avwiki' &&
-    !catalogRoute.parsed.partSuffix &&
-    filenameRoute?.kind === 'avwiki' &&
-    filenameRoute.parsed.baseCode === catalogRoute.parsed.baseCode &&
-    filenameRoute.parsed.partSuffix
-  ) {
-    return filenameRoute;
-  }
   return (
-    catalogRoute ??
-    filenameRoute ??
+    extractBackfillRouteFromText(fields.catalogNumber) ??
+    extractBackfillRouteFromText(fields.filename) ??
     extractBackfillRouteFromText(fields.relativePath) ??
     extractBackfillRouteFromText(fields.title)
   );

@@ -38,19 +38,23 @@ import {
 } from '../types.ts';
 import { parseManualFc2Code } from './fc2-code.ts';
 
+export type BackfillLookupTarget =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'fc2_video_id'; readonly videoId: string };
+
 export interface BackfillMetadataProvider {
-  lookup(route: MetadataLookupRoute): Promise<ProviderLookupResult>;
+  lookup(target: BackfillLookupTarget): Promise<ProviderLookupResult>;
 }
 
 export function createBackfillMetadataProvider(
   fetcher: MetadataFetcher,
 ): BackfillMetadataProvider {
   return {
-    lookup(route: MetadataLookupRoute): Promise<ProviderLookupResult> {
-      if (route.kind === 'fc2') {
-        return fetcher.lookup(route.parsed.videoId);
+    lookup(target: BackfillLookupTarget): Promise<ProviderLookupResult> {
+      if (target.kind === 'fc2_video_id') {
+        return fetcher.lookup(target.videoId);
       }
-      return fetcher.lookupByText(route.parsed.code);
+      return fetcher.lookupByText(target.text);
     },
   };
 }
@@ -62,6 +66,7 @@ export type PrepareBackfillLookupResult =
       readonly numericMediaId: number;
       readonly media: MediaDetailItem;
       readonly route: MetadataLookupRoute;
+      readonly lookupTarget: BackfillLookupTarget;
       readonly resolvedCode: string;
     }
   | {
@@ -118,20 +123,9 @@ function resolveHostBackfillRouteFromMedia(media: {
   readonly relativePath: string;
   readonly title: string | null;
 }): MetadataLookupRoute | null {
-  const catalogRoute = resolveMetadataLookupRoute(media.catalogNumber);
-  const filenameRoute = resolveMetadataLookupRoute(media.filename);
-  if (
-    catalogRoute?.kind === 'avwiki' &&
-    !catalogRoute.parsed.partSuffix &&
-    filenameRoute?.kind === 'avwiki' &&
-    filenameRoute.parsed.baseCode === catalogRoute.parsed.baseCode &&
-    filenameRoute.parsed.partSuffix
-  ) {
-    return filenameRoute;
-  }
   return (
-    catalogRoute ??
-    filenameRoute ??
+    resolveMetadataLookupRoute(media.catalogNumber) ??
+    resolveMetadataLookupRoute(media.filename) ??
     resolveMetadataLookupRoute(media.relativePath) ??
     resolveMetadataLookupRoute(media.title)
   );
@@ -180,20 +174,26 @@ export function prepareBackfillLookup(
 
   const trimmedOverride = typeof catalogCodeOverride === 'string' ? catalogCodeOverride.trim() : '';
   let route: MetadataLookupRoute | null;
+  let lookupTarget: BackfillLookupTarget;
   if (trimmedOverride.length > 0) {
-    const manualFc2 = parseManualFc2Code(trimmedOverride);
-    route = manualFc2
-      ? { kind: 'fc2', parsed: manualFc2 }
-      : resolveMetadataLookupRoute(trimmedOverride);
-    if (!route) {
-      return {
-        ready: false,
-        result: makeEmptyFetchError({
-          category: 'no_code',
-          reason: `Invalid catalog code override "${trimmedOverride}". Expected an FC2-PPV number (5-9 digits) or a standard product code (e.g. ABP-576).`,
-          media,
-        }),
-      };
+    const directRoute = resolveMetadataLookupRoute(trimmedOverride);
+    if (directRoute) {
+      route = directRoute;
+      lookupTarget = { kind: 'text', text: directRoute.parsed.code };
+    } else {
+      const manualFc2 = parseManualFc2Code(trimmedOverride);
+      if (!manualFc2) {
+        return {
+          ready: false,
+          result: makeEmptyFetchError({
+            category: 'no_code',
+            reason: `Invalid catalog code override "${trimmedOverride}". Expected an FC2-PPV number (5-9 digits) or a standard product code (e.g. ABP-576).`,
+            media,
+          }),
+        };
+      }
+      route = { kind: 'fc2', parsed: manualFc2 };
+      lookupTarget = { kind: 'fc2_video_id', videoId: manualFc2.videoId };
     }
   } else {
     route = resolveHostBackfillRouteFromMedia(media);
@@ -208,6 +208,7 @@ export function prepareBackfillLookup(
         }),
       };
     }
+    lookupTarget = { kind: 'text', text: route.parsed.code };
   }
 
   return {
@@ -216,6 +217,7 @@ export function prepareBackfillLookup(
     numericMediaId,
     media,
     route,
+    lookupTarget,
     resolvedCode: route.parsed.code,
   };
 }

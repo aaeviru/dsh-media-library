@@ -452,7 +452,17 @@ describe('backfill-draft pure state machine (Issue #66)', () => {
         relativePath: 'inbox/ABP-576-1.mp4',
         title: null,
       }),
-    ).toEqual({ phase: 'idle', mediaId: '203', codeInput: 'ABP-576-1' });
+    ).toEqual({ phase: 'idle', mediaId: '203', codeInput: 'ABP-576' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '203b',
+        catalogNumber: null,
+        filename: 'ABP-576-1.mp4',
+        relativePath: 'inbox/ABP-576-1.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '203b', codeInput: 'ABP-576-1' });
 
     expect(
       createIdleBackfillDraft({

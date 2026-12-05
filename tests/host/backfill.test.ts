@@ -1097,7 +1097,7 @@ function makeAvWikiArticleHtml(opts: {
 }
 
 describe('Issue #89 B1: Dual-route extraction, manual override, and Client/Host parity', () => {
-  it('resolves priority catalogNumber > filename > relativePath > title, promotes part suffix, isolates FC2, and rejects blocklisted prefixes', () => {
+  it('resolves strict priority catalogNumber > filename > relativePath > title, isolates FC2, and rejects blocklisted prefixes', () => {
     assert.deepEqual(extractStandardCodeFromText('ABP-76.mp4'), {
       prefix: 'ABP',
       number: '076',
@@ -1167,14 +1167,23 @@ describe('Issue #89 B1: Dual-route extraction, manual override, and Client/Host 
       'IPX-100',
     );
 
-    const promoted = extractBackfillRouteFromMedia({
+    const strictCatalogWins = extractBackfillRouteFromMedia({
       catalogNumber: 'ABP-576',
       filename: 'ABP-576-1.mp4',
       relativePath: 'inbox/ABP-576-1.mp4',
       title: null,
     });
-    assert.equal(promoted?.kind, 'avwiki');
-    assert.equal(promoted?.parsed.code, 'ABP-576-1');
+    assert.equal(strictCatalogWins?.kind, 'avwiki');
+    assert.equal(strictCatalogWins?.parsed.code, 'ABP-576');
+
+    const filenamePartSuffixWhenCatalogEmpty = extractBackfillRouteFromMedia({
+      catalogNumber: null,
+      filename: 'ABP-576-1.mp4',
+      relativePath: 'inbox/ABP-576-1.mp4',
+      title: null,
+    });
+    assert.equal(filenamePartSuffixWhenCatalogEmpty?.kind, 'avwiki');
+    assert.equal(filenamePartSuffixWhenCatalogEmpty?.parsed.code, 'ABP-576-1');
 
     const unpromotedDifferentBase = extractBackfillRouteFromMedia({
       catalogNumber: 'ABP-576',
@@ -1263,13 +1272,14 @@ describe('Issue #89 B1: Dual-route extraction, manual override, and Client/Host 
 });
 
 describe('Issue #89 B2 & B4: Host dual-route AV-WIKI backfill E2E, hot-reload, isolation, and applyMediaBackfill', () => {
-  it('auto-detects standard code, promotes part suffix with base fallback, honors manual standard override, isolates FC2 404, and commits AVWIKI backfill safely', async () => {
+  it('auto-detects standard code, falls back from part suffix, enforces strict field precedence, routes lookupByText vs bare-digit lookup, isolates FC2 404, and commits AVWIKI backfill safely', async () => {
     const dir = makeTempDir('backfill-avwiki-e2e-');
     const dbPath = path.join(dir, 'media-library', 'library.sqlite3');
     try {
       const { mediaIds, tagIds } = await seedLibraryDb(dbPath);
       let avWikiEmptyId = 0;
       let avWikiPartId = 0;
+      let avWikiStrictCatalogId = 0;
       const { db: seedDb } = openMediaLibraryDatabase({ dbPath });
       try {
         const now = '2026-04-01T00:00:00.000Z';
@@ -1286,8 +1296,20 @@ describe('Issue #89 B2 & B4: Host dual-route AV-WIKI backfill E2E, hot-reload, i
             'std/ABP-576-1.mp4',
             'ABP-576-1.mp4',
             null,
+            null,
+            null,
+            null,
+            null,
+            now,
+          ).lastInsertRowid,
+        );
+        avWikiStrictCatalogId = Number(
+          insertMedia.run(
+            'std-strict/ABP-576-1.mp4',
+            'ABP-576-1.mp4',
+            null,
             'ABP-576',
-            'filename',
+            'manual',
             null,
             null,
             now,
@@ -1351,14 +1373,72 @@ describe('Issue #89 B2 & B4: Host dual-route AV-WIKI backfill E2E, hot-reload, i
       const provider = createBackfillMetadataProvider(fetcher);
       const roPrepDb = new DatabaseSync(dbPath, { readOnly: true });
       try {
+        const strictPrep = prepareBackfillLookup(roPrepDb, String(avWikiStrictCatalogId));
+        assert.equal(strictPrep.ready, true);
+        if (strictPrep.ready) {
+          assert.equal(strictPrep.route.kind, 'avwiki');
+          assert.equal(strictPrep.resolvedCode, 'ABP-576');
+          assert.deepEqual(strictPrep.lookupTarget, { kind: 'text', text: 'ABP-576' });
+        }
+
         const partPrep = prepareBackfillLookup(roPrepDb, String(avWikiPartId));
         assert.equal(partPrep.ready, true);
         if (partPrep.ready) {
           assert.equal(partPrep.route.kind, 'avwiki');
           assert.equal(partPrep.resolvedCode, 'ABP-576-1');
-          const directLookup = await provider.lookup(partPrep.route);
+          assert.deepEqual(partPrep.lookupTarget, { kind: 'text', text: 'ABP-576-1' });
+          const directLookup = await provider.lookup(partPrep.lookupTarget);
           assert.equal(directLookup.metadata?.provider, 'AVWIKI');
         }
+
+        // B2 spy: full FC2-PPV and AVWIKI delegate to lookupByText; bare-digit / shorthand FC2 overrides call lookup directly
+        const spyCalls: Array<string> = [];
+        const stubResult = { metadata: null, category: 'not_found' as const, reason: 'stub', sourceUrl: '' };
+        const spyProvider = createBackfillMetadataProvider({
+          lookupByText: async (text: string) => {
+            spyCalls.push(`lookupByText:${text}`);
+            return stubResult;
+          },
+          lookup: async (videoId: string) => {
+            spyCalls.push(`lookup:${videoId}`);
+            return stubResult;
+          },
+        } as unknown as MetadataFetcher);
+
+        const autoFc2Prep = prepareBackfillLookup(roPrepDb, String(mediaIds.fc2Empty));
+        assert.equal(autoFc2Prep.ready, true);
+        if (autoFc2Prep.ready) {
+          assert.equal(autoFc2Prep.lookupTarget.kind, 'text');
+          await spyProvider.lookup(autoFc2Prep.lookupTarget);
+        }
+
+        const fullFc2OverridePrep = prepareBackfillLookup(roPrepDb, String(mediaIds.nonFc2), 'FC2-PPV-4512345');
+        assert.equal(fullFc2OverridePrep.ready, true);
+        if (fullFc2OverridePrep.ready) {
+          assert.deepEqual(fullFc2OverridePrep.lookupTarget, { kind: 'text', text: 'FC2-PPV-4512345' });
+          await spyProvider.lookup(fullFc2OverridePrep.lookupTarget);
+        }
+
+        const bareDigitOverridePrep = prepareBackfillLookup(roPrepDb, String(mediaIds.nonFc2), '4512345');
+        assert.equal(bareDigitOverridePrep.ready, true);
+        if (bareDigitOverridePrep.ready) {
+          assert.deepEqual(bareDigitOverridePrep.lookupTarget, { kind: 'fc2_video_id', videoId: '4512345' });
+          await spyProvider.lookup(bareDigitOverridePrep.lookupTarget);
+        }
+
+        const standardOverridePrep = prepareBackfillLookup(roPrepDb, String(mediaIds.nonFc2), 'ABP-576');
+        assert.equal(standardOverridePrep.ready, true);
+        if (standardOverridePrep.ready) {
+          assert.deepEqual(standardOverridePrep.lookupTarget, { kind: 'text', text: 'ABP-576' });
+          await spyProvider.lookup(standardOverridePrep.lookupTarget);
+        }
+
+        assert.deepEqual(spyCalls, [
+          'lookupByText:FC2-PPV-1476760',
+          'lookupByText:FC2-PPV-4512345',
+          'lookup:4512345',
+          'lookupByText:ABP-576',
+        ]);
       } finally {
         roPrepDb.close();
       }

@@ -15,6 +15,7 @@ export {
   buildBackfillDraftFromMetadata,
   createBackfillMetadataProvider,
   prepareBackfillLookup,
+  type BackfillLookupTarget,
   type BackfillMetadataProvider,
   type PrepareBackfillLookupResult,
 } from './backfill-service.ts';

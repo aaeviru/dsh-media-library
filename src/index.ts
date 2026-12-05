@@ -19,6 +19,7 @@ export {
   parseManualFc2Code,
   prepareBackfillLookup,
   type BackfillLookupRoute,
+  type BackfillLookupTarget,
   type BackfillMetadataProvider,
   type BackfillStandardCode,
   type ExtractedFc2Code,

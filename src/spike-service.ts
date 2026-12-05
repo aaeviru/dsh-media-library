@@ -1901,7 +1901,7 @@ export class MediaLibrarySpikeService {
     }
 
     const provider = createBackfillMetadataProvider(this.createMetadataFetcher());
-    const lookup = await provider.lookup(prep.route);
+    const lookup = await provider.lookup(prep.lookupTarget);
 
     const dbAfter = new DatabaseSync(dbPath, { readOnly: true });
     let result: FetchBackfillMetadataResult;
