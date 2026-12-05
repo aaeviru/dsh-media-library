@@ -297,6 +297,12 @@ describe('IngestionPanel metadata source links (Issue #98 B1-B3)', () => {
     expect(errLink.textContent).toBe('https://av-wiki.net/abp-999/');
     expect(screen.getByTestId('ingestion-error').textContent).toContain('[not_found] HTTP 404');
 
+    // Re-clicking the already-selected row keeps the error source link attached
+    fireEvent.click(screen.getByTestId('ingestion-row-301'));
+    expect(screen.getByTestId('ingestion-error-source-link').getAttribute('href')).toBe(
+      'https://av-wiki.net/abp-999/',
+    );
+
     fireEvent.click(screen.getByTestId('ingestion-row-302'));
     await waitFor(() => {
       expect(screen.queryByTestId('ingestion-error-source-link')).toBeNull();

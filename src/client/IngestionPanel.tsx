@@ -159,10 +159,13 @@ export function IngestionPanel({
   }, []);
 
   const setSelectedKey = useCallback((next: string | null) => {
+    const changed = sessionCache.selectedKey !== next;
     sessionCache.selectedKey = next;
     setSelectedKeyState(next);
-    setConfirmDeleteKey(null);
-    setFetchErrorSourceUrl(null);
+    if (changed) {
+      setConfirmDeleteKey(null);
+      setFetchErrorSourceUrl(null);
+    }
   }, []);
 
   const updateDraft = useCallback((key: string, patch: Partial<DraftFields>, fallback: DraftFields) => {
