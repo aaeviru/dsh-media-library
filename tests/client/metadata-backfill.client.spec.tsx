@@ -423,6 +423,98 @@ describe('backfill-draft pure state machine (Issue #66)', () => {
     });
   });
 
+  it('prefills standard maker codes, zero-pads <3 digits, promotes part suffix, prioritizes FC2, and skips ignored/uncensored codes', () => {
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '201',
+        catalogNumber: null,
+        filename: 'ABP-576-sample.mp4',
+        relativePath: 'inbox/ABP-576-sample.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '201', codeInput: 'ABP-576' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '202',
+        catalogNumber: 'ABP-76',
+        filename: 'clip.mp4',
+        relativePath: 'inbox/clip.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '202', codeInput: 'ABP-076' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '203',
+        catalogNumber: 'ABP-576',
+        filename: 'ABP-576-1.mp4',
+        relativePath: 'inbox/ABP-576-1.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '203', codeInput: 'ABP-576-1' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '204',
+        catalogNumber: null,
+        filename: 'SSIS-999.mp4',
+        relativePath: 'inbox/SSIS-999.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '204', codeInput: 'SSIS-999' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '205',
+        catalogNumber: null,
+        filename: 'untitled.mp4',
+        relativePath: 'studio/SSIS-999/untitled.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '205', codeInput: 'SSIS-999' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '206',
+        catalogNumber: null,
+        filename: 'untitled.mp4',
+        relativePath: 'inbox/untitled.mp4',
+        title: 'Special Release SSIS-999 Full',
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '206', codeInput: 'SSIS-999' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '207',
+        catalogNumber: null,
+        filename: 'ABP-576_FC2-PPV-1476760.mp4',
+        relativePath: 'inbox/ABP-576_FC2-PPV-1476760.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '207', codeInput: 'FC2-PPV-1476760' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '208',
+        catalogNumber: null,
+        filename: '1080P-001.mp4',
+        relativePath: 'inbox/1080P-001.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '208', codeInput: '' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '209',
+        catalogNumber: null,
+        filename: '061315_01-10mu.mp4',
+        relativePath: 'inbox/061315_01-10mu.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '209', codeInput: '' });
+  });
+
   it('transitions ready draft, enforces pending performer gate, supports reset, and builds exact Apply payload', () => {
     const draft = createReadyBackfillDraft('2233445', makeFetchSuccess());
     expect(draft.phase).toBe('ready');
@@ -867,5 +959,139 @@ describe('MetadataBackfillPanel Human Review Gate (Issue #66 B3-B8)', () => {
 
     const applyBtn = (await screen.findByTestId('backfill-apply-btn')) as HTMLButtonElement;
     expect(applyBtn.disabled).toBe(true);
+  });
+
+  it('prefills ABP-576, displays AVWIKI badge and source link, enforces Human Review Gate, and submits AVWIKI apply payload', async () => {
+    const avWikiMedia: MediaDetailItem = {
+      mediaId: '103',
+      id: 103,
+      rootId: 'nas-main',
+      relativePath: 'inbox/ABP-576-sample.mp4',
+      filename: 'ABP-576-sample.mp4',
+      extension: '.mp4',
+      title: null,
+      catalogNumber: null,
+      catalogSource: null,
+      mediaDate: null,
+      dateSource: null,
+      addedAt: '2026-11-17T10:00:00.000Z',
+      status: 'indexed',
+      revision: 1,
+      tags: [],
+      textFields: [],
+    };
+    const avWikiSourceUrl = 'https://av-wiki.net/abp-576/';
+    const onApplied = vi.fn();
+    const { ns, fetchBackfillMetadata, applyMediaBackfill } = createBackfillMockNamespace({
+      allItems: [avWikiMedia],
+      fetchBackfillMetadata: async () => ({
+        ok: true,
+        value: {
+          ok: true,
+          category: 'ok',
+          reason: '',
+          provider: 'AVWIKI',
+          sourceUrl: avWikiSourceUrl,
+          resolvedCode: 'ABP-576',
+          media: avWikiMedia,
+          remote: {
+            title: 'AV-WIKI Sample Title',
+            writer: 'Prestige',
+            mediaDate: '2024-06-15',
+            actresses: ['Known Actress', 'Pending AvWiki Actress'],
+            candidateTags: ['Known Actress', 'Pending AvWiki Actress', 'Prestige'],
+          },
+          suggested: {
+            title: 'AV-WIKI Sample Title',
+            catalogNumber: 'ABP-576',
+            mediaDate: '2024-06-15',
+          },
+          candidateTagPreviews: [
+            { rawName: 'Prestige', matchedTagId: null, matchedTagName: null, matchedVia: 'new' },
+          ],
+          performers: {
+            autoMatched: [
+              {
+                rawName: 'Known Actress',
+                normalizedName: 'known actress',
+                tagId: 20,
+                tagName: 'Performer Alpha',
+                alreadyAssigned: false,
+                alreadyManual: false,
+              },
+            ],
+            pending: [
+              {
+                rawName: 'Pending AvWiki Actress',
+                normalizedName: 'pending avwiki actress',
+                reason: 'unknown',
+                candidateTags: [],
+              },
+            ],
+          },
+        },
+      }),
+    });
+
+    render(
+      <MetadataBackfillPanel
+        t={t}
+        mediaLibrary={ns}
+        degraded={false}
+        focusRequest={null}
+        onApplied={onApplied}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId('backfill-row-103'));
+    expect((screen.getByTestId('backfill-code-input') as HTMLInputElement).value).toBe('ABP-576');
+
+    fireEvent.click(screen.getByTestId('backfill-fetch-btn'));
+    await waitFor(() => {
+      expect(fetchBackfillMetadata).toHaveBeenCalledWith({
+        mediaId: '103',
+        catalogCodeOverride: 'ABP-576',
+      });
+      expect(screen.getByTestId('backfill-provider-badge').textContent).toBe('AVWIKI');
+    });
+
+    const sourceLink = screen.getByTestId('backfill-source-link') as HTMLAnchorElement;
+    expect(sourceLink.getAttribute('href')).toBe(avWikiSourceUrl);
+    expect(screen.getByTestId('backfill-pending-gate')).toBeTruthy();
+    expect((screen.getByTestId('backfill-apply-btn') as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId('backfill-perf-create-btn-pending avwiki actress'));
+    expect(screen.queryByTestId('backfill-pending-gate')).toBeNull();
+    expect((screen.getByTestId('backfill-apply-btn') as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(screen.getByTestId('backfill-apply-btn'));
+    await waitFor(() => {
+      expect(applyMediaBackfill).toHaveBeenCalledTimes(1);
+    });
+    expect(applyMediaBackfill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mediaId: '103',
+        expectedRevision: 1,
+        provider: 'AVWIKI',
+        sourceUrl: avWikiSourceUrl,
+        title: 'AV-WIKI Sample Title',
+        mediaDate: '2024-06-15',
+        catalogNumber: 'ABP-576',
+        addTagNames: ['Prestige'],
+        performerDecisions: [
+          { rawName: 'Known Actress', mode: 'auto', tagId: 20 },
+          {
+            rawName: 'Pending AvWiki Actress',
+            mode: 'create_performer_tag',
+            newTagName: 'Pending AvWiki Actress',
+            rememberRule: true,
+            rulePolicy: 'auto',
+          },
+        ],
+      }),
+    );
+    await waitFor(() => {
+      expect(onApplied).toHaveBeenCalledTimes(1);
+    });
   });
 });

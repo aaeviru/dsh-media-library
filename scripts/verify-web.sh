@@ -798,6 +798,11 @@ try {
       res.end(`<!doctype html><html><body><script data-page="app" type="application/json">${payload}</script></body></html>`);
       return;
     }
+    if (req.url === "/abp-576/" || req.url === "/abp-576") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html><head><title>ABP-576：Issue89 AV-Wiki Backfill Titleに出てるAV女優名まとめ | AV-WIKI</title></head><body><article><dl class="dltable"><dt>AV女優名</dt><dd><a href="https://av-wiki.net/av-actress/auto89/">AutoPerformer66</a> <a href="https://av-wiki.net/av-actress/unknown89/">UnknownPerformer89</a></dd><dt>メーカー</dt><dd><a href="https://av-wiki.net/maker/maker89/">AvWikiMaker89</a></dd><dt>メーカー品番</dt><dd>ABP-576</dd><dt>配信開始日</dt><dd>2024-06-15</dd></dl></article></body></html>`);
+      return;
+    }
     res.writeHead(404, { "Content-Type": "text/plain" });
     res.end("Not Found");
   });
@@ -810,13 +815,14 @@ try {
     await openMediaLibrarySettings();
     await page.fill("[data-testid=\"settings-input-cmadbBaseUrl\"]", mockBackfillUrl);
     await page.fill("[data-testid=\"settings-input-ppvdbBaseUrl\"]", mockBackfillUrl);
+    await page.fill("[data-testid=\"settings-input-avWikiBaseUrl\"]", mockBackfillUrl);
     await page.click("[data-testid=\"settings-save-btn\"]");
     await page.locator("[data-testid=\"settings-status-banner\"][role=\"status\"]").waitFor({ timeout: 10000 });
 
-    // Seed one auto performer rule and one clean untagged indexed video for Issue #66 E2E
     const db66 = new DatabaseSync(path.join(process.env.DSH_HOME, "media-library/library.sqlite3"));
     let untaggedMediaId;
     let untaggedRevBefore;
+    let avWikiMediaId;
     let autoPerformerTagId;
     try {
       const rootRow66 = db66.prepare("SELECT id FROM media_roots LIMIT 1").get();
@@ -829,6 +835,13 @@ try {
         .run(rootRow66.id, "backfill/issue66_backfill_clip.mp4", "issue66_backfill_clip.mp4", "mp4", nowIso66, "indexed");
       untaggedMediaId = Number(insertedMedia66.lastInsertRowid);
       untaggedRevBefore = 1;
+
+      const insertedMedia89 = db66
+        .prepare(
+          "INSERT INTO media_files (root_id, relative_path, filename, extension, title, catalog_number, media_date, added_at, status, revision) VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?, 1)",
+        )
+        .run(rootRow66.id, "backfill/ABP-576-sample.mp4", "ABP-576-sample.mp4", "mp4", nowIso66, "indexed");
+      avWikiMediaId = Number(insertedMedia89.lastInsertRowid);
 
       db66
         .prepare("INSERT OR IGNORE INTO tags (name, normalized_name, kind, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, 1)")
@@ -1010,10 +1023,118 @@ try {
     const fetchErrText = await page.locator("[data-testid=\"backfill-fetch-error\"]").innerText();
     assert.ok(fetchErrText.includes("not_found"), `Expected not_found category in error card, got: ${fetchErrText}`);
 
-    // Restore default cmadbBaseUrl / ppvdbBaseUrl
+    // Issue #89 AV-WIKI Metadata Backfill E2E: auto-prefill ABP-576, AVWIKI badge/source, read-only preview, Human Review Gate, atomic commit
+    const dbQueueBefore89 = new DatabaseSync(path.join(process.env.DSH_HOME, "media-library/library.sqlite3"));
+    let totalQueueBefore89 = 0;
+    try {
+      totalQueueBefore89 = Number(dbQueueBefore89.prepare("SELECT COUNT(*) AS cnt FROM performer_review_queue").get().cnt);
+    } finally {
+      dbQueueBefore89.close();
+    }
+
+    const avWikiRowLoc = page.locator(`[data-testid="backfill-row-${avWikiMediaId}"]`);
+    await avWikiRowLoc.waitFor({ timeout: 10000 });
+    await avWikiRowLoc.click();
+    await page.waitForFunction(
+      () => document.querySelector("[data-testid=\"backfill-code-input\"]")?.value === "ABP-576",
+      undefined,
+      { timeout: 10000 },
+    );
+    await page.click("[data-testid=\"backfill-fetch-btn\"]");
+    await page.locator("[data-testid=\"backfill-provider-badge\"]").waitFor({ timeout: 10000 });
+    assert.equal(
+      (await page.locator("[data-testid=\"backfill-provider-badge\"]").innerText()).trim(),
+      "AVWIKI",
+      "Expected AVWIKI provider badge for ABP-576 backfill",
+    );
+    const avWikiSourceHref = await page.locator("[data-testid=\"backfill-source-link\"]").getAttribute("href");
+    assert.ok(
+      typeof avWikiSourceHref === "string" && avWikiSourceHref.includes("/abp-576/"),
+      `Expected backfill source link to include /abp-576/, got ${avWikiSourceHref}`,
+    );
+
+    const dbPreviewCheck89 = new DatabaseSync(path.join(process.env.DSH_HOME, "media-library/library.sqlite3"));
+    try {
+      const totalQueueAfterPreview89 = Number(
+        dbPreviewCheck89.prepare("SELECT COUNT(*) AS cnt FROM performer_review_queue").get().cnt,
+      );
+      assert.equal(
+        totalQueueAfterPreview89,
+        totalQueueBefore89,
+        "AV-WIKI Metadata Backfill preview must not modify performer_review_queue",
+      );
+    } finally {
+      dbPreviewCheck89.close();
+    }
+
+    await page.locator("[data-testid=\"backfill-pending-gate\"]").waitFor({ timeout: 5000 });
+    assert.equal(
+      await page.locator("[data-testid=\"backfill-apply-btn\"]").isDisabled(),
+      true,
+      "Apply Backfill must stay disabled until AV-WIKI pending performer is resolved",
+    );
+    await page.locator("[data-testid=\"backfill-perf-create-btn-unknownperformer89\"]").waitFor({ timeout: 10000 });
+    await page.click("[data-testid=\"backfill-perf-create-btn-unknownperformer89\"]");
+    await page.locator("[data-testid=\"backfill-pending-gate\"]").waitFor({ state: "detached", timeout: 5000 });
+    assert.equal(
+      await page.locator("[data-testid=\"backfill-apply-btn\"]").isDisabled(),
+      false,
+      "Apply Backfill must unlock once AV-WIKI pending performer is resolved",
+    );
+    await page.click("[data-testid=\"backfill-apply-btn\"]");
+    await page.waitForFunction(
+      () => (document.querySelector("[data-testid=\"backfill-message\"]")?.textContent ?? "").includes("ABP-576-sample.mp4"),
+      undefined,
+      { timeout: 10000 },
+    );
+
+    const dbAfterApply89 = new DatabaseSync(path.join(process.env.DSH_HOME, "media-library/library.sqlite3"));
+    try {
+      const updatedMedia89 = dbAfterApply89
+        .prepare("SELECT title, catalog_number, media_date, revision FROM media_files WHERE id = ?")
+        .get(avWikiMediaId);
+      assert.equal(updatedMedia89.catalog_number, "ABP-576");
+      assert.equal(updatedMedia89.title, "Issue89 AV-Wiki Backfill Title");
+      assert.equal(updatedMedia89.media_date, "2024-06-15");
+      assert.equal(Number(updatedMedia89.revision), 2);
+
+      const auditLog89 = dbAfterApply89
+        .prepare("SELECT action, payload_json FROM mutation_log WHERE action = ? ORDER BY id DESC LIMIT 1")
+        .get("media.backfill");
+      assert.ok(auditLog89, "Expected media.backfill row in mutation_log for AV-WIKI backfill");
+      assert.ok(
+        String(auditLog89.payload_json).includes("\"provider\":\"AVWIKI\""),
+        `Expected payload_json to contain \"provider\":\"AVWIKI\", got ${auditLog89.payload_json}`,
+      );
+      const auditPayload89 = JSON.parse(auditLog89.payload_json);
+      assert.equal(auditPayload89.provider, "AVWIKI");
+      assert.ok(String(auditPayload89.sourceUrl).includes("/abp-576/"));
+
+      const boundTags89 = dbAfterApply89
+        .prepare("SELECT t.name, t.kind, mt.source FROM media_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.media_id = ?")
+        .all(avWikiMediaId);
+      assert.ok(
+        boundTags89.some((r) => r.name === "AvWikiMaker89" && r.source === "manual"),
+        `Expected additive maker tag AvWikiMaker89, got ${JSON.stringify(boundTags89)}`,
+      );
+      assert.ok(
+        boundTags89.some((r) => r.name === "AutoPerformerTag66" && r.source === "performer-rule"),
+        `Expected auto-matched performer tag AutoPerformerTag66, got ${JSON.stringify(boundTags89)}`,
+      );
+      assert.ok(
+        boundTags89.some((r) => r.name === "UnknownPerformer89" && r.kind === "performer" && r.source === "manual"),
+        `Expected created performer tag UnknownPerformer89, got ${JSON.stringify(boundTags89)}`,
+      );
+    } finally {
+      dbAfterApply89.close();
+    }
+    console.log("Issue #89 AV-WIKI Metadata Backfill E2E (auto-prefill ABP-576, AVWIKI badge/source, Human Review Gate, atomic commit): PASS");
+
+    // Restore default cmadbBaseUrl / ppvdbBaseUrl / avWikiBaseUrl
     await openMediaLibrarySettings();
     await page.fill("[data-testid=\"settings-input-cmadbBaseUrl\"]", "https://fc2cmadb.com");
     await page.fill("[data-testid=\"settings-input-ppvdbBaseUrl\"]", "https://fc2ppvdb.com");
+    await page.fill("[data-testid=\"settings-input-avWikiBaseUrl\"]", "");
     await page.click("[data-testid=\"settings-save-btn\"]");
     await page.locator("[data-testid=\"settings-status-banner\"][role=\"status\"]").waitFor({ timeout: 10000 });
     console.log("Issue #66 Metadata Backfill E2E (untaggedOnly, Variant A tab, quick-jump, Human Review Gate, cancel, atomic commit, 404): PASS");
