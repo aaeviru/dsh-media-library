@@ -817,7 +817,9 @@ describe('AV-WIKI Remote Metadata Integration (Issue #67 B1..B5)', () => {
       slug: 'olm-034e',
     });
     assert.equal(parseStandardProductCode('OLM-344EX'), null);
+    assert.equal(parseStandardProductCode('OLM-344EX-1.mp4'), null);
     assert.equal(parseStandardProductCode('ABC-123AB'), null);
+    assert.equal(parseStandardProductCode('ABC-123AB-2.mp4'), null);
 
     const olmHtml = (code: string) =>
       sampleAvWikiHtml({
@@ -929,5 +931,71 @@ describe('AV-WIKI Remote Metadata Integration (Issue #67 B1..B5)', () => {
     assert.equal(serverErrRes.metadata, null);
     assert.equal(serverErrRes.category, 'transient_http');
     assert.deepEqual(serverErrorUrls, ['https://av-wiki.example/olm-344e/']);
+
+    // Variant letter mismatch guard: OLM-344E lookup must reject a page identifying itself as OLM-344F
+    const wrongVariantUrls: string[] = [];
+    const wrongVariantFetcher = new MetadataFetcher({
+      avWikiBaseUrl: 'https://av-wiki.example',
+      retries: 1,
+      retryDelayMs: 0,
+      requestDelayMs: 0,
+      fetchImpl: async (url) => {
+        wrongVariantUrls.push(url);
+        return { status: 200, ok: true, text: async () => olmHtml('OLM-344F') };
+      },
+    });
+    const wrongVariantRes = await wrongVariantFetcher.lookupByText('OLM-344E');
+    assert.equal(wrongVariantRes.metadata, null);
+    assert.equal(wrongVariantRes.category, 'parse_error');
+    assert.match(wrongVariantRes.reason, /mismatch.*OLM-344E.*OLM-344F/);
+    assert.deepEqual(wrongVariantUrls, ['https://av-wiki.example/olm-344e/']);
+
+    // Ingestion filename part-suffix promotion must not cross letter variants (OLM-344E vs OLM-344F-1.mp4)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-avwiki-96-variant-'));
+    try {
+      const stagingDir = path.join(tmpDir, 'staging');
+      fs.mkdirSync(stagingDir, { recursive: true });
+      const variantFile = path.join(stagingDir, 'OLM-344F-1.mp4');
+      fs.writeFileSync(variantFile, 'payload-variant');
+      const dbPath = path.join(tmpDir, 'library.sqlite3');
+      const roots: MediaRootConfig[] = [
+        { rootId: 'nas-main', label: 'NAS Main', canonicalUncRoot: '\\\\NAS\\MediaTest', enabled: true },
+      ];
+      const db = new DatabaseSync(dbPath);
+      try {
+        await migrateDatabase(db, { dbPath, appVersion: '0.7.14' });
+        const manifest = await ensureManifestForStagingFile(db, {
+          tempPath: variantFile,
+          stagingDir,
+          targetRootId: 'nas-main',
+          targetSubdir: 'ingested',
+          roots,
+          fileOps: defaultIngestionFileOps,
+        });
+        db.prepare('UPDATE ingestion_manifests SET catalog_number = ? WHERE id = ?').run('OLM-344E', manifest.id);
+
+        const variantFetchUrls: string[] = [];
+        const variantFetcher = new MetadataFetcher({
+          avWikiBaseUrl: 'https://av-wiki.example',
+          retries: 1,
+          retryDelayMs: 0,
+          requestDelayMs: 0,
+          fetchImpl: async (url) => {
+            variantFetchUrls.push(url);
+            if (url === 'https://av-wiki.example/olm-344e/') {
+              return { status: 200, ok: true, text: async () => olmHtml('OLM-344E') };
+            }
+            return { status: 404, ok: false, text: async () => 'Not Found' };
+          },
+        });
+        const fetched = await fetchMetadataForManifest(db, manifest.id, variantFetcher);
+        assert.equal(fetched.ok, true);
+        assert.deepEqual(variantFetchUrls, ['https://av-wiki.example/olm-344e/']);
+      } finally {
+        db.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

@@ -672,13 +672,17 @@ export function parseAvWikiHtml(html: string, productCode: string, sourceUrl: st
 
   if (requestedParsed && pageProductCodeRaw) {
     const pageParsed = parseStandardProductCode(pageProductCodeRaw);
-    if (pageParsed && pageParsed.baseCode !== requestedParsed.baseCode) {
-      return {
-        metadata: null,
-        category: 'parse_error',
-        reason: `AV-WIKI product code mismatch: expected ${requestedParsed.baseCode}, got ${pageParsed.baseCode}.`,
-        sourceUrl,
-      };
+    if (pageParsed) {
+      const expectedCanon = `${requestedParsed.baseCode}${requestedParsed.letterSuffix ?? ''}`;
+      const actualCanon = `${pageParsed.baseCode}${pageParsed.letterSuffix ?? ''}`;
+      if (actualCanon !== expectedCanon) {
+        return {
+          metadata: null,
+          category: 'parse_error',
+          reason: `AV-WIKI product code mismatch: expected ${expectedCanon}, got ${actualCanon}.`,
+          sourceUrl,
+        };
+      }
     }
   }
 

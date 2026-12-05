@@ -553,6 +553,16 @@ describe('backfill-draft pure state machine (Issue #66)', () => {
         title: null,
       }),
     ).toEqual({ phase: 'idle', mediaId: '212', codeInput: '' });
+
+    expect(
+      createIdleBackfillDraft({
+        mediaId: '213',
+        catalogNumber: null,
+        filename: 'OLM-344EX-1.mp4',
+        relativePath: 'inbox/OLM-344EX-1.mp4',
+        title: null,
+      }),
+    ).toEqual({ phase: 'idle', mediaId: '213', codeInput: '' });
   });
 
   it('transitions ready draft, enforces pending performer gate, supports reset, and builds exact Apply payload', () => {
