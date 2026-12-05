@@ -693,12 +693,13 @@ try {
 
   await page.click("[data-testid=\"toggle-ingestion-panel-btn\"]");
   await page.waitForSelector("[data-testid=\"ingestion-panel\"]");
-  const ingestionRow97 = page.locator("[data-testid^=\"ingestion-row-\"]", { hasText: "issue39-switch.mp4" }).first();
+  await page.click("[data-testid=\"ingestion-scan-btn\"]");
+  const ingestionRow97 = page.locator("[data-testid=\"ingestion-manifest-list\"] button", { hasText: "issue30-other.mp4" }).first();
   await ingestionRow97.waitFor({ timeout: 10000 });
   await ingestionRow97.click();
   await page.waitForSelector("[data-testid=\"ingestion-tag-picker-input\"]");
   await page.click("[data-testid=\"ingestion-tag-picker-input\"]");
-  await assertTagPickerGeometry("IngestionPanel", "ingestion-tag-picker-input", "ingestion-tag-picker-dropdown");
+  await assertTagPickerGeometry("IngestionPanel", "ingestion-tag-picker-input", "ingestion-tag-picker-dropdown", false);
   await page.keyboard.press("Escape");
   await page.click("[data-testid=\"toggle-ingestion-panel-btn\"]");
 
