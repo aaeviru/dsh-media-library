@@ -4,6 +4,8 @@
 - **Date**: 2026-11-15
 - **Refs**: [Issue #1](https://github.com/aaeviru/dsh-media-library/issues/1), [Issue #1 Contract](https://github.com/aaeviru/dsh-media-library/issues/1#issuecomment-6892348300)
 
+Decision 1's `src/unc-path.ts` and `path.win32` backslash normalization were superseded in Issue #84 (`v0.7.13`, schema `v8`) by `normalizePath(...parts)` in `src/paths.ts` (forward-slash canonical output). The M1 native-opener boundary and pre-flight reachability probe below remain historical rationale and active Host contract.
+
 ## Context
 
 `dsh-media-library` is a Windows-first DSH Desktop plugin for browsing a Synology NAS media library over SMB (`\\NAS\share\...`). When a user clicks **Open** or **Reveal in Explorer** on a media item in the React client, the DSH Host must:

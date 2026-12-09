@@ -11,12 +11,12 @@
 - **项目红线（不可违反的不变量）**：
   1. **只读源数据**：严禁修改生产或副本 TagStudio 数据库（`ts_library.sqlite`），导入前后必须校验源库 SHA-256 不变。
   2. **存储位置**：SQLite 数据库必须位于 Windows 本机 DSH 数据目录（如 `%DSH_HOME%/media-library/library.sqlite3`），严禁将在线写入的 SQLite 放在 SMB 共享、插件包目录或 `node_modules` 中。
-  3. **Host 唯一可信边界**：Client（React）和 Typert Remote 只传递 `mediaId` / `tagId` 与受控查询参数，严禁接收客户端传入的任意 Windows/UNC 路径；所有路径均由 Host 根据数据库记录与 allowlisted `media_roots` 重建并经 `path.win32` 包含性校验。
+  3. **Host 唯一可信边界**：Client（React）和 Typert Remote 只传递 `mediaId` / `tagId` 与受控查询参数，严禁接收客户端传入的任意 Windows/UNC 路径；所有路径均由 Host 根据数据库记录与 allowlisted `media_roots` 通过 `normalizePath(...parts)`（`src/paths.ts`）重建并校验包含性。
   4. **Harness 隔离**：未经 Contract 明确授权，不得修改 `deepseek-harness` workspace、根 lockfile、根 TypeScript 配置、系统注册表或用户个人 profile。
 
 ---
 
-## 2. Issue Contract、薄锚点与交接协议
+## 2. Issue Contract、薄锚点与分支规范
 
 ### 2.1 Thin Feature Anchor（父子任务薄锚点）
 
@@ -58,20 +58,7 @@
 - **执行门禁**：只要 Behavior Table 中存在 `UNRESOLVED`（对应 `NEEDS_DECISION`），Worker 不得擅自编写猜测性的实现代码，必须等待人类在 Issue 中给出 `[DECISION]`。
 - **范围约束**：发现范围外问题时，Worker 应记录并交回人类或 Orchestrator，不得以“顺手修复”为由扩大 PR。若 `Allowed paths` 阻拦复用已有模块并迫使产生重复逻辑或绕道实现，保持在原范围内完成交付，并在 PR `Tradeoffs` 与最终总结中事后主动告知被阻拦的复用点及产生的重复。
 
-### 2.3 工作区交接文件与授权边界（Git SHA vs 人工批准）
-
-当多 Agent 跨会话交接或工作环境不便频繁写入长评论时，可将当前 Issue 的 Contract 与交接状态同步保存在仓库内：
-
-```text
-.agents/handoffs/issue-<N>.md
-```
-
-**版本追溯与可信授权严格区分**：
-1. **Git Commit SHA 只提供版本追溯，不等于可信授权**：因为 Worker 同样拥有仓库文件写权限，Agent 生成或提交 `.agents/handoffs/issue-<N>.md` 仅代表候选版本。
-2. **只有人类明确批准的固定版本才是有效执行依据**：人类在 Issue 评论中记录（如 `[DECISION] APPROVE CONTRACT v1 @ <commit-SHA>`）后，该版本才生效。
-3. **防篡改核对**：Critic 在审查 PR 时，必须核对当前分支的 `.agents/handoffs/issue-<N>.md` 相对于人类批准 SHA 是否发生未授权变更（`git diff <approved-SHA>..HEAD -- .agents/handoffs/issue-<N>.md`）。
-
-### 2.4 分支命名
+### 2.3 分支命名
 
 所有任务分支从最新 `main` 派生，PR 合并后删除：
 
@@ -101,7 +88,7 @@
 2. **Typecheck**：Host、Client 及测试类型检查。
 3. **Build**：编译、Typert 生成、Host/Client bundle，并校验外部 import 仅包含 `@deepseek-ai/cordis` 与 `node:*`。
 4. **Packaging（`./scripts/pack.sh`）**：默认输出到仓库内相对路径 `./dist/dsh-media-library-<version>-<short-sha>.tgz`（也支持传入任意相对路径参数，如 `./scripts/pack.sh ../dsh-media-library-local-data/artifacts` 供 Windows 桌面端冷安装追溯）。
-   - **每次打包必须先递增版本号**：每次向用户交付新的正式 `.tgz` 安装包前，必须先递增版本号（同步更新 `package.json`、`bundle/package.json` 及 `appVersion` 默认值），确保 Windows DSH Desktop 冷安装时可通过文件名与插件版本明确区分不同构建。
+   - **每次打包必须先递增版本号**：每次向用户交付新的正式 `.tgz` 安装包前，必须先递增版本号（同步更新 `package.json`、`bundle/package.json` 及 `src/version.ts` 中的 `APP_VERSION`，由 `scripts/verify.sh` 校验一致），确保 Windows DSH Desktop 冷安装时可通过文件名与插件版本明确区分不同构建。
    - **按 `windows_smb_e2e` 分级决定合并前是否打预发 `.tgz`**：
      - 纯逻辑 / SQLite / 测试工具链 PR（`windows_smb_e2e: N/A`）：不在合并前单独打交付 `.tgz`，待合入 `main` 后统一发版打包；
      - 触及 Windows UNC/SMB、真实文件移动或前端关键交互的 PR（`windows_smb_e2e: NOT_VERIFIED`）：合并前使用不污染 PR Git 历史的临时预发版本号（如 `<next-version>-pr<N>`）打包至 `../dsh-media-library-local-data/artifacts/issue-<ID>/` 供 Windows 桌面端实测；涉及前端 UI 改动时同步附 Playwright 关键状态截图。
@@ -112,7 +99,7 @@
 为防止“局部单测全绿，但跨层字段失配或实机打不开文件”的假阳性，所有 `[VERIFY]` 与 `[REVIEW]` 报告必须区分以下两级证据：
 
 1. **局部行为证据（Local Behavior Status）**：
-   - `VERIFIED (scope: local_unit_mocked)`：纯逻辑或 Mock 单元测试通过（如 Linux 下跑 `path.win32` UNC 规范化与防越界测试、React 组件状态测试）。
+   - `VERIFIED (scope: local_unit_mocked)`：纯逻辑或 Mock 单元测试通过（如 Linux 下跑 `normalizePath` 路径规范化与防越界测试、React 组件状态测试）。
    - `VERIFIED (scope: sqlite_fixture)`：基于匿名化 SQLite 样本库的真实 SQL/迁移/盘点测试通过。
 2. **跨层与实机接缝证据（`seam_status`）**：
    - **Host ↔ Remote ↔ Client 接缝（`wsl_dsh_web_cold_install_e2e`）**：Typert 契约参数/返回值、错误码与 `revision` 乐观并发字段在三端严格对齐，且通过 `./scripts/verify-web.sh` 三层冷安装与 Playwright 浏览器验证。
@@ -155,7 +142,6 @@ Closes #<ID> | Refs #<ID>（二选一，禁止原样保留：完成该 Issue 全
 Status: PENDING | PASS | FAIL
 Critic: <身份>
 Reviewed commit: <完整 commit SHA>
-Contract SHA Check: <若使用 .agents/handoffs/issue-N.md，核对与批准版本是否一致>
 Evidence: <PR Review 永久链接或审查记录>
 
 ## Merge Danger
