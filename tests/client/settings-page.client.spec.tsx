@@ -60,9 +60,35 @@ afterEach(() => {
 });
 
 describe('SettingsPage component', () => {
-  it('renders summary text safely when form is omitted', () => {
-    render(<SettingsPage view="summary" t={t} />);
+  it('renders live uncRoot in summary when ready and falls back safely otherwise', () => {
+    const { rerender } = render(<SettingsPage view="summary" t={t} />);
     expect(screen.getByText(en.settingsSummary)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: en.settingsSaveBtn })).toBeNull();
+
+    const loading = makeForm({ status: 'loading', value: undefined });
+    rerender(<SettingsPage view="summary" form={loading.form} t={t} />);
+    expect(screen.getByText(en.settingsSummary)).toBeTruthy();
+
+    const unavailable = makeForm({ status: 'unavailable', value: undefined });
+    rerender(<SettingsPage view="summary" form={unavailable.form} t={t} />);
+    expect(screen.getByText(en.settingsSummary)).toBeTruthy();
+
+    const emptyRoot = makeForm({
+      status: 'ready',
+      value: { ...DEFAULT_VALUES, uncRoot: '   ' },
+      base: { ...DEFAULT_VALUES, uncRoot: '' },
+    });
+    rerender(<SettingsPage view="summary" form={emptyRoot.form} t={t} />);
+    expect(screen.getByText(en.settingsSummary)).toBeTruthy();
+
+    const ready = makeForm({
+      status: 'ready',
+      value: { ...DEFAULT_VALUES, uncRoot: '//SynologyNAS/MediaLibrary' },
+    });
+    rerender(<SettingsPage view="summary" form={ready.form} t={t} />);
+    expect(
+      screen.getByText(en.settingsSummaryWithRoot.replace('{uncRoot}', '//SynologyNAS/MediaLibrary')),
+    ).toBeTruthy();
     expect(screen.queryByRole('button', { name: en.settingsSaveBtn })).toBeNull();
   });
 

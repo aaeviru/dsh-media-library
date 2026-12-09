@@ -71,7 +71,12 @@ export function SettingsPage({ view, form, t }: SettingsPageProps) {
   );
 
   if (view === 'summary') {
-    return <span>{t('settingsSummary')}</span>;
+    const uncRoot = form?.state.status === 'ready' ? baseline.uncRoot.trim() : '';
+    return (
+      <span>
+        {uncRoot ? t('settingsSummaryWithRoot').replace('{uncRoot}', () => uncRoot) : t('settingsSummary')}
+      </span>
+    );
   }
 
   if (!form || form.state.status === 'unavailable') {

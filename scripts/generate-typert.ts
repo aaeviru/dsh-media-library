@@ -983,5 +983,5 @@ export default TYPERT_REMOTE
 fs.mkdirSync(LIB_DIR, { recursive: true });
 fs.writeFileSync(path.join(LIB_DIR, 'typert.host.src.js'), HOST_JS, 'utf8');
 fs.writeFileSync(path.join(LIB_DIR, 'typert.host.d.ts'), HOST_DTS, 'utf8');
-fs.writeFileSync(path.join(LIB_DIR, 'typert.remote-client.js'), REMOTE_CLIENT_JS, 'utf8');
+fs.writeFileSync(path.join(LIB_DIR, 'typert.remote-client.src.js'), REMOTE_CLIENT_JS, 'utf8');
 fs.writeFileSync(path.join(LIB_DIR, 'typert.remote-client.d.ts'), REMOTE_CLIENT_DTS, 'utf8');

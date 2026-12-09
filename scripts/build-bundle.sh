@@ -5,16 +5,50 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 if [[ -n "${DSH_HARNESS_DIR:-}" ]]; then
   HARNESS_DIR="${DSH_HARNESS_DIR}"
-elif [[ -d "/home/aaevi/projects/project/deepseek-harness" ]]; then
-  HARNESS_DIR="/home/aaevi/projects/project/deepseek-harness"
+elif [[ -n "${DSH_CHECKOUT:-}" ]]; then
+  HARNESS_DIR="${DSH_CHECKOUT}"
+elif [[ -d "$REPO_ROOT/../deepseek-harness" ]]; then
+  HARNESS_DIR="$(cd -- "$REPO_ROOT/../deepseek-harness" && pwd)"
+elif [[ -d "$HOME/projects/project/deepseek-harness" ]]; then
+  HARNESS_DIR="$HOME/projects/project/deepseek-harness"
 else
-  HARNESS_DIR="/home/aaevi/projects/deepseek-harness"
+  HARNESS_DIR="$HOME/projects/deepseek-harness"
 fi
 
-if [[ ! -d "$HARNESS_DIR/packages/client" ]]; then
-  echo "Error: deepseek-harness not found at $HARNESS_DIR (set DSH_HARNESS_DIR to override)" >&2
+if [[ ! -d "$HARNESS_DIR/packages/typert/protocol" || ! -d "$HARNESS_DIR/packages/client" ]]; then
+  echo "build-bundle: deepseek-harness not found at $HARNESS_DIR (set DSH_HARNESS_DIR or DSH_CHECKOUT)" >&2
   exit 1
 fi
+
+if [[ ! -d "$HARNESS_DIR/vendor/cordis/lib" ]]; then
+  echo "build-bundle: deepseek-harness at $HARNESS_DIR has no built artifacts (run 'pnpm install && pnpm run build:artifacts' in $HARNESS_DIR first)" >&2
+  exit 1
+fi
+
+link_pnpm_pkg() {
+  local pkg="$1"
+  local dest="$2"
+  local direct="$HARNESS_DIR/node_modules/$pkg"
+  local resolved=""
+  if [[ -e "$direct" ]]; then
+    resolved="$(realpath "$direct" 2>/dev/null || true)"
+  fi
+  if [[ -z "$resolved" || ! -d "$resolved" ]]; then
+    local hoisted="$HARNESS_DIR/node_modules/.pnpm/node_modules/$pkg"
+    if [[ -e "$hoisted" ]]; then
+      resolved="$(realpath "$hoisted" 2>/dev/null || true)"
+    fi
+  fi
+  if [[ -z "$resolved" || ! -d "$resolved" ]]; then
+    resolved="$(find "$HARNESS_DIR/node_modules/.pnpm" -maxdepth 5 -path "*/node_modules/$pkg" -type d | head -n 1)"
+  fi
+  if [[ -n "$resolved" && -d "$resolved" ]]; then
+    mkdir -p "$(dirname "$dest")"
+    ln -sfn "$resolved" "$dest"
+    return 0
+  fi
+  return 1
+}
 
 setup_local_node_modules() {
   local nm="$REPO_ROOT/node_modules"
@@ -35,55 +69,15 @@ setup_local_node_modules() {
   ln -sfn "$HARNESS_DIR/packages/util/native-command" "$nm/@deepseek-ai/dsh-native-command"
   ln -sfn "$REPO_ROOT" "$nm/@deepseek-ai/dsh-experimental-media-library"
 
-  local pnpm_dir="$HARNESS_DIR/node_modules/.pnpm"
+  for pkg in zod react react-dom tsdown @types/node @types/react @types/react-dom vitest jsdom @testing-library/react @testing-library/dom; do
+    link_pnpm_pkg "$pkg" "$nm/$pkg" || echo "build-bundle: warning: could not locate $pkg in $HARNESS_DIR/node_modules" >&2
+  done
 
-  local zod_pkg
-  zod_pkg="$(find "$pnpm_dir" -maxdepth 4 -path '*/node_modules/zod' -type d | head -n 1)"
-  [[ -n "$zod_pkg" ]] && ln -sfn "$zod_pkg" "$nm/zod"
-
-  local react_pkg
-  react_pkg="$(find "$pnpm_dir" -maxdepth 4 -path '*/node_modules/react' -type d | head -n 1)"
-  [[ -n "$react_pkg" ]] && ln -sfn "$react_pkg" "$nm/react"
-
-  local react_dom_pkg
-  react_dom_pkg="$(find "$pnpm_dir" -maxdepth 4 -path '*/node_modules/react-dom' -type d | head -n 1)"
-  [[ -n "$react_dom_pkg" ]] && ln -sfn "$react_dom_pkg" "$nm/react-dom"
-
-  local tsdown_pkg
-  tsdown_pkg="$(find "$pnpm_dir" -maxdepth 4 -path '*/node_modules/tsdown' -type d | head -n 1)"
-  [[ -n "$tsdown_pkg" ]] && ln -sfn "$tsdown_pkg" "$nm/tsdown"
-
-  local types_node
-  types_node="$(find "$pnpm_dir" -maxdepth 5 -path '*/node_modules/@types/node' -type d | head -n 1)"
-  [[ -n "$types_node" ]] && ln -sfn "$types_node" "$nm/@types/node"
-
-  local types_react
-  types_react="$(find "$pnpm_dir" -maxdepth 5 -path '*/node_modules/@types/react' -type d | head -n 1)"
-  [[ -n "$types_react" ]] && ln -sfn "$types_react" "$nm/@types/react"
-
-  local types_react_dom
-  types_react_dom="$(find "$pnpm_dir" -maxdepth 5 -path '*/node_modules/@types/react-dom' -type d | head -n 1)"
-  [[ -n "$types_react_dom" ]] && ln -sfn "$types_react_dom" "$nm/@types/react-dom"
-
-  local vitest_pkg
-  vitest_pkg="$(realpath "$HARNESS_DIR/node_modules/vitest" 2>/dev/null || true)"
-  [[ -n "$vitest_pkg" && -d "$vitest_pkg" ]] && ln -sfn "$vitest_pkg" "$nm/vitest"
-
-  local jsdom_pkg
-  jsdom_pkg="$(realpath "$HARNESS_DIR/node_modules/jsdom" 2>/dev/null || true)"
-  [[ -n "$jsdom_pkg" && -d "$jsdom_pkg" ]] && ln -sfn "$jsdom_pkg" "$nm/jsdom"
-
-  local tl_react_pkg
-  tl_react_pkg="$(realpath "$HARNESS_DIR/node_modules/@testing-library/react" 2>/dev/null || true)"
-  [[ -n "$tl_react_pkg" && -d "$tl_react_pkg" ]] && ln -sfn "$tl_react_pkg" "$nm/@testing-library/react"
-
-  local tl_dom_pkg
-  tl_dom_pkg="$(realpath "$HARNESS_DIR/node_modules/@testing-library/dom" 2>/dev/null || true)"
-  [[ -n "$tl_dom_pkg" && -d "$tl_dom_pkg" ]] && ln -sfn "$tl_dom_pkg" "$nm/@testing-library/dom"
-
-  if [[ -x "$HARNESS_DIR/node_modules/.bin/vitest" ]]; then
-    ln -sfn "$HARNESS_DIR/node_modules/.bin/vitest" "$nm/.bin/vitest"
-  fi
+  for bin in vitest tsc tsdown oxlint tsgolint; do
+    if [[ -x "$HARNESS_DIR/node_modules/.bin/$bin" ]]; then
+      ln -sfn "$HARNESS_DIR/node_modules/.bin/$bin" "$nm/.bin/$bin"
+    fi
+  done
 }
 
 echo "==> Linking read-only harness dependencies into local node_modules..."
@@ -98,36 +92,51 @@ node --experimental-strip-types "$REPO_ROOT/scripts/generate-typert.ts"
 echo "==> Typechecking and emitting declarations (tsc -b)..."
 "$HARNESS_DIR/node_modules/.bin/tsc" -b .
 
-echo "==> Bundling Host and Client outputs (tsdown)..."
-"$HARNESS_DIR/node_modules/.bin/tsdown"
-rm -f "$REPO_ROOT/lib/typert.host.src.js"
+echo "==> Bundling Host, Typert, and Client outputs (tsdown)..."
+DSH_HARNESS_DIR="$HARNESS_DIR" "$HARNESS_DIR/node_modules/.bin/tsdown"
+rm -f "$REPO_ROOT/lib/"*.src.js
 
 echo "==> Syncing lib/ and locale/ into bundle/..."
 rm -rf "$REPO_ROOT/bundle/lib" "$REPO_ROOT/bundle/locale"
 mkdir -p "$REPO_ROOT/bundle/lib" "$REPO_ROOT/bundle/locale"
 cp -R "$REPO_ROOT/lib/." "$REPO_ROOT/bundle/lib/"
+rm -f \
+  "$REPO_ROOT/bundle/lib/"*.src.js \
+  "$REPO_ROOT/bundle/lib/"tsconfig.*.tsbuildinfo
 cp -R "$REPO_ROOT/locale/." "$REPO_ROOT/bundle/locale/"
 cp "$REPO_ROOT/cordis.patch.yml" "$REPO_ROOT/bundle/cordis.patch.yml"
 
-echo "==> Auditing bundle/lib/index.js and bundle/lib/typert.host.js external imports..."
-node -e '
-  const fs = require("node:fs");
-  for (const file of ["bundle/lib/index.js", "bundle/lib/typert.host.js"]) {
-    const code = fs.readFileSync(file, "utf8");
-    const importRegex = /(?:import|export)\s+(?:[^"\x27]*?\s+from\s+)?["\x27]([^"\x27]+)["\x27]/g;
-    const allowed = new Set(["@deepseek-ai/cordis"]);
-    const disallowed = [];
-    let match;
-    while ((match = importRegex.exec(code)) !== null) {
-      const spec = match[1];
-      if (!spec.startsWith("node:") && !allowed.has(spec)) {
-        disallowed.push(spec);
-      }
-    }
-    if (disallowed.length > 0) {
-      console.error("Disallowed external imports in " + file + ":", disallowed);
+echo "==> Auditing external imports in bundle/lib/*.js (AST via ts.preProcessFile)..."
+HARNESS_DIR="$HARNESS_DIR" node --input-type=module -e '
+  import fs from "node:fs";
+  import path from "node:path";
+  import { createRequire } from "node:module";
+  const require = createRequire(import.meta.url);
+  const ts = require(`${process.env.HARNESS_DIR}/node_modules/typescript`);
+  const libDir = "bundle/lib";
+  const jsFiles = fs.readdirSync(libDir)
+    .filter(name => name.endsWith(".js") && name !== "client.js")
+    .sort()
+    .map(name => path.join(libDir, name));
+  for (const required of ["index.js", "typert.host.js", "typert.remote-client.js"]) {
+    if (!jsFiles.includes(path.join(libDir, required))) {
+      console.error(`Missing expected bundle artifact: ${path.join(libDir, required)}`);
       process.exit(1);
     }
   }
-  console.log("Host bundle import audit passed (only @deepseek-ai/cordis and node:* in index.js and typert.host.js).");
+  for (const file of jsFiles) {
+    const allowed = file === path.join(libDir, "index.js")
+      ? new Set(["@deepseek-ai/cordis"])
+      : new Set();
+    const code = fs.readFileSync(file, "utf8");
+    const { importedFiles } = ts.preProcessFile(code, true, true);
+    const disallowed = importedFiles
+      .map(entry => entry.fileName)
+      .filter(spec => !spec.startsWith("node:") && !spec.startsWith("./") && !allowed.has(spec));
+    if (disallowed.length > 0) {
+      console.error(`Disallowed external imports in ${file}:`, [...new Set(disallowed)]);
+      process.exit(1);
+    }
+  }
+  console.log(`Host/Typert bundle import audit passed (${jsFiles.length} files checked).`);
 '
