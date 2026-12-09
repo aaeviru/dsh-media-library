@@ -15,6 +15,7 @@ elif [[ -d "$HOME/projects/project/deepseek-harness" ]]; then
 else
   HARNESS_DIR="$HOME/projects/deepseek-harness"
 fi
+export DSH_HARNESS_DIR="$HARNESS_DIR"
 
 echo "==> [1/5] Checking git whitespace / formatting hygiene & static lint rules..."
 git diff --check

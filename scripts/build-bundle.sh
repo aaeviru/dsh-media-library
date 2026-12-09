@@ -115,28 +115,41 @@ HARNESS_DIR="$HARNESS_DIR" node --input-type=module -e '
   const ts = require(`${process.env.HARNESS_DIR}/node_modules/typescript`);
   const libDir = "bundle/lib";
   const jsFiles = fs.readdirSync(libDir)
-    .filter(name => name.endsWith(".js") && name !== "client.js")
+    .filter(name => name.endsWith(".js"))
     .sort()
     .map(name => path.join(libDir, name));
-  for (const required of ["index.js", "typert.host.js", "typert.remote-client.js"]) {
+  for (const required of ["index.js", "client.js", "typert.host.js", "typert.remote-client.js"]) {
     if (!jsFiles.includes(path.join(libDir, required))) {
       console.error(`Missing expected bundle artifact: ${path.join(libDir, required)}`);
       process.exit(1);
     }
   }
+  const clientAllowed = new Set([
+    "react",
+    "react/jsx-runtime",
+    "react-dom",
+    "react-dom/client",
+    "zod",
+    "@deepseek-ai/dsh-client-ui-primitives",
+  ]);
   for (const file of jsFiles) {
-    const allowed = file === path.join(libDir, "index.js")
-      ? new Set(["@deepseek-ai/cordis"])
-      : new Set();
+    const isClient = file === path.join(libDir, "client.js");
+    const allowed = isClient
+      ? clientAllowed
+      : file === path.join(libDir, "index.js")
+        ? new Set(["@deepseek-ai/cordis"])
+        : new Set();
     const code = fs.readFileSync(file, "utf8");
     const { importedFiles } = ts.preProcessFile(code, true, true);
     const disallowed = importedFiles
       .map(entry => entry.fileName)
-      .filter(spec => !spec.startsWith("node:") && !spec.startsWith("./") && !allowed.has(spec));
+      .filter(spec => isClient
+        ? !allowed.has(spec)
+        : !spec.startsWith("node:") && !spec.startsWith("./") && !allowed.has(spec));
     if (disallowed.length > 0) {
       console.error(`Disallowed external imports in ${file}:`, [...new Set(disallowed)]);
       process.exit(1);
     }
   }
-  console.log(`Host/Typert bundle import audit passed (${jsFiles.length} files checked).`);
+  console.log(`Bundle import audit passed (${jsFiles.length} files checked, including client.js).`);
 '

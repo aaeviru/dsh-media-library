@@ -60,7 +60,46 @@ afterEach(() => {
 });
 
 describe('SettingsPage component', () => {
-  it('renders live uncRoot in summary when ready and falls back safely otherwise', () => {
+  it('renders live uncRoot and degraded status in summary when Plugins row omits form', async () => {
+    const spikeStatus = vi.fn(async () => ({
+      ok: true as const,
+      value: { activeUncRoot: '//SynologyNAS/MediaLibrary' } as never,
+    }));
+    const getOpsStatus = vi.fn(async () => ({
+      ok: true as const,
+      value: { degradedState: { degraded: false } } as never,
+    }));
+    const { rerender } = render(
+      <SettingsPage view="summary" t={t} mediaLibrary={{ spikeStatus, getOpsStatus }} />,
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByText(en.settingsSummaryWithRoot.replace('{uncRoot}', '//SynologyNAS/MediaLibrary')),
+      ).toBeTruthy();
+    });
+    expect(screen.queryByRole('button', { name: en.settingsSaveBtn })).toBeNull();
+
+    const degradedOps = vi.fn(async () => ({
+      ok: true as const,
+      value: { degradedState: { degraded: true } } as never,
+    }));
+    rerender(<SettingsPage view="summary" t={t} mediaLibrary={{ spikeStatus, getOpsStatus: degradedOps }} />);
+    await waitFor(() => {
+      expect(
+        screen.getByText(en.settingsSummaryDegraded.replace('{uncRoot}', '//SynologyNAS/MediaLibrary')),
+      ).toBeTruthy();
+    });
+
+    const failingSpike = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    rerender(<SettingsPage view="summary" t={t} mediaLibrary={{ spikeStatus: failingSpike, getOpsStatus }} />);
+    await waitFor(() => {
+      expect(screen.getByText(en.settingsSummary)).toBeTruthy();
+    });
+  });
+
+  it('renders live uncRoot in summary when form is ready and falls back safely otherwise', () => {
     const { rerender } = render(<SettingsPage view="summary" t={t} />);
     expect(screen.getByText(en.settingsSummary)).toBeTruthy();
     expect(screen.queryByRole('button', { name: en.settingsSaveBtn })).toBeNull();

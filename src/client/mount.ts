@@ -44,7 +44,7 @@ export function mountMediaLibrary(ctx: Context, mediaLibrary: MediaLibraryNamesp
         name: 'plugins.row.config',
         key: ROW_CONFIG_KEY,
         locale: NS,
-        inject: () => ({ t }),
+        inject: () => ({ t, mediaLibrary }),
       },
       SettingsPage,
     ),
