@@ -22,12 +22,7 @@ type Translate = (key: MediaLibraryKey) => string;
 
 interface SettingsPageProps extends PluginConfigViewProps {
   readonly t: Translate;
-  readonly mediaLibrary?: Pick<MediaLibraryNamespace, 'spikeStatus' | 'getOpsStatus'>;
-}
-
-interface LiveSummaryInfo {
-  readonly activeUncRoot: string;
-  readonly degraded: boolean;
+  readonly mediaLibrary?: Pick<MediaLibraryNamespace, 'spikeStatus'>;
 }
 
 const groupLabelKey = (group: SettingsFieldGroup): MediaLibraryKey => `settingsGroup_${group}`;
@@ -63,7 +58,7 @@ export function SettingsPage({ view, form, t, mediaLibrary }: SettingsPageProps)
   const [revealedSecrets, setRevealedSecrets] = useState<ReadonlySet<SettingsFieldKey>>(() => new Set());
   const [saving, setSaving] = useState(false);
   const [banner, setBanner] = useState<{ readonly text: string; readonly error: boolean }>();
-  const [liveSummary, setLiveSummary] = useState<LiveSummaryInfo>();
+  const [liveUncRoot, setLiveUncRoot] = useState<string>('');
 
   useEffect(() => {
     if (touched.size === 0) {
@@ -76,15 +71,14 @@ export function SettingsPage({ view, form, t, mediaLibrary }: SettingsPageProps)
       return;
     }
     let cancelled = false;
-    void Promise.all([mediaLibrary.spikeStatus(), mediaLibrary.getOpsStatus()])
-      .then(([statusRes, opsRes]) => {
+    void mediaLibrary
+      .spikeStatus()
+      .then((statusRes) => {
         if (cancelled || !statusRes.ok) return;
-        const activeUncRoot = statusRes.value.activeUncRoot.trim();
-        const degraded = opsRes.ok ? opsRes.value.degradedState.degraded : false;
-        setLiveSummary({ activeUncRoot, degraded });
+        setLiveUncRoot(statusRes.value.activeUncRoot.trim());
       })
       .catch(() => {
-        if (!cancelled) setLiveSummary(undefined);
+        if (!cancelled) setLiveUncRoot('');
       });
     return () => {
       cancelled = true;
@@ -100,11 +94,9 @@ export function SettingsPage({ view, form, t, mediaLibrary }: SettingsPageProps)
 
   if (view === 'summary') {
     const formRoot = form?.state.status === 'ready' ? baseline.uncRoot.trim() : '';
-    const uncRoot = formRoot || liveSummary?.activeUncRoot || '';
-    const degraded = liveSummary?.degraded ?? false;
+    const uncRoot = formRoot || liveUncRoot;
     if (uncRoot) {
-      const template = degraded ? t('settingsSummaryDegraded') : t('settingsSummaryWithRoot');
-      return <span>{template.replace('{uncRoot}', () => uncRoot)}</span>;
+      return <span>{t('settingsSummaryWithRoot').replace('{uncRoot}', () => uncRoot)}</span>;
     }
     return <span>{t('settingsSummary')}</span>;
   }
