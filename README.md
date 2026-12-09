@@ -6,12 +6,12 @@ A Windows-first DSH Desktop plugin (`@deepseek-ai/dsh-experimental-media-library
 
 ## Status
 
-**M1–M4 implemented** (current baseline: `v0.7.10`, SQLite schema `v8`).
+**M1–M4 implemented** (current baseline: `v0.7.15`, SQLite schema `v8`).
 
 - **M1 (Host/UNC & Inventory)**: Allowlisted Windows UNC path resolution, native default-app open & Explorer `/select` reveal, and read-only TagStudio SQLite inventory.
 - **M2 (Migration, Search & Open)**: Lossless read-only import from TagStudio `ts_library.sqlite` (SHA-256 verified unchanged), local SQLite schema migrations, keyset-paginated search by tag/alias, catalog number (exact/prefix), date range, and keyword, plus context-menu/keyboard native actions.
 - **M3 (Tag Management & Operations)**: Tag create/rename/alias/archive/restore, batch tagging, previewed transactional tag merge, audit logging, online SQLite backups with retention & optional NAS archive copy, read-only degraded mode, and portable JSON/CSV export.
-- **M4 (Recoverable Ingestion & Performer Rules)**: Async staging folder scan, metadata lookup (`FC2CMADB` / `FC2PPVDB`), human review gate, deterministic performer alias rules & review queue, responsive non-blocking Host execution, process-wide move/reconcile serialization, default-off EXDEV copying (`allowCrossDeviceCopy: false`), bounded 3x1 MiB existing-target quick check, and crash recovery.
+- **M4 (Recoverable Ingestion, Metadata Backfill & Performer Rules)**: Async staging folder scan, metadata lookup (`FC2CMADB` / `FC2PPVDB` / `av-wiki.net`), human review gate, additive Metadata Backfill for existing indexed media, library file move & `.trash` soft-delete, deterministic performer alias rules & review queue, responsive non-blocking Host execution, process-wide move/reconcile serialization, default-off EXDEV copying (`allowCrossDeviceCopy: false`), bounded 3x1 MiB existing-target quick check, and crash recovery.
 
 > **Scope boundaries**: No embedded video playback, transcoding, thumbnails, Synology Photos integration, or direct SQLite writes over SMB.
 
@@ -40,7 +40,7 @@ DSH Host (single trusted boundary & sole SQLite writer)
 
 `dsh-media-library` normalizes all paths (UNC roots, relative paths, and staging paths) to forward slashes `/` via `normalizePath(...parts)` (accepting Windows `\` separators on input, preserving original case, and preserving raw non-blank segment spaces).
 
-> **Windows >260-character limitation**: Win32 verbatim extended-length paths (`\\?\UNC\...`) do not accept forward slashes `/` when Windows `LongPathsEnabled` is disabled (`\\?\UNC\...` inputs are normalized to `//server/share/...`). To use paths longer than 260 characters on Windows, enable `LongPathsEnabled` in Windows (or keep media paths within 260 characters).
+> **Windows >260-character limitation**: Win32 verbatim extended-length paths (`\\?\UNC\...`) do not accept forward slashes `/`, and `normalizePath` normalizes `\\?\UNC\...` inputs to `//server/share/...`. Enabling Windows `LongPathsEnabled` only lifts `MAX_PATH` on supported Win32 APIs for long-path-aware applications; Explorer and external players may still fail on paths longer than 260 characters. Keep media paths within 260 characters on Windows for reliable open/reveal behavior.
 
 ## Configuration
 
@@ -50,11 +50,20 @@ Key plugin settings (`src/config.ts`):
 |---|---|---|
 | `uncRoot` | `//NAS/MediaTest` | Canonical UNC root for the NAS media share (e.g. `//SynologyNAS/Media`; `\\SynologyNAS\Media` input is normalized to `/`). |
 | `dataDir` | `media-library` | Local subdirectory under `%DSH_HOME%` for `library.sqlite3` and `backups/`. |
+| `probeTimeoutMs` | `5000` | Maximum milliseconds to probe NAS file reachability before launching native opener (`min: 100`). |
 | `stagingDir` | `""` | Staging folder for pending videos (defaults to `<uncRoot>/temp` when empty). Keep on the same SMB share as `uncRoot` for instant rename. |
 | `ingestionTargetSubdir` | `ingested` | Target subdirectory under `uncRoot` where approved files are moved. |
+| `ingestionAutoDateSubdir` | `true` | Automatically archive ingested files into `YYYY/MM` subdirectories from `media_date` (falls back to current year/month). |
 | `allowCrossDeviceCopy` | `false` | Allow verified copy+SHA-256 fallback only when `rename` returns `EXDEV`. Disabled by default to prevent silent multi-GB transfers. |
+| `cmadbBaseUrl` | `https://fc2cmadb.com` | Primary FC2 metadata provider base URL. |
+| `ppvdbBaseUrl` | `https://fc2ppvdb.com` | Fallback FC2 metadata provider base URL. |
+| `avWikiBaseUrl` | `https://av-wiki.net` | Metadata provider base URL for standard maker product codes. |
+| `cmadbCookie` | `""` | Optional Cookie header for `cmadbBaseUrl`. |
+| `ppvdbCookie` | `""` | Optional Cookie header for `ppvdbBaseUrl`. |
 | `nasBackupDir` | `""` | Optional NAS archive folder where verified local SQLite backups are copied. |
 | `autoDailyBackup` | `true` | Create at most one verified backup per 24h when writes/imports occurred. |
+| `backupRetentionCount` | `14` | Number of recent `library-backup-*.sqlite3` files to retain (`1`–`100`). |
+| `preMigrateRetentionCount` | `5` | Number of recent `pre-migrate-*.sqlite3` backups to retain (`1`–`50`). |
 | `tagstudioCopyPath` | `""` | Optional local path to a read-only TagStudio `ts_library.sqlite` copy for one-click import. |
 
 ## Development, Verification & Packaging
