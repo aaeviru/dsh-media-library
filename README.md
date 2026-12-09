@@ -40,7 +40,7 @@ DSH Host (single trusted boundary & sole SQLite writer)
 
 `dsh-media-library` normalizes all paths (UNC roots, relative paths, and staging paths) to forward slashes `/` via `normalizePath(...parts)` (accepting Windows `\` separators on input, preserving original case, and preserving raw non-blank segment spaces).
 
-> **Windows >260-character limitation**: Win32 verbatim extended-length paths (`\\?\UNC\...`) do not accept forward slashes `/` when Windows `LongPathsEnabled` is disabled (`\\?\UNC\...` inputs are normalized to `//server/share/...`). To use paths longer than 260 characters on Windows, enable `LongPathsEnabled` in Windows (or keep media paths within 260 characters).
+> **Windows >260-character limitation**: Win32 verbatim extended-length paths (`\\?\UNC\...`) do not accept forward slashes `/`, and `normalizePath` normalizes `\\?\UNC\...` inputs to `//server/share/...`. Enabling Windows `LongPathsEnabled` only lifts `MAX_PATH` on supported Win32 APIs for long-path-aware applications; Explorer and external players may still fail on paths longer than 260 characters. Keep media paths within 260 characters on Windows for reliable open/reveal behavior.
 
 ## Configuration
 

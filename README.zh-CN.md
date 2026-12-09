@@ -40,7 +40,7 @@ DSH Host（唯一可信边界 & 唯一 SQLite 写入者）
 
 `dsh-media-library` 通过 `normalizePath(...parts)` 将所有路径（UNC 根目录、相对路径与暂存路径）统一规范为正斜杠 `/`（输入兼容 Windows 反斜杠 `\`，保留原始大小写及非空白路径段中的空格）。
 
-> **Windows 超过 260 字符路径限制**：当 Windows 未开启 `LongPathsEnabled` 时，Win32 扩展长度路径（`\\?\UNC\...`）不接受正斜杠 `/`（输入中的 `\\?\UNC\...` 会规范化为 `//server/share/...`）。若需在 Windows 上使用超过 260 字符的路径，请在系统中启用 `LongPathsEnabled`（或将媒体路径保持在 260 字符以内）。
+> **Windows 超过 260 字符路径限制**：Win32 扩展长度路径（`\\?\UNC\...`）不接受正斜杠 `/`，且 `normalizePath` 会将 `\\?\UNC\...` 规范化为 `//server/share/...`。即使在 Windows 中启用 `LongPathsEnabled`，也仅对声明支持长路径的应用及受支持 Win32 API 生效，Explorer 或外部播放器仍可能无法打开/定位超长路径。为保证 Windows 上可靠打开与定位，请将媒体路径保持在 260 字符以内。
 
 ## 主要配置项
 
