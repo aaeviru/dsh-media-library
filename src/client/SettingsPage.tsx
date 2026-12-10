@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-manager/client';
 import type { MediaLibraryKey } from './locales.ts';
+import type { MediaLibraryNamespace } from './namespace.ts';
 import { Button, cx } from './ui/primitives.ts';
 import {
   SETTINGS_FIELDS,
@@ -21,6 +22,7 @@ type Translate = (key: MediaLibraryKey) => string;
 
 interface SettingsPageProps extends PluginConfigViewProps {
   readonly t: Translate;
+  readonly mediaLibrary?: Pick<MediaLibraryNamespace, 'spikeStatus'>;
 }
 
 const groupLabelKey = (group: SettingsFieldGroup): MediaLibraryKey => `settingsGroup_${group}`;
@@ -40,7 +42,7 @@ function resolveValidationMessage(
   return t(`settingsErr_${code}`);
 }
 
-export function SettingsPage({ view, form, t }: SettingsPageProps) {
+export function SettingsPage({ view, form, t, mediaLibrary }: SettingsPageProps) {
   const idPrefix = useId();
   const valueRecord = form?.state.value;
   const baseRecord = useMemo(() => asSettingsRecord(form?.state.base), [form?.state.base]);
@@ -56,12 +58,32 @@ export function SettingsPage({ view, form, t }: SettingsPageProps) {
   const [revealedSecrets, setRevealedSecrets] = useState<ReadonlySet<SettingsFieldKey>>(() => new Set());
   const [saving, setSaving] = useState(false);
   const [banner, setBanner] = useState<{ readonly text: string; readonly error: boolean }>();
+  const [liveUncRoot, setLiveUncRoot] = useState<string>('');
 
   useEffect(() => {
     if (touched.size === 0) {
       setDraft(baseline);
     }
   }, [baseline, touched.size]);
+
+  useEffect(() => {
+    if (view !== 'summary' || !mediaLibrary) {
+      return;
+    }
+    let cancelled = false;
+    void mediaLibrary
+      .spikeStatus()
+      .then((statusRes) => {
+        if (cancelled || !statusRes.ok) return;
+        setLiveUncRoot(statusRes.value.activeUncRoot.trim());
+      })
+      .catch(() => {
+        if (!cancelled) setLiveUncRoot('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [view, mediaLibrary]);
 
   const errors = useMemo(() => validateSettingsDraft(draft), [draft]);
   const hasErrors = Object.keys(errors).length > 0;
@@ -71,6 +93,11 @@ export function SettingsPage({ view, form, t }: SettingsPageProps) {
   );
 
   if (view === 'summary') {
+    const formRoot = form?.state.status === 'ready' ? baseline.uncRoot.trim() : '';
+    const uncRoot = formRoot || liveUncRoot;
+    if (uncRoot) {
+      return <span>{t('settingsSummaryWithRoot').replace('{uncRoot}', () => uncRoot)}</span>;
+    }
     return <span>{t('settingsSummary')}</span>;
   }
 

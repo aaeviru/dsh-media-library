@@ -1,6 +1,29 @@
 {
-  "extends": "/home/aaevi/projects/project/deepseek-harness/tsconfig.base.client.json",
   "compilerOptions": {
+    "target": "es2024",
+    "lib": ["ES2024", "DOM", "DOM.Iterable", "ESNext.Disposable"],
+    "jsx": "react-jsx",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "declaration": true,
+    "sourceMap": true,
+    "declarationMap": true,
+    "composite": true,
+    "incremental": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
+    "verbatimModuleSyntax": false,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "types": [],
+    "typeRoots": ["./node_modules/@types"],
     "rootDir": "src",
     "outDir": "lib/types",
     "tsBuildInfoFile": "lib/tsconfig.client.tsbuildinfo"
@@ -9,37 +32,5 @@
     "src/client",
     "src/paths.ts",
     "src/types.ts"
-  ],
-  "references": [
-    {
-      "path": "/home/aaevi/projects/project/deepseek-harness/packages/client/ui-plugin-manager/tsconfig.client.json"
-    },
-    {
-      "path": "/home/aaevi/projects/project/deepseek-harness/vendor/cordis"
-    },
-    {
-      "path": "/home/aaevi/projects/project/deepseek-harness/packages/client/ui-renderer"
-    },
-    {
-      "path": "/home/aaevi/projects/project/deepseek-harness/packages/client/ui-slots"
-    },
-    {
-      "path": "/home/aaevi/projects/project/deepseek-harness/packages/client/locale/tsconfig.client.json"
-    },
-    {
-      "path": "/home/aaevi/projects/project/deepseek-harness/packages/client/ui-layout"
-    },
-    {
-      "path": "/home/aaevi/projects/project/deepseek-harness/packages/client/ui-sidebar"
-    },
-    {
-      "path": "/home/aaevi/projects/project/deepseek-harness/packages/client/ui-primitives"
-    },
-    {
-      "path": "/home/aaevi/projects/project/deepseek-harness/packages/api/remotes/tsconfig.client.json"
-    },
-    {
-      "path": "/home/aaevi/projects/project/deepseek-harness/packages/typert/protocol"
-    }
   ]
 }

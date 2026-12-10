@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { normalizePath } from '../../src/paths.ts';
 import {
   DEFAULT_M1_ROOT_ID,
@@ -348,15 +349,28 @@ describe('MediaLibrarySpikeService Open, Reveal & Error Semantics (B2, B3, B4, B
     assert.equal(res.code, 'FILE_NOT_FOUND');
   });
 
-  it('produces a self-contained bundle/lib/typert.host.js manifest validated by @deepseek-ai/dsh-typert-loader', async () => {
-    const { TYPERT } = await import('../../bundle/lib/typert.host.js');
-    const harnessDir =
-      process.env.DSH_HARNESS_DIR ??
-      (fs.existsSync('/home/aaevi/projects/project/deepseek-harness')
-        ? '/home/aaevi/projects/project/deepseek-harness'
-        : '/home/aaevi/projects/deepseek-harness');
+  it('produces self-contained bundle/lib/typert.{host,remote-client}.js manifests matching @Remote methods 1:1', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '../..');
+    const harnessCandidates = [
+      process.env.DSH_HARNESS_DIR,
+      process.env.DSH_CHECKOUT,
+      path.resolve(repoRoot, '../deepseek-harness'),
+      path.join(os.homedir(), 'projects/project/deepseek-harness'),
+      path.join(os.homedir(), 'projects/deepseek-harness'),
+    ].filter((candidate): candidate is string => Boolean(candidate));
+    const harnessDir = harnessCandidates.find((dir) =>
+      fs.existsSync(path.join(dir, 'packages/typert/loader/src/index.ts')),
+    );
+    assert.ok(
+      harnessDir,
+      `deepseek-harness not found (set DSH_HARNESS_DIR or DSH_CHECKOUT); checked: ${harnessCandidates.join(', ')}`,
+    );
+
+    const { TYPERT } = await import(
+      pathToFileURL(path.join(repoRoot, 'bundle/lib/typert.host.js')).href
+    );
     const { validateTypertManifest } = await import(
-      `${harnessDir}/packages/typert/loader/src/index.ts`
+      pathToFileURL(path.join(harnessDir, 'packages/typert/loader/src/index.ts')).href
     );
     const validated = validateTypertManifest(
       '@deepseek-ai/dsh-experimental-media-library',
@@ -364,22 +378,32 @@ describe('MediaLibrarySpikeService Open, Reveal & Error Semantics (B2, B3, B4, B
     );
     assert.equal(validated.package, '@deepseek-ai/dsh-experimental-media-library');
     assert.equal(validated.face, 'host');
-    assert.equal(validated.invocations.length, 41);
-    const manifest = TYPERT as {
-      invocations: Array<{
-        parameters?: Array<{
-          codec?: { create?: () => unknown };
-          strictCodec?: { create?: () => unknown };
-        }>;
-        result?: { create?: () => unknown };
-      }>;
-    };
-    for (const inv of manifest.invocations) {
+
+    const remoteSource = fs.readFileSync(path.join(repoRoot, 'src/remote.ts'), 'utf8');
+    const declaredMethods = [...remoteSource.matchAll(/@Remote\(['"]([^'"]+)['"]\)/g)]
+      .map((match) => `@deepseek-ai/dsh-experimental-media-library#mediaLibrary/${match[1]}`)
+      .sort();
+    assert.equal(declaredMethods.length, 41);
+
+    const hostMethods = validated.invocations
+      .map((inv: { id: string }) => inv.id)
+      .sort();
+    assert.deepEqual(hostMethods, declaredMethods);
+
+    for (const inv of validated.invocations) {
       for (const param of inv.parameters ?? []) {
         if (param?.codec?.create) assert.ok(param.codec.create());
         if (param?.strictCodec?.create) assert.ok(param.strictCodec.create());
       }
       if (inv.result?.create) assert.ok(inv.result.create());
     }
+
+    const { TYPERT_REMOTE } = await import(
+      pathToFileURL(path.join(repoRoot, 'bundle/lib/typert.remote-client.js')).href
+    );
+    const clientMethods = TYPERT_REMOTE.descriptors
+      .map((inv: { id: string }) => inv.id)
+      .sort();
+    assert.deepEqual(clientMethods, declaredMethods);
   });
 });
