@@ -211,11 +211,19 @@ export default TYPERT_REMOTE
 `;
 }
 
+// Matches @deepseek-ai/dsh-typert-generator (emitter.ts) and origin/main:
+// TYPERT is an untyped host face manifest validated at runtime by validateTypertManifest(pkg, unknown);
+// the typed TypertRemoteInfo<...> export lives in lib/typert.remote-client.d.ts.
+const HOST_DTS = `${HEADER}
+
+export declare const TYPERT: unknown
+`;
+
 const sourceLocationsJson = JSON.stringify(scanRemoteSourceLocations());
 
 fs.mkdirSync(LIB_DIR, { recursive: true });
 fs.writeFileSync(path.join(LIB_DIR, 'typert.host.src.js'), generateRuntimeSource('host', sourceLocationsJson), 'utf8');
-fs.writeFileSync(path.join(LIB_DIR, 'typert.host.d.ts'), `${HEADER}\n\nexport declare const TYPERT: unknown\n`, 'utf8');
+fs.writeFileSync(path.join(LIB_DIR, 'typert.host.d.ts'), HOST_DTS, 'utf8');
 fs.writeFileSync(
   path.join(LIB_DIR, 'typert.remote-client.src.js'),
   generateRuntimeSource('remote-client', sourceLocationsJson),

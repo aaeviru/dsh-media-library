@@ -319,5 +319,12 @@ describe('Single-source Zod v4 RPC contract (Issue #108)', () => {
         : never;
     const keysMatch: KeysMatch = true;
     assert.equal(keysMatch, true);
+
+    // Generated .d.ts parity with @deepseek-ai/dsh-typert-generator:
+    // host face emits `TYPERT: unknown`, remote-client face emits typed `TypertRemoteInfo<...>`.
+    const hostDts = fs.readFileSync(path.join(REPO_ROOT, 'bundle/lib/typert.host.d.ts'), 'utf8');
+    const remoteClientDts = fs.readFileSync(path.join(REPO_ROOT, 'bundle/lib/typert.remote-client.d.ts'), 'utf8');
+    assert.match(hostDts, /export declare const TYPERT: unknown/);
+    assert.match(remoteClientDts, /export declare const TYPERT_REMOTE: TypertRemoteInfo</);
   });
 });
