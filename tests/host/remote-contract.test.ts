@@ -134,14 +134,23 @@ describe('Single-source Zod v4 RPC contract (Issue #108)', () => {
       assert.ok(inv.result.create(), `${inv.id} result.create() must return a Zod schema`);
       assert.equal(inv.result.jsonSchemaError, undefined, `${inv.id} result must not have jsonSchemaError`);
       assert.ok(inv.result.jsonSchema, `${inv.id} host result must project jsonSchema`);
-      assert.equal('$schema' in inv.result.jsonSchema, false, `${inv.id} result jsonSchema must strip $schema`);
+      const resultJson = JSON.stringify(inv.result.jsonSchema);
+      assert.equal(resultJson.includes('"$schema"'), false, `${inv.id} result jsonSchema must strip $schema`);
+      assert.equal(resultJson.includes('"readOnly"'), false, `${inv.id} result jsonSchema must strip readOnly`);
+      assert.equal(
+        resultJson.includes('"additionalProperties":false'),
+        false,
+        `${inv.id} result jsonSchema must not inject additionalProperties: false (use io: 'input')`,
+      );
 
       for (const param of inv.parameters) {
         assert.ok(param.codec.create(), `${inv.id}.${param.name} codec.create() must return a Zod schema`);
         assert.ok(param.strictCodec?.create(), `${inv.id}.${param.name} strictCodec.create() must return a Zod schema`);
         assert.equal(param.codec.jsonSchemaError, undefined, `${inv.id}.${param.name} must not have jsonSchemaError`);
         assert.ok(param.codec.jsonSchema, `${inv.id}.${param.name} must project jsonSchema`);
-        assert.equal('$schema' in param.codec.jsonSchema, false, `${inv.id}.${param.name} must strip $schema`);
+        const paramJson = JSON.stringify(param.codec.jsonSchema);
+        assert.equal(paramJson.includes('"$schema"'), false, `${inv.id}.${param.name} must strip $schema`);
+        assert.equal(paramJson.includes('"readOnly"'), false, `${inv.id}.${param.name} must strip readOnly`);
       }
 
       const endpoint = `mediaLibrary/${inv.method}`;
@@ -194,6 +203,54 @@ describe('Single-source Zod v4 RPC contract (Issue #108)', () => {
     }
 
     // 3. Strict input schemas reject unknown raw path keys on moveMedia, deleteMedia, fetchBackfillMetadata, applyMediaBackfill
+    //    AND project `additionalProperties: false`, while non-strict input objects do NOT inject `additionalProperties: false`.
+    const strictInputMethods: readonly MediaLibraryRemoteMethodName[] = [
+      'moveMedia',
+      'deleteMedia',
+      'fetchBackfillMetadata',
+      'applyMediaBackfill',
+    ];
+    for (const methodName of strictInputMethods) {
+      const codec = TYPERT_REMOTE.methods[`mediaLibrary/${methodName}`]?.parameters[0]?.codec;
+      assert.ok(codec && codec.mode === 'strict', `${methodName} must use a strict codec`);
+      const paramSchema = codec.jsonSchema as { additionalProperties?: unknown } | undefined;
+      assert.equal(
+        paramSchema?.additionalProperties,
+        false,
+        `${methodName} strict input JSON Schema must preserve additionalProperties: false`,
+      );
+    }
+
+    const nonStrictInputMethods: readonly MediaLibraryRemoteMethodName[] = [
+      'listTags',
+      'searchMedia',
+      'createTag',
+      'reviewIngestion',
+      'upsertPerformerAlias',
+    ];
+    for (const methodName of nonStrictInputMethods) {
+      const codec = TYPERT_REMOTE.methods[`mediaLibrary/${methodName}`]?.parameters[0]?.codec;
+      assert.ok(codec && codec.mode === 'strict', `${methodName} must use a strict codec`);
+      const paramSchema = codec.jsonSchema as { additionalProperties?: unknown } | undefined;
+      assert.notEqual(
+        paramSchema?.additionalProperties,
+        false,
+        `${methodName} non-strict input JSON Schema must not inject additionalProperties: false`,
+      );
+    }
+
+    const applyCodec = TYPERT_REMOTE.methods['mediaLibrary/applyMediaBackfill']?.parameters[0]?.codec;
+    assert.ok(applyCodec && applyCodec.mode === 'strict');
+    const decisionBranches = (
+      applyCodec.jsonSchema as {
+        properties?: { performerDecisions?: { items?: { anyOf?: Array<{ additionalProperties?: unknown }> } } };
+      }
+    )?.properties?.performerDecisions?.items?.anyOf;
+    assert.equal(decisionBranches?.length, 4);
+    for (const branch of decisionBranches ?? []) {
+      assert.equal(branch.additionalProperties, false);
+    }
+
     const fetchBackfillParam = TYPERT_REMOTE.methods['mediaLibrary/fetchBackfillMetadata']?.input().create() as unknown as Parseable;
     assert.equal(fetchBackfillParam.safeParse({ input: { mediaId: '1' } }).success, true);
     assert.equal(fetchBackfillParam.safeParse({ input: { mediaId: '1', uncPath: '\\\\NAS\\Share\\a.mp4' } }).success, false);
