@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { Config } from './config.ts';
+import type { MediaLibraryRemoteServiceShape } from './contracts/remote.ts';
 import { MediaLibrarySpikeService } from './spike-service.ts';
 import type {
   AliasInput,
@@ -436,3 +437,6 @@ export class MediaLibraryRemote extends TypertRemoteService {
     return this.spikeService.applyMediaBackfill(input);
   }
 }
+
+type AssertImplementsContract<T extends MediaLibraryRemoteServiceShape> = T;
+export type MediaLibraryRemoteContractParity = AssertImplementsContract<MediaLibraryRemote>;
