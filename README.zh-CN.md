@@ -6,7 +6,7 @@
 
 ## 当前状态
 
-**M1–M4 已全部实现**（当前基线：`v0.7.15`，SQLite Schema `v8`）。
+**M1–M4 已全部实现**（当前基线：`v0.8.0`，DSH `>=0.3.0-rc.1 <0.4.0`，SQLite Schema `v8`）。
 
 - **M1（Host / UNC 边界与盘点）**：白名单 Windows UNC 路径安全解析、原生默认应用打开（如 PotPlayer）与 Explorer `/select` 定位、TagStudio 只读数据库盘点。
 - **M2（只读迁移、搜索与打开）**：从 TagStudio `ts_library.sqlite` 无损只读导入（导入前后校验源库 SHA-256 不变）、版本化 SQLite 迁移、支持标签/别名（多标签交集）、番号（精确/前缀）、日期范围与关键词的 keyset 分页搜索，以及右键菜单/快捷键原生打开与定位。

@@ -5,7 +5,7 @@ This plugin runs inside DSH Web / Desktop. Follow DSH's styling ownership (`deep
 ## 1. Styling & Theming Rules
 - **CSS Modules + `--dsw-*` tokens only**: Place component styles in `*.module.css` (compiled by `tsdown.client.ts` via `lightningcss`) and consume semantic `--dsw-alias-*` / `--dsw-specific-*` / `--dsw-elevation-*` tokens so light and dark themes work automatically.
 - **No literal colors**: Never write `#hex`, `rgb()`, or `rgba()` colors in `src/client/*.tsx` or `src/client/*.module.css` (enforced by `scripts/verify.sh`).
-- **No third-party UI libraries or Tailwind**: Do not add Radix UI, Tailwind, shadcn/ui, or external CSS frameworks. Reuse `@deepseek-ai/dsh-client-ui-primitives` (shared via DSH `PLATFORM_MODULES` at zero plugin bundle cost) through `src/client/ui/primitives.ts`.
+- **No third-party UI libraries or Tailwind**: Do not add Radix UI, Tailwind, shadcn/ui, or external CSS frameworks. Reuse `@deepseek-ai/dsh-client-ui-primitives/client` (shared via DSH `PLATFORM_MODULES` at zero plugin bundle cost) through `src/client/ui/primitives.ts`.
 - **Hover safety**: Gate `:hover` styles inside `@media (hover: hover)` so touch/hybrid devices stay clean.
 - **Inline styles**: Reserve React `style={{ ... }}` strictly for dynamic runtime geometry (e.g., floating context-menu `top`/`left` coordinates).
 

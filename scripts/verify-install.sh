@@ -81,8 +81,9 @@ if [[ -n "$POLLUTION" ]]; then
   exit 1
 fi
 
-echo "verify-install: providing the Host peer @deepseek-ai/cordis"
-(cd "$CHECKOUT" && node --import tsx/esm apps/cli/src/bin.ts plugin --profile verify add @deepseek-ai/cordis@~4.1.0 >/dev/null)
+CORDIS_PEER="$(node -p "require('$ROOT/bundle/package.json').peerDependencies['@deepseek-ai/cordis']")"
+echo "verify-install: providing the Host peer @deepseek-ai/cordis@${CORDIS_PEER}"
+(cd "$CHECKOUT" && node --import tsx/esm apps/cli/src/bin.ts plugin --profile verify add "@deepseek-ai/cordis@${CORDIS_PEER}" >/dev/null)
 
 echo "verify-install: importing $PACKAGE, $PACKAGE/typert, and $PACKAGE/remote from the profile"
 (cd "$PROFILE" && node -e "

@@ -10,10 +10,14 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 if [[ -n "${DSH_HARNESS_DIR:-}" ]]; then
   HARNESS_DIR="${DSH_HARNESS_DIR}"
-elif [[ -d "/home/aaevi/projects/project/deepseek-harness" ]]; then
-  HARNESS_DIR="/home/aaevi/projects/project/deepseek-harness"
+elif [[ -n "${DSH_CHECKOUT:-}" ]]; then
+  HARNESS_DIR="${DSH_CHECKOUT}"
+elif [[ -d "$REPO_ROOT/../deepseek-harness" ]]; then
+  HARNESS_DIR="$(cd -- "$REPO_ROOT/../deepseek-harness" && pwd)"
+elif [[ -d "$HOME/projects/project/deepseek-harness" ]]; then
+  HARNESS_DIR="$HOME/projects/project/deepseek-harness"
 else
-  HARNESS_DIR="/home/aaevi/projects/deepseek-harness"
+  HARNESS_DIR="$HOME/projects/deepseek-harness"
 fi
 VERSION="$(node -p "require('$REPO_ROOT/bundle/package.json').version")"
 SHORT_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
@@ -533,9 +537,9 @@ try {
 
   // Issue #42 B1/B2/B4: verify plugin CSS Modules injected, compact BatchTagBar when 0 selected, and no hardcoded #1e1e22
   const hasPluginCss = await page.evaluate(() =>
-    document.querySelectorAll("style[data-plugin-css]").length > 0
+    document.querySelectorAll("style[data-plugin=\"@deepseek-ai/dsh-experimental-media-library\"][data-path]").length > 0
   );
-  assert.equal(hasPluginCss, true, "Expected tsdown CSS Modules <style data-plugin-css> to be injected");
+  assert.equal(hasPluginCss, true, "Expected tsdown CSS Modules <style data-plugin data-path> to be injected");
   await page.waitForSelector("[data-testid=\"batch-tag-bar-compact\"]");
 
   await page.click("[data-testid=\"search-reset-btn\"]");

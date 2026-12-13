@@ -1,6 +1,6 @@
 {
   "name": "@deepseek-ai/dsh-experimental-media-library",
-  "version": "0.7.15",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "main": "lib/index.js",
@@ -31,7 +31,7 @@
   },
   "dependencies": {},
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0"
+    "@deepseek-ai/cordis": "~4.2.0"
   },
   "dsh": {
     "bundle": {
@@ -49,6 +49,6 @@
     "cordis.patch.yml"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.2.3"
+    "dsh": ">=0.3.0-rc.1 <0.4.0"
   }
 }
