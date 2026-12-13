@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
-import { snapshotFileFingerprint } from '../inventory/tagstudio-inventory.ts'
+import { snapshotFileFingerprint } from '../fs-safe-ops.ts'
 import {
   type DatabaseHealthCheckResult,
   isNetworkSharePath,

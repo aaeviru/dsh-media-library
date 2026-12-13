@@ -4,6 +4,38 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { normalizePath } from './paths.ts';
 
+export interface FileFingerprint {
+  readonly path: string;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly mtimeIso: string;
+  readonly sha256: string;
+  readonly hasWalFile: boolean;
+  readonly hasShmFile: boolean;
+}
+
+/**
+ * Compute SHA-256, size, mtime, and companion WAL/SHM presence for a database file.
+ */
+export function snapshotFileFingerprint(filePath: string): FileFingerprint {
+  const resolved = path.resolve(filePath);
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) {
+    throw new Error(`Expected regular file at ${resolved}`);
+  }
+  const buffer = fs.readFileSync(resolved);
+  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  return {
+    path: resolved,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    mtimeIso: stat.mtime.toISOString(),
+    sha256,
+    hasWalFile: fs.existsSync(`${resolved}-wal`),
+    hasShmFile: fs.existsSync(`${resolved}-shm`),
+  };
+}
+
 /** Async production I/O; synchronous fixture adapters remain supported. */
 export interface IngestionFileOps {
   exists(filePath: string): boolean | Promise<boolean>;

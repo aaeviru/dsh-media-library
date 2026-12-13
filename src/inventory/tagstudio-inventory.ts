@@ -1,35 +1,33 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { normalizePath } from '../paths.ts'
 import {
+  extractCatalogNumber,
+  extractIsoDate,
   IGNORED_CATALOG_PREFIXES,
-  normalizeTagName,
   parseFc2Code,
   parseStandardProductCode,
   resolveMetadataLookupRoute,
   UNCENSORED_STUDIO_PREFIXES,
   UNCENSORED_STUDIO_REGEX,
-} from '../types.ts'
+} from '../domain/catalog-codes.ts'
+import { normalizeTagName as normalizeLookupKey } from '../domain/normalize.ts'
+import { type FileFingerprint, snapshotFileFingerprint } from '../fs-safe-ops.ts'
+import { normalizePath } from '../paths.ts'
 
 export {
+  extractCatalogNumber,
+  extractIsoDate,
+  type FileFingerprint,
   IGNORED_CATALOG_PREFIXES,
+  normalizeLookupKey,
   parseFc2Code,
   parseStandardProductCode,
   resolveMetadataLookupRoute,
+  snapshotFileFingerprint,
   UNCENSORED_STUDIO_PREFIXES,
   UNCENSORED_STUDIO_REGEX,
-}
-
-export interface FileFingerprint {
-  readonly path: string
-  readonly size: number
-  readonly mtimeMs: number
-  readonly mtimeIso: string
-  readonly sha256: string
-  readonly hasWalFile: boolean
-  readonly hasShmFile: boolean
 }
 
 export interface DbVersionInfo {
@@ -238,28 +236,6 @@ export interface TagStudioInventoryReport {
 }
 
 /**
- * Compute SHA-256, size, mtime, and companion WAL/SHM presence for a database file.
- */
-export function snapshotFileFingerprint(filePath: string): FileFingerprint {
-  const resolved = path.resolve(filePath)
-  const stat = statSync(resolved)
-  if (!stat.isFile()) {
-    throw new Error(`Expected regular file at ${resolved}`)
-  }
-  const buffer = readFileSync(resolved)
-  const sha256 = createHash('sha256').update(buffer).digest('hex')
-  return {
-    path: resolved,
-    size: stat.size,
-    mtimeMs: stat.mtimeMs,
-    mtimeIso: stat.mtime.toISOString(),
-    sha256,
-    hasWalFile: existsSync(`${resolved}-wal`),
-    hasShmFile: existsSync(`${resolved}-shm`),
-  }
-}
-
-/**
  * Execute a callback against a strictly read-only SQLite connection and assert
  * byte-for-byte + metadata immutability before and after.
  */
@@ -286,90 +262,6 @@ export function withReadOnlySqlite<T>(
     )
   }
   return { result, before, after }
-}
-
-/**
- * Normalize tag or alias string for case-folded uniqueness/lookup comparison.
- */
-export function normalizeLookupKey(value: string): string {
-  return normalizeTagName(value)
-}
-
-/**
- * Extract and normalize a catalog number candidate:
- * - Standard & MGS/Sirouto hyphenated codes: `ABC-123`, `300MAAN-341`, `T28-513`, `T-28634`, `MBR-AA024`
- * - FC2 codes with or without PPV: `FC2-PPV-1234567`, `FC2-1476760` -> `FC2-PPV-<digits>`
- * - Date-indexed uncensored codes: `061315_01-10mu`, `052615_086-1pon`, `052215_221-caribpr`
- * Returns null if no recognizable catalog number pattern is present.
- */
-const FC2_REGEX = /(?<![A-Za-z0-9])FC2[\s-_]*(?:PPV[\s-_]*)?(\d{5,8})(?![A-Za-z0-9])/i
-const NORMALIZED_UNCENSORED_STUDIO_REGEX =
-  /(?<![A-Za-z0-9])(1pon(?:do)?|10mu(?:sume)?|carib(?:pr)?|pacopacomama)[-_](\d{6}[_-]\d{2,4})(?![A-Za-z0-9])/i
-const STANDARD_CATALOG_REGEX =
-  /(?<![A-Za-z0-9])(\d{0,3}[A-Za-z]{1,6}\d{0,2})[-_]([A-Za-z]{0,2}\d{2,6})([A-Za-z])?(?![A-Za-z0-9])/gi
-
-export function extractCatalogNumber(text: string | null | undefined): string | null {
-  if (!text) return null
-
-  const fc2Match = FC2_REGEX.exec(text)
-  if (fc2Match) {
-    return `FC2-PPV-${fc2Match[1]}`
-  }
-
-  const uncensoredMatch = UNCENSORED_STUDIO_REGEX.exec(text)
-  if (uncensoredMatch) {
-    const code = uncensoredMatch[1]!.replace(/-/g, '_')
-    const studio = uncensoredMatch[2]!.toUpperCase()
-    return `${studio}-${code}`
-  }
-
-  const normalizedUncensoredMatch = NORMALIZED_UNCENSORED_STUDIO_REGEX.exec(text)
-  if (normalizedUncensoredMatch) {
-    const studio = normalizedUncensoredMatch[1]!.toUpperCase()
-    const code = normalizedUncensoredMatch[2]!.replace(/-/g, '_')
-    return `${studio}-${code}`
-  }
-
-  for (const stdMatch of text.matchAll(STANDARD_CATALOG_REGEX)) {
-    const prefix = stdMatch[1]!.toUpperCase()
-    const numberPart = stdMatch[2]!.toUpperCase()
-    const suffix = (stdMatch[3] ?? '').toUpperCase()
-
-    // Must contain at least one letter in prefix, and not be an ignored technical token or uncensored studio prefix.
-    if (
-      !/[A-Z]/.test(prefix) ||
-      IGNORED_CATALOG_PREFIXES.has(prefix) ||
-      UNCENSORED_STUDIO_PREFIXES.has(prefix)
-    ) {
-      continue
-    }
-    // Single-letter prefixes (e.g. T-28634, C-2058) require at least 4 digits to avoid matching e.g. 'v-10'
-    if (prefix.length === 1 && numberPart.length < 4) {
-      continue
-    }
-    return `${prefix}-${numberPart}${suffix}`
-  }
-
-  return null
-}
-
-/**
- * Extract an ISO date (`YYYY-MM-DD`) from a field or path string.
- */
-const ISO_DATE_REGEX = /(?<!\d)((?:19|20)\d{2})[-/.](0[1-9]|1[0-2])[-/.](0[1-9]|[12]\d|3[01])(?!\d)/
-const COMPACT_DATE_REGEX = /(?<!\d)((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)/
-
-export function extractIsoDate(text: string | null | undefined): string | null {
-  if (!text) return null
-  const dashed = ISO_DATE_REGEX.exec(text)
-  if (dashed) {
-    return `${dashed[1]}-${dashed[2]}-${dashed[3]}`
-  }
-  const compact = COMPACT_DATE_REGEX.exec(text)
-  if (compact) {
-    return `${compact[1]}-${compact[2]}-${compact[3]}`
-  }
-  return null
 }
 
 function sanitizeDisplayPath(raw: string, sanitize: boolean): string {

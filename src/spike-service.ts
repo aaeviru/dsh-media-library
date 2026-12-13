@@ -4,6 +4,7 @@ import {
   applyMediaBackfill, buildBackfillDraftFromMetadata,
   createBackfillMetadataProvider, prepareBackfillLookup,
 } from './backfill/index.ts';
+import { parsePositiveMediaId } from './domain/normalize.ts';
 import {
   commitIngestionManifest, defaultIngestionFileOps, ensureManifestForStagingFile,
   fetchMetadataForManifest, listIngestionManifests, listIngestionTasks,
@@ -378,8 +379,8 @@ export class MediaLibrarySpikeService {
   async fetchBackfillMetadata(input: T.FetchBackfillMetadataInput): Promise<T.FetchBackfillMetadataResult> {
     if (hasRawPathField(input, ['uncPath', 'tempPath'])) return fetchBackfillError('PATH_TRAVERSAL_REJECTED', 'Client must submit mediaId and optional catalogCodeOverride, not raw uncPath or tempPath.');
     const trimmedId = typeof input?.mediaId === 'string' ? input.mediaId.trim() : '';
-    const numericId = /^\d+$/.test(trimmedId) ? Number(trimmedId) : NaN;
-    if (!Number.isSafeInteger(numericId) || numericId <= 0) return fetchBackfillError('INVALID_INPUT', 'Invalid mediaId: expected a positive numeric media identifier.');
+    const numericId = parsePositiveMediaId(input?.mediaId);
+    if (numericId === null) return fetchBackfillError('INVALID_INPUT', 'Invalid mediaId: expected a positive numeric media identifier.');
     if (input?.catalogCodeOverride !== undefined && typeof input.catalogCodeOverride !== 'string') return fetchBackfillError('INVALID_INPUT', 'catalogCodeOverride must be a string when provided.');
     const missing = () => fetchBackfillError('MEDIA_NOT_FOUND', `Media #${trimmedId} was not found.`);
     const prep = this.lifecycle.withReadOnlyDb((db) => prepareBackfillLookup(db, trimmedId, input?.catalogCodeOverride), () => ({ ready: false as const, result: missing() }));
@@ -402,8 +403,8 @@ export class MediaLibrarySpikeService {
     if (this.lifecycle.isDegraded()) return this.lifecycle.makeDegradedMutationError();
     const deleteBusy = this.locks.getStagingDeleteBusyMessage();
     if (deleteBusy) return { ok: false, code: 'IN_PROGRESS', message: deleteBusy, failures: [] };
-    const trimmedMediaId = typeof input?.mediaId === 'string' ? input.mediaId.trim() : '';
-    const canonicalMediaId = /^\d+$/.test(trimmedMediaId) ? String(Number(trimmedMediaId)) : '';
+    const numericMediaId = parsePositiveMediaId(input?.mediaId);
+    const canonicalMediaId = numericMediaId !== null ? String(numericMediaId) : '';
     const recorded = canonicalMediaId ? this.lastBackfillFetchByMediaId.get(canonicalMediaId) : undefined;
     const requiredActresses = recorded && recorded.revision === input?.expectedRevision ? recorded.actresses : undefined;
     const res = await this.lifecycle.withReadDb((db) => {

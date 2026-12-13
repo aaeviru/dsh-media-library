@@ -27,7 +27,7 @@ import {
 import {
   IGNORED_CATALOG_PREFIXES,
   UNCENSORED_STUDIO_PREFIXES,
-} from '../../src/inventory/tagstudio-inventory.ts';
+} from '../../src/domain/catalog-codes.ts';
 import { evaluatePerformerNamesReadOnly } from '../../src/performers/index.ts';
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts';
 import {

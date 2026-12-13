@@ -4,6 +4,7 @@ import {
   DEFAULT_DAILY_BACKUP_RETENTION,
   DEFAULT_PRE_MIGRATE_BACKUP_RETENTION,
 } from '../db/ops.ts';
+import { parsePositiveMediaId } from '../domain/normalize.ts';
 import { MetadataFetcher } from '../ingestion/index.ts';
 import { normalizePath } from '../paths.ts';
 import type { M1TestMediaItem, MediaRootConfig, SpikeStatus } from '../types.ts';
@@ -378,10 +379,8 @@ export class MediaPathsConfig {
 
   resolveEffectiveRootsForMediaId(db: DatabaseSync, mediaId: string): readonly MediaRootConfig[] {
     const { roots: defaultRoots } = this.getEffectiveRootsAndItems();
-    const trimmed = typeof mediaId === 'string' ? mediaId.trim() : '';
-    if (!/^\d+$/.test(trimmed)) return defaultRoots;
-    const numericId = Number(trimmed);
-    if (!Number.isSafeInteger(numericId) || numericId <= 0) return defaultRoots;
+    const numericId = parsePositiveMediaId(mediaId);
+    if (numericId === null) return defaultRoots;
     const row = db
       .prepare(
         `SELECT

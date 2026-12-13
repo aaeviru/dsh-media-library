@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { parsePositiveMediaId } from '../domain/normalize.ts'
 import type { MutationItemFailure, SetMediaTagsInput, SetMediaTagsResult } from '../types.ts'
 import {
   abort,
@@ -10,12 +11,6 @@ import {
   toMutationError,
   type RunMutationOptions,
 } from './transaction.ts'
-
-function parseMediaId(raw: unknown): number | null {
-  if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) return null
-  const n = Number(raw.trim())
-  return Number.isSafeInteger(n) && n > 0 ? n : null
-}
 
 function parseTagIds(raw: unknown, what: string): number[] {
   if (raw === undefined) return []
@@ -64,7 +59,7 @@ export function setMediaTags(
       const failures: MutationItemFailure[] = []
       const mediaIds: number[] = []
       for (const raw of input.mediaIds) {
-        const id = parseMediaId(raw)
+        const id = parsePositiveMediaId(raw)
         if (id === null) {
           failures.push({ mediaId: String(raw), tagId: null, code: 'INVALID_INPUT', message: `Invalid media id "${String(raw)}"` })
         } else if (!mediaIds.includes(id)) {
@@ -74,7 +69,7 @@ export function setMediaTags(
 
       const expectedRevisions = new Map<number, number>()
       for (const exp of input.expectedMediaRevisions ?? []) {
-        const id = parseMediaId(exp?.mediaId)
+        const id = parsePositiveMediaId(exp?.mediaId)
         if (id === null || !Number.isSafeInteger(exp.revision)) {
           abort('INVALID_INPUT', 'expectedMediaRevisions entries need a media id and integer revision')
         }

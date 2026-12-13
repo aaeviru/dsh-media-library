@@ -1,9 +1,10 @@
 import { performance } from 'node:perf_hooks'
 import { DatabaseSync } from 'node:sqlite'
+import { extractCatalogNumber } from '../domain/catalog-codes.ts'
 import {
-  extractCatalogNumber,
-  normalizeLookupKey,
-} from '../inventory/tagstudio-inventory.ts'
+  normalizeTagName as normalizeLookupKey,
+  parsePositiveMediaId,
+} from '../domain/normalize.ts'
 import type {
   AmbiguousAliasWarning,
   CatalogMatchMode,
@@ -757,12 +758,8 @@ export function getMediaDetailInDatabase(
   db: DatabaseSync,
   mediaId: string,
 ): MediaDetailItem | null {
-  const trimmed = mediaId.trim()
-  if (!/^\d+$/.test(trimmed)) {
-    return null
-  }
-  const numericId = Number(trimmed)
-  if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+  const numericId = parsePositiveMediaId(mediaId)
+  if (numericId === null) {
     return null
   }
 

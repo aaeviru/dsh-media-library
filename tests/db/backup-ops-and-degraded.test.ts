@@ -22,7 +22,7 @@ import {
 } from '../../src/db/schema.ts'
 import { listTagsInDatabase, searchMediaInDatabase } from '../../src/search/search-repository.ts'
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts'
-import { createM2ImportTagStudioFixture } from '../../src/inventory/fixture-builder.ts'
+import { createM2ImportTagStudioFixture } from '../fixtures/tagstudio-fixture-builder.ts'
 import { importTagStudioDatabase } from '../../src/import/tagstudio-importer.ts'
 
 async function createPopulatedService(tmpDir: string, clock?: () => Date): Promise<{

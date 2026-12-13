@@ -8,8 +8,8 @@ import { runImportCli } from '../../scripts/import-tagstudio.ts'
 import { collectDatabaseTableCounts, restoreDatabaseFromBackup } from '../../src/db/backup.ts'
 import { openMediaLibraryDatabase, runDatabaseHealthChecks } from '../../src/db/schema.ts'
 import { importTagStudioDatabase } from '../../src/import/tagstudio-importer.ts'
-import { createM2ImportTagStudioFixture } from '../../src/inventory/fixture-builder.ts'
-import { snapshotFileFingerprint } from '../../src/inventory/tagstudio-inventory.ts'
+import { snapshotFileFingerprint } from '../../src/fs-safe-ops.ts'
+import { createM2ImportTagStudioFixture } from '../fixtures/tagstudio-fixture-builder.ts'
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts'
 
 describe('TagStudio Importer & Reconciliation Rules D2.1..D2.5 (Issue #3 B3..B8)', () => {

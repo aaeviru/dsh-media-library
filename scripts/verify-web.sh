@@ -48,7 +48,7 @@ export VERIFY_REPO_ROOT="$REPO_ROOT"
 export VERIFY_WORK="$WORK"
 node --experimental-strip-types --input-type=module -e '
 const { createM2ImportTagStudioFixture } = await import(
-  `${process.env.VERIFY_REPO_ROOT}/src/inventory/fixture-builder.ts`
+  `${process.env.VERIFY_REPO_ROOT}/tests/fixtures/tagstudio-fixture-builder.ts`
 );
 createM2ImportTagStudioFixture(process.env.FIXTURE_DB);
 '
