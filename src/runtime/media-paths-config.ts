@@ -321,12 +321,16 @@ export class MediaPathsConfig {
     };
   }
 
-  requireStagingDir(): string {
+  requireStagingResolution(): StagingDirResolution {
     const resolved = this.resolveStagingDir();
     if (!resolved.ok) {
       throw new Error('Staging directory is not configured.');
     }
-    return resolved.stagingDir;
+    return resolved;
+  }
+
+  requireStagingDir(): string {
+    return this.requireStagingResolution().stagingDir;
   }
 
   resolveStagingDirForMove(effectiveRoots: readonly MediaRootConfig[]): string {

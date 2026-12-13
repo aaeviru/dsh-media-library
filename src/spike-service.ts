@@ -220,9 +220,9 @@ export class MediaLibrarySpikeService {
       throw new Error('PATH_TRAVERSAL_REJECTED: Client must submit manifestId or staging relativePath, not raw tempPath.');
     }
     if (!input.relativePath) return undefined;
-    const { roots } = this.config.getEffectiveRootsAndItems();
+    const { stagingDir, roots } = this.config.requireStagingResolution();
     const created = await ensureManifestForStagingFile(db, {
-      relativePath: input.relativePath, stagingDir: this.config.requireStagingDir(),
+      relativePath: input.relativePath, stagingDir,
       targetRootId: DEFAULT_M1_ROOT_ID, targetSubdir: this.config.getRawIngestionTargetSubdir(),
       autoDateSubdir: this.config.getAutoDateSubdir(), roots, fileOps: this.ingestionFileOps, now: this.now,
     });
@@ -288,23 +288,24 @@ export class MediaLibrarySpikeService {
   }
 
   commitIngestion(input: T.CommitIngestionInput): Promise<T.CommitIngestionResult> {
-    const { roots } = this.config.getEffectiveRootsAndItems();
     return this.runStagingGuardedWrite((db) =>
       this.locks.runFileIngestionTask<T.CommitIngestionResult>(db, {
         targetKey: `manifest:${input.manifestId}`, op: 'commit',
         message: `Moving & indexing manifest #${input.manifestId}...`,
         onBusy: (e) => ({ ok: false, code: 'IN_PROGRESS', activeTask: e, message: `Task #${e.id}: ${e.message}` || 'Move & index already in progress for this item.' }),
         formatFinish: (r) => ({ status: r.ok ? 'succeeded' : 'failed', message: r.message + (r.warning ? ` (${r.warning})` : '') }),
-      }, (onPhase) => commitIngestionManifest(db, {
-        manifestId: input.manifestId, allowCrossDeviceCopy: this.config.getAllowCrossDeviceCopy(),
-        stagingDir: this.config.requireStagingDir(), targetSubdir: this.config.getRawIngestionTargetSubdir(),
-        autoDateSubdir: this.config.getAutoDateSubdir(), onPhase, roots, fileOps: this.ingestionFileOps, now: this.now,
-      })),
+      }, (onPhase) => {
+        const { stagingDir, roots } = this.config.requireStagingResolution();
+        return commitIngestionManifest(db, {
+          manifestId: input.manifestId, allowCrossDeviceCopy: this.config.getAllowCrossDeviceCopy(),
+          stagingDir, targetSubdir: this.config.getRawIngestionTargetSubdir(),
+          autoDateSubdir: this.config.getAutoDateSubdir(), onPhase, roots, fileOps: this.ingestionFileOps, now: this.now,
+        });
+      }),
     );
   }
 
   reconcileIngestion(): Promise<T.ReconcileIngestionResult> {
-    const { roots } = this.config.getEffectiveRootsAndItems();
     return this.lifecycle.withGuardedWrite<T.ReconcileIngestionResult>(
       {
         onDegraded: async (reason) => reconcileFailure([`READ_ONLY_DEGRADED: ${reason}`], await this.listIngestionManifests()),
@@ -314,9 +315,12 @@ export class MediaLibrarySpikeService {
         targetKey: 'reconcile:all', op: 'reconcile', message: 'Reconciling interrupted ingestion manifests...',
         onBusy: (e) => reconcileFailure([`Task #${e.id}: ${e.message}` || 'Reconcile already in progress.'], listIngestionManifests(db), e),
         formatFinish: (r) => ({ status: r.ok ? 'succeeded' : 'failed', message: r.ok ? `Reconciled ${r.reconciledCount} manifest(s).` : r.errors.join('; ') }),
-      }, (onPhase) => reconcileIngestionManifests(db, {
-        roots, stagingDir: this.config.requireStagingDir(), onPhase, fileOps: this.ingestionFileOps, now: this.now,
-      })),
+      }, (onPhase) => {
+        const { stagingDir, roots } = this.config.requireStagingResolution();
+        return reconcileIngestionManifests(db, {
+          roots, stagingDir, onPhase, fileOps: this.ingestionFileOps, now: this.now,
+        });
+      }),
     );
   }
 

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { openMediaLibraryDatabase } from '../../src/db/schema.ts';
+import { migrateDatabase, openMediaLibraryDatabase } from '../../src/db/schema.ts';
 import { DatabaseLifecycle } from '../../src/runtime/database-lifecycle.ts';
 import { ExecutionLocks } from '../../src/runtime/execution-locks.ts';
 import {
@@ -506,5 +506,144 @@ describe('Issue #109 B1: all 22 write RPCs return READ_ONLY_DEGRADED in degraded
     const r22 = await degraded.deleteMedia({ mediaId: '1', expectedRevision: 1 });
     assert.equal(r22.ok, false);
     assert.equal(r22.code, 'READ_ONLY_DEGRADED');
+  });
+
+  it('resolves roots and stagingDir from one post-initialization snapshot during commitIngestion and reconcileIngestion', async () => {
+    // 1. commitIngestion: uncRoot flips during startup initialization
+    const commitDir = makeTmpDir('dsh-rt-commit-snap-');
+    const commitDbPath = path.join(commitDir, 'library.sqlite');
+    const { db: seedCommitDb } = openMediaLibraryDatabase({ dbPath: commitDbPath });
+    try {
+      await migrateDatabase(seedCommitDb);
+      seedCommitDb.prepare(
+        `INSERT OR IGNORE INTO media_roots (id, name, canonical_unc_root, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
+      ).run(DEFAULT_M1_ROOT_ID, 'Primary', '//NAS/New', '2026-04-01T00:00:00.000Z');
+      seedCommitDb.prepare(
+        `INSERT INTO ingestion_manifests (
+          source_id, temp_path, target_root_id, target_relative_path, filename,
+          catalog_number, title, media_date, checksum_sha256, file_size,
+          state, review_decision, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'file:a.mp4',
+        '//NAS/New/temp/a.mp4',
+        DEFAULT_M1_ROOT_ID,
+        'ingested/a.mp4',
+        'a.mp4',
+        'FC2-PPV-123456',
+        'Sample A',
+        '2026-04-01',
+        'deadbeef',
+        128,
+        'reviewed',
+        'approved',
+        '2026-04-01T00:00:00.000Z',
+        '2026-04-01T00:00:00.000Z',
+      );
+    } finally {
+      seedCommitDb.close();
+    }
+
+    let commitUncRoot = '//NAS/Old';
+    const commitRenames: Array<{ readonly src: string; readonly dest: string }> = [];
+    const commitFiles = new Set<string>(['//NAS/New/temp/a.mp4']);
+    const commitService = new MediaLibrarySpikeService({
+      baseDir: commitDir,
+      dbPath: commitDbPath,
+      configuredUncRoot: () => commitUncRoot,
+      configuredTargetSubdir: 'ingested',
+      ingestionFileOps: {
+        exists: (p) => commitFiles.has(p),
+        statSize: () => 128,
+        sha256: () => 'deadbeef',
+        readRange: () => Buffer.from('sample'),
+        ensureDir: () => {},
+        rename: (src, dest) => {
+          commitRenames.push({ src, dest });
+          commitFiles.delete(src);
+          commitFiles.add(dest);
+        },
+        copyFile: () => {},
+        removeFile: (p) => { commitFiles.delete(p); },
+      },
+    });
+    const origCommitInit = commitService.lifecycle.initialize.bind(commitService.lifecycle);
+    commitService.lifecycle.initialize = async () => {
+      await origCommitInit();
+      commitUncRoot = '//NAS/New';
+    };
+
+    const commitRes = await commitService.commitIngestion({ manifestId: 1 });
+    assert.equal(commitRes.ok, true);
+    assert.deepEqual(commitRenames, [{ src: '//NAS/New/temp/a.mp4', dest: '//NAS/New/ingested/2026/04/a.mp4' }]);
+
+    // 2. reconcileIngestion: uncRoot flips during startup initialization
+    const reconcileDir = makeTmpDir('dsh-rt-reconcile-snap-');
+    const reconcileDbPath = path.join(reconcileDir, 'library.sqlite');
+    const { db: seedReconcileDb } = openMediaLibraryDatabase({ dbPath: reconcileDbPath });
+    try {
+      await migrateDatabase(seedReconcileDb);
+      seedReconcileDb.prepare(
+        `INSERT OR IGNORE INTO media_roots (id, name, canonical_unc_root, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
+      ).run(DEFAULT_M1_ROOT_ID, 'Primary', '//NAS/New', '2026-04-02T00:00:00.000Z');
+      seedReconcileDb.prepare(
+        `INSERT INTO ingestion_manifests (
+          source_id, temp_path, target_root_id, target_relative_path, filename,
+          catalog_number, title, media_date, checksum_sha256, file_size,
+          state, review_decision, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'file:b.mp4',
+        '//NAS/New/temp/b.mp4',
+        DEFAULT_M1_ROOT_ID,
+        'ingested/b.mp4',
+        'b.mp4',
+        'FC2-PPV-654321',
+        'Sample B',
+        '2026-04-02',
+        'cafebabe',
+        256,
+        'moving',
+        'approved',
+        '2026-04-02T00:00:00.000Z',
+        '2026-04-02T00:00:00.000Z',
+      );
+    } finally {
+      seedReconcileDb.close();
+    }
+
+    let reconcileUncRoot = '//NAS/Old';
+    const checkedPaths: string[] = [];
+    const reconcileFiles = new Set<string>(['//NAS/New/ingested/b.mp4']);
+    const reconcileService = new MediaLibrarySpikeService({
+      baseDir: reconcileDir,
+      dbPath: reconcileDbPath,
+      configuredUncRoot: () => reconcileUncRoot,
+      configuredTargetSubdir: 'ingested',
+      ingestionFileOps: {
+        exists: (p) => {
+          checkedPaths.push(p);
+          return reconcileFiles.has(p);
+        },
+        statSize: () => 256,
+        sha256: () => 'cafebabe',
+        readRange: () => Buffer.from('sample-b'),
+        ensureDir: () => {},
+        rename: () => {},
+        copyFile: () => {},
+        removeFile: (p) => { reconcileFiles.delete(p); },
+      },
+    });
+    const origReconcileInit = reconcileService.lifecycle.initialize.bind(reconcileService.lifecycle);
+    reconcileService.lifecycle.initialize = async () => {
+      await origReconcileInit();
+      reconcileUncRoot = '//NAS/New';
+    };
+
+    const reconcileRes = await reconcileService.reconcileIngestion();
+    assert.equal(reconcileRes.ok, true);
+    assert.equal(reconcileRes.movedNotIndexedFixed, 1);
+    assert.equal(checkedPaths.some((p) => p.includes('//NAS/Old')), false);
+    assert.equal(checkedPaths.includes('//NAS/New/ingested/b.mp4'), true);
   });
 });
