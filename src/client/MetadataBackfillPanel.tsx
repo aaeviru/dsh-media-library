@@ -27,16 +27,14 @@ import {
 } from './backfill-draft.ts';
 import type { MediaLibraryKey } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
+import { isSafeHttpUrl } from './safe-http-url.ts';
 import {
-  buildDraftTagRequestKey,
-  EMPTY_LIVE_TAG_PREVIEW_STATE,
   resolveDraftTagPills,
   resolveUnresolvedTagStatus,
   selectScopedLiveTagPreviewEntries,
-  TagPreviewRequestTracker,
   toPickedTagPreviewEntry,
-  type LiveTagPreviewState,
 } from './tag-draft-preview.ts';
+import { useLiveTagPreview } from './useLiveTagPreview.ts';
 import { MediaSortControls } from './ui/MediaSortControls.tsx';
 import { TagPicker } from './ui/TagPicker.tsx';
 import { cx } from './ui/primitives.ts';
@@ -57,11 +55,7 @@ export interface MetadataBackfillPanelProps {
   readonly onApplied: () => void;
 }
 
-const SAFE_HTTP_URL_RE = /^https?:\/\//i;
-
-function isSafeHttpUrl(url: string | null | undefined): url is string {
-  return typeof url === 'string' && SAFE_HTTP_URL_RE.test(url.trim());
-}
+const EMPTY_TAG_NAMES: readonly string[] = [];
 
 function performerReasonLabel(t: TranslateFn, reason: PerformerReviewReason): string {
   if (reason === 'ambiguous') return t('performerPendingReasonAmbiguous');
@@ -360,9 +354,6 @@ export function MetadataBackfillPanel({
   const [editingPerformerKey, setEditingPerformerKey] = useState<string | null>(null);
   const [tagPickerQuery, setTagPickerQuery] = useState('');
   const [tagCandidates, setTagCandidates] = useState<readonly TagSummary[]>([]);
-  const [liveTagPreviewState, setLiveTagPreviewState] = useState<LiveTagPreviewState>(
-    EMPTY_LIVE_TAG_PREVIEW_STATE,
-  );
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -370,10 +361,6 @@ export function MetadataBackfillPanel({
   const listSeqRef = useRef(0);
   const fetchSeqRef = useRef(0);
   const lastHandledFocusSeqRef = useRef(0);
-  const tagPreviewTrackerRef = useRef<TagPreviewRequestTracker | null>(null);
-  if (tagPreviewTrackerRef.current === null) {
-    tagPreviewTrackerRef.current = new TagPreviewRequestTracker();
-  }
 
   const loadList = useCallback(
     async (options?: {
@@ -517,61 +504,12 @@ export function MetadataBackfillPanel({
       active = false;
     };
   }, [mediaLibrary, tagPickerQuery, readyDraft !== null]);
-  const candidateTagNames = readyDraft?.candidateTagNames ?? [];
-  const candidateRequestKey = useMemo(
-    () => buildDraftTagRequestKey(candidateTagNames),
-    [candidateTagNames],
-  );
-  const candidateTagNamesRef = useRef<readonly string[]>(candidateTagNames);
-  candidateTagNamesRef.current = candidateTagNames;
-
-  useEffect(() => {
-    const tracker = tagPreviewTrackerRef.current!;
-    if (!readyDraft || candidateTagNamesRef.current.length === 0) {
-      tracker.invalidate();
-      setLiveTagPreviewState(EMPTY_LIVE_TAG_PREVIEW_STATE);
-      return;
-    }
-
-    const names = candidateTagNamesRef.current;
-    let cancelled = false;
-    const seq = tracker.next();
-    setLiveTagPreviewState({ status: 'pending', requestKey: candidateRequestKey, entries: [] });
-
-    const timer = setTimeout(() => {
-      void mediaLibrary
-        .previewTagNames({ names })
-        .then((res) => {
-          if (cancelled || !tracker.isCurrent(seq)) return;
-          if (!res.ok) {
-            setLiveTagPreviewState({
-              status: 'unavailable',
-              requestKey: candidateRequestKey,
-              entries: [],
-            });
-            return;
-          }
-          setLiveTagPreviewState({
-            status: 'ready',
-            requestKey: candidateRequestKey,
-            entries: res.value,
-          });
-        })
-        .catch(() => {
-          if (cancelled || !tracker.isCurrent(seq)) return;
-          setLiveTagPreviewState({
-            status: 'unavailable',
-            requestKey: candidateRequestKey,
-            entries: [],
-          });
-        });
-    }, 150);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [mediaLibrary, readyDraft?.mediaId, candidateRequestKey]);
+  const candidateTagNames = readyDraft?.candidateTagNames ?? EMPTY_TAG_NAMES;
+  const { liveState: liveTagPreviewState, requestKey: candidateRequestKey } = useLiveTagPreview({
+    mediaLibrary,
+    scopeKey: readyDraft ? readyDraft.mediaId : null,
+    tagNames: candidateTagNames,
+  });
 
   const sortedCandidateTagPills = useMemo(() => {
     if (!readyDraft) return [];
