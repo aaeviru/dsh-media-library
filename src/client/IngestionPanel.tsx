@@ -15,10 +15,9 @@ import {
 import { PerformerDrawer, PerformerInlineCard } from './PerformerReviewSection.tsx';
 import type { MediaLibraryKey } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
+import { isSafeHttpUrl } from './safe-http-url.ts';
 import {
   buildDraftTagPreviewSources,
-  buildDraftTagRequestKey,
-  EMPTY_LIVE_TAG_PREVIEW_STATE,
   parseDraftTagNames,
   pruneTagPreviewEntries,
   removeTagPreviewEntriesByName,
@@ -26,8 +25,8 @@ import {
   TagPreviewRequestTracker,
   toPickedTagPreviewEntry,
   upsertTagPreviewEntry,
-  type LiveTagPreviewState,
 } from './tag-draft-preview.ts';
+import { useLiveTagPreview } from './useLiveTagPreview.ts';
 import { TagPicker } from './ui/TagPicker.tsx';
 import { cx } from './ui/primitives.ts';
 import css from './ui/styles.module.css';
@@ -35,12 +34,6 @@ import css from './ui/styles.module.css';
 type Translate = (key: MediaLibraryKey) => string;
 
 type BusyOp = null | 'scan' | 'fetch' | 'play' | 'approve' | 'delete';
-
-const SAFE_HTTP_URL_RE = /^https?:\/\//i;
-
-function isSafeHttpUrl(url: string | null | undefined): url is string {
-  return typeof url === 'string' && SAFE_HTTP_URL_RE.test(url.trim());
-}
 
 function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
@@ -124,17 +117,9 @@ export function IngestionPanel({
   const [tagPickerQuery, setTagPickerQuery] = useState('');
   const [tagCandidates, setTagCandidates] = useState<readonly TagSummary[]>([]);
   const [pickedTagEntries, setPickedTagEntries] = useState<readonly NormalTagPreviewEntry[]>([]);
-  const [liveTagPreviewState, setLiveTagPreviewState] = useState<LiveTagPreviewState>(
-    EMPTY_LIVE_TAG_PREVIEW_STATE,
-  );
   const [tagDraftModified, setTagDraftModified] = useState<boolean>(() =>
     Boolean(sessionCache.selectedKey && sessionCache.dirtyDrafts[sessionCache.selectedKey]),
   );
-  const [tagPreviewRefreshTick, setTagPreviewRefreshTick] = useState(0);
-  const tagPreviewTrackerRef = useRef<TagPreviewRequestTracker | null>(null);
-  if (tagPreviewTrackerRef.current === null) {
-    tagPreviewTrackerRef.current = new TagPreviewRequestTracker();
-  }
   const performerPreviewTrackerRef = useRef<TagPreviewRequestTracker | null>(null);
   if (performerPreviewTrackerRef.current === null) {
     performerPreviewTrackerRef.current = new TagPreviewRequestTracker();
@@ -450,20 +435,6 @@ export function IngestionPanel({
     void reloadSelectedPreview();
   }, [reloadSelectedPreview, manifests, performerAliases, pendingQueue]);
 
-  const resetTagPreviewCaches = useCallback((scheduleRefresh = false, modified = false) => {
-    tagPreviewTrackerRef.current?.invalidate();
-    setPickedTagEntries([]);
-    setLiveTagPreviewState(EMPTY_LIVE_TAG_PREVIEW_STATE);
-    setTagDraftModified(modified);
-    if (scheduleRefresh) {
-      setTagPreviewRefreshTick((tick) => tick + 1);
-    }
-  }, []);
-
-  useEffect(() => {
-    resetTagPreviewCaches(false, Boolean(selectedEntryKey && sessionCache.dirtyDrafts[selectedEntryKey]));
-  }, [selectedEntryKey, resetTagPreviewCaches]);
-
   const serverFallback: DraftFields = useMemo(() => {
     const manifestTags = selected?.manifest?.tags ?? [];
     const orderedTags = resolveDraftTagPills(
@@ -490,65 +461,38 @@ export function IngestionPanel({
     () => parseDraftTagNames(activeDraft.tagsText),
     [activeDraft.tagsText],
   );
-  const draftTagRequestKey = useMemo(
-    () => buildDraftTagRequestKey(draftTagList),
-    [draftTagList],
+  const {
+    liveState: liveTagPreviewState,
+    requestKey: draftTagRequestKey,
+    reset: resetLiveTagPreview,
+    dropEntryByName: dropLiveTagPreviewEntry,
+  } = useLiveTagPreview({
+    mediaLibrary,
+    scopeKey: selectedEntryKey,
+    tagNames: draftTagList,
+  });
+
+  const resetTagPreviewCaches = useCallback(
+    (scheduleRefresh = false, modified = false) => {
+      resetLiveTagPreview(scheduleRefresh);
+      setPickedTagEntries([]);
+      setTagDraftModified(modified);
+    },
+    [resetLiveTagPreview],
   );
-  const draftTagListRef = useRef<readonly string[]>(draftTagList);
-  draftTagListRef.current = draftTagList;
 
   useEffect(() => {
-    const tracker = tagPreviewTrackerRef.current!;
-    if (!selectedEntryKey) {
-      tracker.invalidate();
-      setPickedTagEntries([]);
-      setLiveTagPreviewState(EMPTY_LIVE_TAG_PREVIEW_STATE);
+    setPickedTagEntries([]);
+    setTagDraftModified(Boolean(selectedEntryKey && sessionCache.dirtyDrafts[selectedEntryKey]));
+  }, [selectedEntryKey]);
+
+  useEffect(() => {
+    if (!selectedEntryKey || draftTagList.length === 0) {
+      setPickedTagEntries((prev) => (prev.length === 0 ? prev : []));
       return;
     }
-    const names = draftTagListRef.current;
-    if (names.length === 0) {
-      tracker.invalidate();
-      setPickedTagEntries([]);
-      setLiveTagPreviewState(EMPTY_LIVE_TAG_PREVIEW_STATE);
-      return;
-    }
-    setPickedTagEntries((prev) => pruneTagPreviewEntries(prev, names));
-    let cancelled = false;
-    const seq = tracker.next();
-    setLiveTagPreviewState({ status: 'pending', requestKey: draftTagRequestKey, entries: [] });
-    const timer = setTimeout(() => {
-      void mediaLibrary
-        .previewTagNames({ names })
-        .then((res) => {
-          if (cancelled || !tracker.isCurrent(seq)) return;
-          if (!res.ok) {
-            setLiveTagPreviewState({
-              status: 'unavailable',
-              requestKey: draftTagRequestKey,
-              entries: [],
-            });
-            return;
-          }
-          setLiveTagPreviewState({
-            status: 'ready',
-            requestKey: draftTagRequestKey,
-            entries: res.value,
-          });
-        })
-        .catch(() => {
-          if (cancelled || !tracker.isCurrent(seq)) return;
-          setLiveTagPreviewState({
-            status: 'unavailable',
-            requestKey: draftTagRequestKey,
-            entries: [],
-          });
-        });
-    }, 150);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [mediaLibrary, selectedEntryKey, draftTagRequestKey, tagPreviewRefreshTick]);
+    setPickedTagEntries((prev) => pruneTagPreviewEntries(prev, draftTagList));
+  }, [selectedEntryKey, draftTagRequestKey, draftTagList]);
 
   const sortedTagPills = useMemo(
     () =>
@@ -617,21 +561,17 @@ export function IngestionPanel({
       setTagDraftModified(true);
       if (pickedEntry) {
         setPickedTagEntries((prev) => upsertTagPreviewEntry(prev, pickedEntry));
-        setLiveTagPreviewState((prev) => ({
-          ...prev,
-          entries: removeTagPreviewEntriesByName(prev.entries, trimmed),
-        }));
+        dropLiveTagPreviewEntry(trimmed);
       }
       if (!alreadyPresent) {
         const nextList = [...draftTagList, trimmed];
         updateDraft(selected.key, { tagsText: nextList.join(', ') }, serverFallback);
       } else if (pickedEntry) {
-        setLiveTagPreviewState(EMPTY_LIVE_TAG_PREVIEW_STATE);
-        setTagPreviewRefreshTick((tick) => tick + 1);
+        resetLiveTagPreview(true);
       }
       setTagPickerQuery('');
     },
-    [draftTagList, selected, serverFallback, updateDraft],
+    [draftTagList, selected, serverFallback, updateDraft, dropLiveTagPreviewEntry, resetLiveTagPreview],
   );
 
   const trimmedPickerQuery = tagPickerQuery.trim();
@@ -745,7 +685,7 @@ export function IngestionPanel({
         );
       }
       await reloadServerState();
-      setTagPreviewRefreshTick((tick) => tick + 1);
+      resetLiveTagPreview(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
