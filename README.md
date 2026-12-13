@@ -6,7 +6,7 @@ A Windows-first DSH Desktop plugin (`@deepseek-ai/dsh-experimental-media-library
 
 ## Status
 
-**M1–M4 implemented** (current baseline: `v0.7.15`, SQLite schema `v8`).
+**M1–M4 implemented** (current baseline: `v0.8.0`, DSH `>=0.3.0-rc.1 <0.4.0`, SQLite schema `v8`).
 
 - **M1 (Host/UNC & Inventory)**: Allowlisted Windows UNC path resolution, native default-app open & Explorer `/select` reveal, and read-only TagStudio SQLite inventory.
 - **M2 (Migration, Search & Open)**: Lossless read-only import from TagStudio `ts_library.sqlite` (SHA-256 verified unchanged), local SQLite schema migrations, keyset-paginated search by tag/alias, catalog number (exact/prefix), date range, and keyword, plus context-menu/keyboard native actions.

@@ -674,7 +674,7 @@ export const zh: Record<keyof typeof en, string> = {
   backfillFetchErrorHeading: '远程抓取未返回可用元数据',
 };
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     mediaLibrary: MediaLibraryKey;
   }

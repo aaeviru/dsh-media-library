@@ -130,7 +130,7 @@ HARNESS_DIR="$HARNESS_DIR" node --input-type=module -e '
     "react-dom",
     "react-dom/client",
     "zod",
-    "@deepseek-ai/dsh-client-ui-primitives",
+    "@deepseek-ai/dsh-client-ui-primitives/client",
   ]);
   for (const file of jsFiles) {
     const isClient = file === path.join(libDir, "client.js");
