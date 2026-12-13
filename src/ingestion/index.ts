@@ -1,3 +1,5 @@
+export { defaultIngestionFileOps, type IngestionFileOps } from '../fs-safe-ops.ts';
+export { parseIsoYearMonth } from '../domain/catalog-codes.ts';
 export {
   cleanMetadataText,
   MetadataFetcher,
@@ -17,23 +19,26 @@ export {
 } from './metadata-fetcher.ts';
 export {
   commitIngestionManifest,
-  defaultIngestionFileOps,
+  reconcileIngestionManifests,
+  softDeleteStagingFile,
+} from './commit-reconcile.ts';
+export {
   ensureManifestForStagingFile,
   fetchMetadataForManifest,
-  finishIngestionTask,
-  findManifestTask,
-  listFrozenIngestionManifests,
-  updateIngestionPhase,
   getIngestionManifestById,
+  listFrozenIngestionManifests,
   listIngestionManifests,
+  reviewIngestionManifest,
+} from './manifest-store.ts';
+export {
+  previewStagingPlan,
+  scanStagingDirectory,
+} from './staging-scanner.ts';
+export {
+  findManifestTask,
+  finishIngestionTask,
   listIngestionTasks,
   markInterruptedIngestionTasks,
-  parseIsoYearMonth,
-  previewStagingPlan,
-  reconcileIngestionManifests,
-  reviewIngestionManifest,
-  scanStagingDirectory,
-  softDeleteStagingFile,
   startIngestionTask,
-  type IngestionFileOps,
-} from './ingestion-service.ts';
+  updateIngestionPhase,
+} from './task-queue.ts';
