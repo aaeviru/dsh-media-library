@@ -7,14 +7,10 @@ import {
   useRef,
   useState,
 } from 'react';
-import { normalizePath } from '../paths.ts';
 import type {
   AmbiguousAliasWarning,
   CatalogMatchMode,
-  CreateBackupResult,
-  ImportTagStudioResult,
   LibraryOverview,
-  MappingReportFormat,
   MediaActionErrorCode,
   MediaActionResult,
   MediaFileStatus,
@@ -28,11 +24,14 @@ import type {
 import type { MediaLibraryKey } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
 import { BatchTagBar } from './BatchTagBar.tsx';
+import { DiagnosticsImportDrawer } from './DiagnosticsImportDrawer.tsx';
 import { IngestionPanel } from './IngestionPanel.tsx';
+import { MediaFileDialogs } from './MediaFileDialogs.tsx';
 import {
   MetadataBackfillPanel,
   type MetadataBackfillFocusRequest,
 } from './MetadataBackfillPanel.tsx';
+import { OpsDrawer } from './OpsDrawer.tsx';
 import { TagManagementPanel } from './TagManagementPanel.tsx';
 import { MediaSortControls } from './ui/MediaSortControls.tsx';
 import {
@@ -55,22 +54,6 @@ interface ContextMenuState {
   readonly filename: string;
   readonly x: number;
   readonly y: number;
-}
-
-const WINDOWS_ILLEGAL_DIR_CHARS_RE = /[<>:"|?*\u0000-\u001f\u007f]/;
-
-function extractParentSubdir(relativePath: string): string {
-  const norm = normalizePath(relativePath);
-  const p = norm.ok ? norm.path : relativePath;
-  const lastSlash = p.lastIndexOf('/');
-  return lastSlash > 0 ? p.slice(0, lastSlash) : '';
-}
-
-function extractLeafFilename(relativePath: string, fallback: string): string {
-  const norm = normalizePath(relativePath);
-  const p = norm.ok ? norm.path : relativePath;
-  const idx = p.lastIndexOf('/');
-  return idx >= 0 ? p.slice(idx + 1) : p || fallback;
 }
 
 function mapErrorCodeToMediaStatus(code: MediaActionErrorCode): MediaFileStatus | null {
@@ -104,10 +87,6 @@ export function MediaLibraryPanel({
   const [mountedTabs, setMountedTabs] = useState<ReadonlySet<ActiveTab>>(
     () => new Set<ActiveTab>(['library', persistedActiveTab]),
   );
-  const [backingUp, setBackingUp] = useState(false);
-  const [backupResult, setBackupResult] = useState<CreateBackupResult | null>(null);
-  const [exportingFormat, setExportingFormat] = useState<MappingReportFormat | null>(null);
-  const [exportInfo, setExportInfo] = useState<string | null>(null);
   const [selectedMediaIds, setSelectedMediaIds] = useState<ReadonlySet<string>>(new Set());
 
   const selectTab = useCallback((next: ActiveTab) => {
@@ -181,27 +160,15 @@ export function MediaLibraryPanel({
     useState<MetadataBackfillFocusRequest | null>(null);
   const backfillFocusSeqRef = useRef(0);
 
-  // Import form state
-  const [importSourcePath, setImportSourcePath] = useState('');
-  const [importUncRoot, setImportUncRoot] = useState('');
-  const [importing, setImporting] = useState(false);
-  const [importResult, setImportResult] = useState<ImportTagStudioResult | null>(null);
-
-  // Action & Context Menu state
+  // Action, Context Menu & File-Op Modal state
   const [pendingMediaId, setPendingMediaId] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<MediaActionResult | null>(null);
   const [mediaOpStatus, setMediaOpStatus] = useState<{ readonly ok: boolean; readonly message: string } | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
-
   const [moveTarget, setMoveTarget] = useState<MediaSearchItem | null>(null);
-  const [moveSubdirInput, setMoveSubdirInput] = useState('');
-  const [moveSubmitting, setMoveSubmitting] = useState(false);
-  const [moveError, setMoveError] = useState<string | null>(null);
-
   const [deleteTarget, setDeleteTarget] = useState<MediaSearchItem | null>(null);
-  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [fileOpBusy, setFileOpBusy] = useState(false);
 
   const loadTags = useCallback(
     async (queryText: string) => {
@@ -266,8 +233,6 @@ export function MediaLibraryPanel({
 
         if (overviewRes.ok) {
           setOverview(overviewRes.value);
-          setImportSourcePath((prev) => prev || overviewRes.value.defaultTagStudioSourcePath);
-          setImportUncRoot((prev) => prev || overviewRes.value.activeUncRoot);
         }
       },
       loadTags,
@@ -358,57 +323,6 @@ export function MediaLibraryPanel({
     };
   }, [contextMenu]);
 
-  const handleCreateBackup = useCallback(async () => {
-    setBackingUp(true);
-    setBackupResult(null);
-    try {
-      const res = await mediaLibrary.createBackup({ reason: 'manual' });
-      if (res.ok) {
-        setBackupResult(res.value);
-        const opsRes = await mediaLibrary.getOpsStatus();
-        if (opsRes.ok) setOpsStatus(opsRes.value);
-      } else {
-        setBackupResult({ ok: false, error: res.error.message || t('rpcError') });
-      }
-    } catch (err) {
-      setBackupResult({ ok: false, error: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setBackingUp(false);
-    }
-  }, [mediaLibrary, t]);
-
-  const handleExportReport = useCallback(
-    async (format: MappingReportFormat) => {
-      setExportingFormat(format);
-      setExportInfo(null);
-      try {
-        const res = await mediaLibrary.exportMappingReport({ format });
-        if (!res.ok) {
-          setExportInfo(res.error.message || t('rpcError'));
-          return;
-        }
-        const val = res.value;
-        if (!val.ok) {
-          setExportInfo(val.error ?? 'Export failed');
-          return;
-        }
-        const blob = new Blob([val.content], { type: val.mimeType });
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = val.filename;
-        anchor.click();
-        URL.revokeObjectURL(url);
-        setExportInfo(`${val.filename} (${val.rowCount} rows · sha256:${val.sha256.slice(0, 12)})`);
-      } catch (err) {
-        setExportInfo(err instanceof Error ? err.message : String(err));
-      } finally {
-        setExportingFormat(null);
-      }
-    },
-    [mediaLibrary, t],
-  );
-
   const handleAction = useCallback(
     async (action: 'open' | 'reveal', mediaId: string) => {
       setContextMenu(null);
@@ -458,31 +372,6 @@ export function MediaLibraryPanel({
     },
     [mediaLibrary, t],
   );
-
-  const handleImportSubmit = useCallback(async () => {
-    if (!importSourcePath.trim()) return;
-    setImporting(true);
-    setImportResult(null);
-    setLoadError(null);
-    try {
-      const res = await mediaLibrary.importTagStudioCopy({
-        sourceDbPath: importSourcePath.trim(),
-        uncRoot: importUncRoot.trim() || undefined,
-      });
-      if (res.ok) {
-        setImportResult(res.value);
-        if (res.value.ok) {
-          await refreshAll();
-        }
-      } else {
-        setLoadError(res.error.message || t('rpcError'));
-      }
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setImporting(false);
-    }
-  }, [importSourcePath, importUncRoot, mediaLibrary, refreshAll, t]);
 
   const toggleTagSelection = useCallback(
     (tag: { id: number; name: string }) => {
@@ -585,117 +474,33 @@ export function MediaLibraryPanel({
   const openMoveDialog = useCallback((item: MediaSearchItem) => {
     setContextMenu(null);
     setDeleteTarget(null);
-    setDeleteError(null);
     setMoveTarget(item);
-    setMoveSubdirInput(extractParentSubdir(item.relativePath));
-    setMoveError(null);
   }, []);
 
   const closeMoveDialog = useCallback(() => {
-    if (moveSubmitting) return;
     setMoveTarget(null);
-    setMoveError(null);
-  }, [moveSubmitting]);
+  }, []);
 
   const openDeleteDialog = useCallback((item: MediaSearchItem) => {
     setContextMenu(null);
     setMoveTarget(null);
-    setMoveError(null);
     setDeleteTarget(item);
-    setDeleteError(null);
   }, []);
 
   const closeDeleteDialog = useCallback(() => {
-    if (deleteSubmitting) return;
     setDeleteTarget(null);
-    setDeleteError(null);
-  }, [deleteSubmitting]);
+  }, []);
 
-  useEffect(() => {
-    if (!moveTarget && !deleteTarget) return;
-    const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
-      if (ev.key !== 'Escape') return;
-      if (moveTarget && !moveSubmitting) {
-        setMoveTarget(null);
-        setMoveError(null);
-      } else if (deleteTarget && !deleteSubmitting) {
-        setDeleteTarget(null);
-        setDeleteError(null);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [moveTarget, moveSubmitting, deleteTarget, deleteSubmitting]);
+  const handleFileOpRevisionConflict = useCallback(() => {
+    void executeSearch({ preserveAppliedFilters: true });
+  }, [executeSearch]);
 
-  const moveNorm = normalizePath(moveSubdirInput.trim());
-  const moveHasRootOrDrive =
-    moveNorm.ok && (moveNorm.path.startsWith('/') || /^[A-Za-z]:/.test(moveNorm.path));
-  const moveSegments = moveNorm.ok && moveNorm.path ? moveNorm.path.split('/') : [];
-  const moveHasHiddenSeg = moveSegments.some((seg) => seg.startsWith('.'));
-  const moveHasIllegalSeg = moveSegments.some(
-    (seg) => WINDOWS_ILLEGAL_DIR_CHARS_RE.test(seg) || seg.endsWith('.'),
-  );
-  const moveSubdirValid =
-    moveNorm.ok &&
-    moveNorm.path.length > 0 &&
-    !moveHasRootOrDrive &&
-    !moveHasHiddenSeg &&
-    !moveHasIllegalSeg;
-  const moveNormalizedSubdir = moveSubdirValid ? moveNorm.path : '';
-  const moveCurrentParent = moveTarget ? extractParentSubdir(moveTarget.relativePath) : '';
-  const moveIsSameTarget = Boolean(
-    moveTarget && moveSubdirValid && moveNormalizedSubdir === moveCurrentParent,
-  );
-  const moveInlineError = !moveSubdirValid
-    ? (!moveNorm.ok && moveNorm.code === 'PATH_TRAVERSAL_REJECTED') ||
-      moveHasRootOrDrive ||
-      moveHasHiddenSeg
-      ? t('moveMediaErrTraversal')
-      : t('moveMediaErrInvalidSubdir')
-    : moveIsSameTarget
-      ? t('moveMediaErrSameTarget')
-      : null;
-  const moveTargetPreview =
-    moveTarget && moveSubdirValid
-      ? `${moveNormalizedSubdir}/${extractLeafFilename(moveTarget.relativePath, moveTarget.filename)}`
-      : null;
-  const canConfirmMove = Boolean(
-    moveTarget && moveSubdirValid && !moveIsSameTarget && !moveSubmitting && !isDegraded,
-  );
-
-  const handleConfirmMove = useCallback(async () => {
-    if (!moveTarget || !moveSubdirValid || moveIsSameTarget || moveSubmitting || isDegraded) return;
-    setMoveSubmitting(true);
-    setMoveError(null);
-    try {
-      const res = await mediaLibrary.moveMedia({
-        mediaId: moveTarget.mediaId,
-        targetSubdir: moveNormalizedSubdir,
-        expectedRevision: moveTarget.revision,
-      });
-      if (!res.ok) {
-        setMoveError(res.error.message || t('rpcError'));
-        return;
-      }
-      const val = res.value;
-      if (!val.ok) {
-        if (val.code === 'REVISION_CONFLICT') {
-          setMoveError(t('errRevisionConflict'));
-          void executeSearch({ preserveAppliedFilters: true });
-        } else if (val.code === 'TARGET_EXISTS') {
-          setMoveError(val.message || t('moveMediaErrTargetExists'));
-        } else if (val.code === 'READ_ONLY_DEGRADED') {
-          setMoveError(t('errReadOnlyDegraded'));
-        } else {
-          setMoveError(val.message || t('errGeneric'));
-        }
-        return;
-      }
+  const handleMoveSuccess = useCallback(
+    async (relativePath: string) => {
       setMoveTarget(null);
-      setMoveError(null);
       setMediaOpStatus({
         ok: true,
-        message: `${t('moveMediaSuccessPrefix')} ${val.relativePath ?? moveNormalizedSubdir}`,
+        message: `${t('moveMediaSuccessPrefix')} ${relativePath}`,
       });
       await Promise.all([
         executeSearch({ preserveAppliedFilters: true }),
@@ -703,41 +508,13 @@ export function MediaLibraryPanel({
           if (ov.ok) setOverview(ov.value);
         }),
       ]);
-    } catch (err) {
-      setMoveError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setMoveSubmitting(false);
-    }
-  }, [moveTarget, moveSubdirValid, moveNormalizedSubdir, moveIsSameTarget, moveSubmitting, isDegraded, mediaLibrary, t, executeSearch]);
+    },
+    [executeSearch, mediaLibrary, t],
+  );
 
-  const handleConfirmDelete = useCallback(async () => {
-    if (!deleteTarget || deleteSubmitting || isDegraded) return;
-    setDeleteSubmitting(true);
-    setDeleteError(null);
-    try {
-      const res = await mediaLibrary.deleteMedia({
-        mediaId: deleteTarget.mediaId,
-        expectedRevision: deleteTarget.revision,
-      });
-      if (!res.ok) {
-        setDeleteError(res.error.message || t('rpcError'));
-        return;
-      }
-      const val = res.value;
-      if (!val.ok) {
-        if (val.code === 'REVISION_CONFLICT') {
-          setDeleteError(t('errRevisionConflict'));
-          void executeSearch({ preserveAppliedFilters: true });
-        } else if (val.code === 'READ_ONLY_DEGRADED') {
-          setDeleteError(t('errReadOnlyDegraded'));
-        } else {
-          setDeleteError(val.message || t('errGeneric'));
-        }
-        return;
-      }
-      const deletedId = deleteTarget.mediaId;
+  const handleDeleteSuccess = useCallback(
+    async (deletedId: string, trashRelativePath: string) => {
       setDeleteTarget(null);
-      setDeleteError(null);
       setSelectedMediaIds((prev) => {
         if (!prev.has(deletedId)) return prev;
         const next = new Set(prev);
@@ -746,7 +523,7 @@ export function MediaLibraryPanel({
       });
       setMediaOpStatus({
         ok: true,
-        message: `${t('deleteMediaSuccessPrefix')} ${val.trashRelativePath ?? '.trash'}`,
+        message: `${t('deleteMediaSuccessPrefix')} ${trashRelativePath}`,
       });
       await Promise.all([
         executeSearch({ preserveAppliedFilters: true }),
@@ -755,12 +532,9 @@ export function MediaLibraryPanel({
         }),
         loadTags(coordinator.getDraft().tagSearchInput),
       ]);
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDeleteSubmitting(false);
-    }
-  }, [deleteTarget, deleteSubmitting, isDegraded, mediaLibrary, t, executeSearch, loadTags, coordinator]);
+    },
+    [coordinator, executeSearch, loadTags, mediaLibrary, t],
+  );
 
   const handleRowKeyDown = useCallback(
     (ev: ReactKeyboardEvent<HTMLTableRowElement>, item: MediaSearchItem) => {
@@ -960,192 +734,29 @@ export function MediaLibraryPanel({
 
       {/* Import & M1 Diagnostics View (visible on Diagnostics tab, or inline on empty Library) */}
       {(mountedTabs.has('diagnostics') || showDiagnosticsVisible) ? (
-        <section
-          data-testid="diagnostics-drawer"
+        <DiagnosticsImportDrawer
+          t={t}
+          mediaLibrary={mediaLibrary}
           hidden={!showDiagnosticsVisible}
-          className={cx(css.panel, !showDiagnosticsVisible && css.hiddenTab)}
-        >
-          <div className={css.stack}>
-            <h3 className={css.sectionTitle}>{t('importHeading')}</h3>
-            <div className={css.row}>
-              <input
-                type="text"
-                data-testid="import-source-input"
-                value={importSourcePath}
-                onChange={(e) => setImportSourcePath(e.target.value)}
-                placeholder={t('importSourcePlaceholder')}
-                className={cx(css.control, css.controlFlexWide)}
-              />
-              <input
-                type="text"
-                data-testid="import-unc-input"
-                value={importUncRoot}
-                onChange={(e) => setImportUncRoot(e.target.value)}
-                placeholder={t('importUncPlaceholder')}
-                className={cx(css.control, css.controlFlex)}
-              />
-              <button
-                type="button"
-                data-testid="import-submit-btn"
-                disabled={importing || !importSourcePath.trim()}
-                onClick={() => void handleImportSubmit()}
-                className={cx(css.btn, css.btnPrimary)}
-              >
-                {importing ? t('importingBtn') : t('importBtn')}
-              </button>
-            </div>
-            {importResult ? (
-              <div
-                data-testid="import-result-banner"
-                className={cx(css.banner, importResult.ok ? css.bannerSuccess : css.bannerDanger)}
-              >
-                {importResult.message}
-              </div>
-            ) : null}
-          </div>
-
-          {status ? (
-            <div className={css.stack}>
-              <h3 className={css.sectionTitle}>{t('testItemsHeading')}</h3>
-              <div className={css.diagGrid}>
-                <div>
-                  <strong>{t('platform')}:</strong> <code>{status.platform}</code>
-                </div>
-                <div>
-                  <strong>{t('nodeVersion')}:</strong> <code>{status.nodeVersion}</code>
-                </div>
-                <div>
-                  <strong>{t('nodeSqlite')}:</strong>{' '}
-                  <code>
-                    {status.nodeSqliteAvailable ? t('statusAvailable') : t('statusMissingDriver')}
-                  </code>
-                </div>
-              </div>
-              <div className={css.stackSm}>
-                {status.items.map((item) => {
-                  const isOpening = pendingMediaId === `open:${item.mediaId}`;
-                  const isRevealing = pendingMediaId === `reveal:${item.mediaId}`;
-                  return (
-                    <div key={item.mediaId} className={cx(css.panelCompact, css.rowBetween)}>
-                      <div>
-                        <strong>{item.label}</strong>{' '}
-                        <code className={css.muted}>({item.mediaId})</code>
-                      </div>
-                      <div className={css.rowTight}>
-                        <button
-                          type="button"
-                          disabled={isOpening || isRevealing}
-                          onClick={() => void handleAction('open', item.mediaId)}
-                          className={cx(css.btn, css.btnSm)}
-                        >
-                          {t('openBtn')}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isOpening || isRevealing}
-                          onClick={() => void handleAction('reveal', item.mediaId)}
-                          className={cx(css.btn, css.btnSm)}
-                        >
-                          {t('revealBtn')}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-        </section>
+          status={status}
+          defaultSourcePath={overview?.defaultTagStudioSourcePath ?? ''}
+          defaultUncRoot={overview?.activeUncRoot ?? ''}
+          pendingMediaId={pendingMediaId}
+          onAction={handleAction}
+          onImportSuccess={refreshAll}
+          onError={setLoadError}
+        />
       ) : null}
 
       {/* Issue #6 Backup, Restore & Cold-Fallback Ops View (lazy-mounted, state-preserved) */}
       {mountedTabs.has('ops') && opsStatus ? (
-        <section
-          data-testid="ops-panel"
+        <OpsDrawer
+          t={t}
+          mediaLibrary={mediaLibrary}
+          opsStatus={opsStatus}
           hidden={activeTab !== 'ops'}
-          className={cx(css.panel, activeTab !== 'ops' && css.hiddenTab)}
-        >
-          <div className={css.rowBetween}>
-            <strong className={css.sectionTitle}>{t('opsHeading')}</strong>
-            <div className={css.row}>
-              <button
-                type="button"
-                data-testid="create-backup-btn"
-                disabled={backingUp}
-                onClick={() => void handleCreateBackup()}
-                className={cx(css.btn, css.btnPrimary)}
-              >
-                {backingUp ? t('opsCreatingBackup') : t('opsCreateBackupBtn')}
-              </button>
-              <button
-                type="button"
-                data-testid="export-json-btn"
-                disabled={exportingFormat !== null}
-                onClick={() => void handleExportReport('json')}
-                className={css.btn}
-              >
-                {exportingFormat === 'json' ? t('opsExporting') : t('opsExportJsonBtn')}
-              </button>
-              <button
-                type="button"
-                data-testid="export-csv-btn"
-                disabled={exportingFormat !== null}
-                onClick={() => void handleExportReport('csv')}
-                className={css.btn}
-              >
-                {exportingFormat === 'csv' ? t('opsExporting') : t('opsExportCsvBtn')}
-              </button>
-            </div>
-          </div>
-
-          <div className={cx(css.row, css.muted)}>
-            <span>
-              <strong>{t('opsRetentionLabel')}</strong> {opsStatus.dailyRetentionCount} /{' '}
-              {opsStatus.preMigrateRetentionCount}
-            </span>
-            <span>
-              <strong>{t('opsNasDirLabel')}</strong> <code>{opsStatus.nasBackupDir ?? '—'}</code>
-            </span>
-            <span>
-              <strong>Backup Dir:</strong> <code>{opsStatus.backupDir}</code>
-            </span>
-          </div>
-
-          {backupResult ? (
-            <div
-              role="status"
-              data-testid="backup-result-banner"
-              className={cx(css.banner, backupResult.ok ? css.bannerSuccess : css.bannerDanger)}
-            >
-              {backupResult.ok
-                ? `Backup OK: ${backupResult.backupPath} (sha256:${backupResult.sha256?.slice(0, 12)}, pruned:${backupResult.prunedCount ?? 0})${backupResult.nasCopyWarning ? ` · ${backupResult.nasCopyWarning}` : ''}`
-                : `Backup failed: ${backupResult.error}`}
-            </div>
-          ) : null}
-
-          {exportInfo ? (
-            <div role="status" data-testid="export-result-banner" className={css.banner}>
-              {exportInfo}
-            </div>
-          ) : null}
-
-          <div>
-            <strong>
-              {t('opsBackupsHeading')} ({opsStatus.backups.length}):
-            </strong>
-            {opsStatus.backups.length === 0 ? (
-              <div className={css.muted}>{t('opsNoBackups')}</div>
-            ) : (
-              <ul data-testid="ops-backup-list" className={css.backupList}>
-                {opsStatus.backups.slice(0, 10).map((b) => (
-                  <li key={b.path}>
-                    <code>{b.filename}</code> ({b.kind}, {Math.round(b.size / 1024)} KB)
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </section>
+          onOpsStatusChange={setOpsStatus}
+        />
       ) : null}
 
       {/* Issue #7 Staging & Recoverable Ingestion View (lazy-mounted, state-preserved) */}
@@ -1522,7 +1133,7 @@ export function MediaLibraryPanel({
                             <button
                               type="button"
                               data-testid={`move-media-btn-${item.mediaId}`}
-                              disabled={isDegraded || isOpening || isRevealing || moveSubmitting || deleteSubmitting}
+                              disabled={isDegraded || isOpening || isRevealing || fileOpBusy}
                               onClick={() => openMoveDialog(item)}
                               className={cx(css.btn, css.btnSm)}
                             >
@@ -1531,7 +1142,7 @@ export function MediaLibraryPanel({
                             <button
                               type="button"
                               data-testid={`delete-media-btn-${item.mediaId}`}
-                              disabled={isDegraded || isOpening || isRevealing || moveSubmitting || deleteSubmitting}
+                              disabled={isDegraded || isOpening || isRevealing || fileOpBusy}
                               onClick={() => openDeleteDialog(item)}
                               className={cx(css.btn, css.btnSm, css.btnDanger)}
                             >
@@ -1612,7 +1223,7 @@ export function MediaLibraryPanel({
             type="button"
             role="menuitem"
             data-testid="ctx-move-media"
-            disabled={isDegraded || moveSubmitting || deleteSubmitting}
+            disabled={isDegraded || fileOpBusy}
             onClick={() => openMoveDialog(contextMenu.item)}
             className={css.contextMenuItem}
           >
@@ -1622,7 +1233,7 @@ export function MediaLibraryPanel({
             type="button"
             role="menuitem"
             data-testid="ctx-delete-media"
-            disabled={isDegraded || moveSubmitting || deleteSubmitting}
+            disabled={isDegraded || fileOpBusy}
             onClick={() => openDeleteDialog(contextMenu.item)}
             className={cx(css.contextMenuItem, css.contextMenuItemDanger)}
           >
@@ -1631,160 +1242,19 @@ export function MediaLibraryPanel({
         </div>
       ) : null}
 
-      {moveTarget ? (
-        <div
-          className={css.modalBackdrop}
-          onClick={() => closeMoveDialog()}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="media-move-dialog-title"
-            data-testid="media-move-dialog"
-            className={css.modalDialog}
-            onClick={(ev) => ev.stopPropagation()}
-          >
-            <h3 id="media-move-dialog-title" className={css.sectionTitle}>
-              {t('moveMediaDialogTitle')}
-            </h3>
-            <div className={css.modalMetaBox}>
-              <div>
-                <strong>{moveTarget.filename}</strong>
-              </div>
-              <div className={css.muted}>
-                {t('moveMediaCurrentPath')}: <code className={css.pathCode}>{moveTarget.relativePath}</code>
-              </div>
-              <div className={css.muted}>
-                {t('moveMediaTagsPreserved')}: <strong>{moveTarget.tags.length}</strong>
-              </div>
-            </div>
-
-            <div className={css.stackSm}>
-              <label htmlFor="media-move-subdir-input" className={css.fieldLabel}>
-                {t('moveMediaSubdirLabel')}
-              </label>
-              <input
-                id="media-move-subdir-input"
-                type="text"
-                autoFocus
-                data-testid="media-move-subdir-input"
-                value={moveSubdirInput}
-                disabled={moveSubmitting}
-                onChange={(ev) => {
-                  setMoveSubdirInput(ev.target.value);
-                  setMoveError(null);
-                }}
-                onKeyDown={(ev) => {
-                  if (ev.key === 'Enter' && canConfirmMove) {
-                    ev.preventDefault();
-                    void handleConfirmMove();
-                  }
-                }}
-                placeholder={t('moveMediaSubdirPlaceholder')}
-                className={cx(css.control, css.controlFull, moveInlineError && css.settingsInputError)}
-              />
-              {moveInlineError ? (
-                <p role="alert" data-testid="media-move-validation-error" className={css.settingsError}>
-                  {moveInlineError}
-                </p>
-              ) : null}
-              {moveTargetPreview ? (
-                <div data-testid="media-move-target-preview" className={css.mutedSm}>
-                  {t('moveMediaTargetPreview')}: <code className={css.pathCode}>{moveTargetPreview}</code>
-                </div>
-              ) : null}
-            </div>
-
-            {moveError ? (
-              <div role="alert" data-testid="media-move-error" className={cx(css.banner, css.bannerDanger)}>
-                {moveError}
-              </div>
-            ) : null}
-
-            <div className={css.modalFooter}>
-              <button
-                type="button"
-                data-testid="media-move-cancel-btn"
-                disabled={moveSubmitting}
-                onClick={() => closeMoveDialog()}
-                className={css.btn}
-              >
-                {t('moveMediaCancelBtn')}
-              </button>
-              <button
-                type="button"
-                data-testid="media-move-confirm-btn"
-                disabled={!canConfirmMove}
-                onClick={() => void handleConfirmMove()}
-                className={cx(css.btn, css.btnPrimary)}
-              >
-                {moveSubmitting ? t('moveMediaMovingBtn') : t('moveMediaConfirmBtn')}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {deleteTarget ? (
-        <div
-          className={css.modalBackdrop}
-          onClick={() => closeDeleteDialog()}
-        >
-          <div
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="media-delete-dialog-title"
-            data-testid="media-delete-dialog"
-            className={css.modalDialog}
-            onClick={(ev) => ev.stopPropagation()}
-          >
-            <h3 id="media-delete-dialog-title" className={css.sectionTitle}>
-              {t('deleteMediaDialogTitle')}
-            </h3>
-            <div className={css.modalMetaBox}>
-              <div>
-                <strong>{deleteTarget.filename}</strong>
-              </div>
-              <div className={css.muted}>
-                {t('deleteMediaCurrentPath')}: <code className={css.pathCode}>{deleteTarget.relativePath}</code>
-              </div>
-              <div className={css.muted}>
-                {t('deleteMediaBoundTags')}: <strong>{deleteTarget.tags.length}</strong>
-              </div>
-            </div>
-            <div className={cx(css.banner, css.bannerWarn)}>
-              {t('deleteMediaDialogWarning')}
-            </div>
-
-            {deleteError ? (
-              <div role="alert" data-testid="media-delete-error" className={cx(css.banner, css.bannerDanger)}>
-                {deleteError}
-              </div>
-            ) : null}
-
-            <div className={css.modalFooter}>
-              <button
-                type="button"
-                data-testid="media-delete-cancel-btn"
-                disabled={deleteSubmitting}
-                onClick={() => closeDeleteDialog()}
-                className={css.btn}
-              >
-                {t('deleteMediaCancelBtn')}
-              </button>
-              <button
-                type="button"
-                data-testid="media-delete-confirm-btn"
-                disabled={deleteSubmitting || isDegraded}
-                onClick={() => void handleConfirmDelete()}
-                className={cx(css.btn, css.btnDanger)}
-              >
-                {deleteSubmitting ? t('deleteMediaDeletingBtn') : t('deleteMediaConfirmBtn')}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <MediaFileDialogs
+        t={t}
+        mediaLibrary={mediaLibrary}
+        moveTarget={moveTarget}
+        deleteTarget={deleteTarget}
+        isDegraded={isDegraded}
+        onCloseMove={closeMoveDialog}
+        onCloseDelete={closeDeleteDialog}
+        onBusyChange={setFileOpBusy}
+        onRevisionConflict={handleFileOpRevisionConflict}
+        onMoveSuccess={handleMoveSuccess}
+        onDeleteSuccess={handleDeleteSuccess}
+      />
     </div>
   );
 }
