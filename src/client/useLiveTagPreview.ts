@@ -47,7 +47,6 @@ export function useLiveTagPreview({
   tagNamesRef.current = tagNames;
   const mediaLibraryRef = useRef(mediaLibrary);
   mediaLibraryRef.current = mediaLibrary;
-  const previewTagNamesFn = mediaLibrary.previewTagNames;
 
   useEffect(() => {
     const tracker = trackerRef.current!;
@@ -95,7 +94,7 @@ export function useLiveTagPreview({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [previewTagNamesFn, scopeKey, requestKey, debounceMs, refreshTick]);
+  }, [scopeKey, requestKey, debounceMs, refreshTick]);
 
   const reset = useCallback((scheduleRefresh = false) => {
     trackerRef.current?.invalidate();

@@ -265,4 +265,48 @@ describe('useLiveTagPreview', () => {
     });
     expect(previewTagNames).toHaveBeenCalledTimes(3);
   });
+
+  it('does not loop or cancel debounce when mediaLibrary is a DSH Typert Proxy returning fresh method closures on every read', async () => {
+    vi.useFakeTimers();
+    const previewTagNamesImpl = vi.fn(async ({ names }: { names: readonly string[] }) => ({
+      ok: true as const,
+      value: names.map((rawName) => ({
+        rawName,
+        matchedTagId: null,
+        matchedTagName: null,
+        matchedVia: 'new' as const,
+      })),
+    }));
+    const proxyMediaLibrary = new Proxy(
+      {},
+      {
+        get(_target, prop) {
+          if (prop === 'previewTagNames') {
+            return (arg: { names: readonly string[] }) => previewTagNamesImpl(arg);
+          }
+          return undefined;
+        },
+      },
+    );
+    let latest!: UseLiveTagPreviewResult;
+
+    function Harness() {
+      latest = useLiveTagPreview({
+        mediaLibrary: proxyMediaLibrary as never,
+        scopeKey: 'f:/tmp/clip.mp4',
+        tagNames: ['Stage3PickedTag'],
+      });
+      return null;
+    }
+
+    render(<Harness />);
+    expect(latest.liveState.status).toBe('pending');
+    await act(async () => {
+      vi.advanceTimersByTime(DEFAULT_LIVE_TAG_PREVIEW_DEBOUNCE_MS);
+      await Promise.resolve();
+    });
+    expect(previewTagNamesImpl).toHaveBeenCalledTimes(1);
+    expect(latest.liveState.status).toBe('ready');
+    expect(latest.liveState.entries[0]?.matchedVia).toBe('new');
+  });
 });
