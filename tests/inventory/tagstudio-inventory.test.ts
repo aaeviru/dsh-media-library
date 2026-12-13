@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { runCli } from '../../scripts/inventory-tagstudio.ts'
-import { createMultiCandidateFixtureSet } from '../../src/inventory/fixture-builder.ts'
+import { createMultiCandidateFixtureSet } from '../fixtures/tagstudio-fixture-builder.ts'
 import {
   compareTagStudioCandidates,
   extractCatalogNumber,

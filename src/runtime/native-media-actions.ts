@@ -5,6 +5,7 @@ import {
   revealNativePath,
 } from '@deepseek-ai/dsh-native-command';
 import { openMediaLibraryDatabase } from '../db/schema.ts';
+import { parsePositiveMediaId } from '../domain/normalize.ts';
 import { normalizePath } from '../paths.ts';
 import type {
   MediaActionErrorCode,
@@ -247,57 +248,51 @@ export class NativeMediaActions {
   } {
     const { roots: defaultRoots, items } = this.config.getEffectiveRootsAndItems();
 
-    if (/^\d+$/.test(trimmedId)) {
-      const numericId = Number(trimmedId);
-      if (
-        Number.isSafeInteger(numericId) &&
-        numericId > 0 &&
-        fs.existsSync(this.lifecycle.localDatabasePath)
-      ) {
-        const { db } = openMediaLibraryDatabase({ dbPath: this.lifecycle.localDatabasePath });
-        try {
-          const tableExists = db
-            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_files'")
-            .get();
-          if (tableExists) {
-            const row = db
-              .prepare(
-                `SELECT
-                   mf.id,
-                   mf.root_id,
-                   mf.relative_path,
-                   mr.name AS root_label,
-                   mr.canonical_unc_root AS db_unc_root,
-                   mr.enabled AS root_enabled
-                 FROM media_files mf
-                 LEFT JOIN media_roots mr ON mr.id = mf.root_id
-                 WHERE mf.id = ?`,
-              )
-              .get(numericId) as
-              | {
-                  id: number;
-                  root_id: string;
-                  relative_path: string;
-                  root_label: string | null;
-                  db_unc_root: string | null;
-                  root_enabled: number | null;
-                }
-              | undefined;
+    const numericId = parsePositiveMediaId(trimmedId);
+    if (numericId !== null && fs.existsSync(this.lifecycle.localDatabasePath)) {
+      const { db } = openMediaLibraryDatabase({ dbPath: this.lifecycle.localDatabasePath });
+      try {
+        const tableExists = db
+          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_files'")
+          .get();
+        if (tableExists) {
+          const row = db
+            .prepare(
+              `SELECT
+                 mf.id,
+                 mf.root_id,
+                 mf.relative_path,
+                 mr.name AS root_label,
+                 mr.canonical_unc_root AS db_unc_root,
+                 mr.enabled AS root_enabled
+               FROM media_files mf
+               LEFT JOIN media_roots mr ON mr.id = mf.root_id
+               WHERE mf.id = ?`,
+            )
+            .get(numericId) as
+            | {
+                id: number;
+                root_id: string;
+                relative_path: string;
+                root_label: string | null;
+                db_unc_root: string | null;
+                root_enabled: number | null;
+              }
+            | undefined;
 
-            if (row) {
-              return {
-                found: true,
-                numericDbId: numericId,
-                mediaId: String(numericId),
-                rootId: String(row.root_id),
-                relativePath: String(row.relative_path),
-                roots: this.config.resolveEffectiveRootsForDbMediaRow(row),
-              };
-            }
+          if (row) {
+            return {
+              found: true,
+              numericDbId: numericId,
+              mediaId: String(numericId),
+              rootId: String(row.root_id),
+              relativePath: String(row.relative_path),
+              roots: this.config.resolveEffectiveRootsForDbMediaRow(row),
+            };
           }
-        } finally {
-          db.close();
         }
+      } finally {
+        db.close();
       }
     }
 
@@ -347,7 +342,7 @@ export class NativeMediaActions {
       };
     }
 
-    if (/^\d+$/.test(trimmedId) && fs.existsSync(this.lifecycle.localDatabasePath)) {
+    if (parsePositiveMediaId(trimmedId) !== null && fs.existsSync(this.lifecycle.localDatabasePath)) {
       await this.lifecycle.initialize();
     }
     const target = this.resolveTargetFromDatabaseOrSpike(trimmedId);

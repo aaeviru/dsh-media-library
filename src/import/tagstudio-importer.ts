@@ -10,13 +10,10 @@ import {
   resolveLocalDatabasePath,
   runDatabaseHealthChecks,
 } from '../db/schema.ts'
-import {
-  extractCatalogNumber,
-  extractIsoDate,
-  type FileFingerprint,
-  normalizeLookupKey,
-  withReadOnlySqlite,
-} from '../inventory/tagstudio-inventory.ts'
+import { extractCatalogNumber, extractIsoDate } from '../domain/catalog-codes.ts'
+import { normalizeTagName as normalizeLookupKey } from '../domain/normalize.ts'
+import type { FileFingerprint } from '../fs-safe-ops.ts'
+import { withReadOnlySqlite } from '../inventory/tagstudio-inventory.ts'
 import { normalizePath } from '../paths.ts'
 
 export interface TagStudioImportOptions {

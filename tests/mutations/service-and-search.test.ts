@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { importTagStudioDatabase } from '../../src/import/tagstudio-importer.ts'
-import { createM2ImportTagStudioFixture } from '../../src/inventory/fixture-builder.ts'
+import { createM2ImportTagStudioFixture } from '../fixtures/tagstudio-fixture-builder.ts'
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts'
 
 describe('Service-level tag management on the imported fixture (Issue #5 B3, B5, B7)', () => {

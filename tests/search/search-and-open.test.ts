@@ -6,7 +6,7 @@ import { performance } from 'node:perf_hooks'
 import { after, before, describe, it } from 'node:test'
 import { migrateDatabase, openMediaLibraryDatabase } from '../../src/db/schema.ts'
 import { importTagStudioDatabase } from '../../src/import/tagstudio-importer.ts'
-import { createM2ImportTagStudioFixture } from '../../src/inventory/fixture-builder.ts'
+import { createM2ImportTagStudioFixture } from '../fixtures/tagstudio-fixture-builder.ts'
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts'
 
 function computePercentile(sortedValues: readonly number[], percentile: number): number {

@@ -1,4 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
+import {
+  extractBackfillRouteFromMedia,
+  parseIsoYearMonth,
+  parseManualFc2Code,
+  resolveMetadataLookupRoute,
+  type MetadataLookupRoute,
+} from '../domain/catalog-codes.ts';
+import { normalizePerformerName, parsePositiveMediaId } from '../domain/normalize.ts';
 import type { MetadataFetcher, ProviderLookupResult } from '../ingestion/metadata-fetcher.ts';
 import {
   abort,
@@ -18,22 +26,16 @@ import {
 } from '../mutations/tag-write-helpers.ts';
 import { evaluatePerformerNamesReadOnly, previewTagNames } from '../performers/index.ts';
 import { getMediaDetailInDatabase } from '../search/search-repository.ts';
-import {
-  extractBackfillRouteFromMedia,
-  normalizePerformerName,
-  parseIsoYearMonth,
-  parseManualFc2Code,
-  resolveMetadataLookupRoute,
-  type ApplyMediaBackfillInput,
-  type ApplyMediaBackfillResult,
-  type BackfillPerformerDecision,
-  type BackfillRemoteMetadata,
-  type BackfillSuggestedFields,
-  type FetchBackfillMetadataResult,
-  type MediaDetailItem,
-  type MetadataLookupRoute,
-  type NormalTagPreviewEntry,
-  type PerformerAliasPolicy,
+import type {
+  ApplyMediaBackfillInput,
+  ApplyMediaBackfillResult,
+  BackfillPerformerDecision,
+  BackfillRemoteMetadata,
+  BackfillSuggestedFields,
+  FetchBackfillMetadataResult,
+  MediaDetailItem,
+  NormalTagPreviewEntry,
+  PerformerAliasPolicy,
 } from '../types.ts';
 
 export type BackfillLookupTarget =
@@ -100,14 +102,6 @@ function makeEmptyFetchError(params: {
   };
 }
 
-function parseNumericMediaId(raw: unknown): number | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const n = Number(trimmed);
-  return Number.isSafeInteger(n) && n > 0 ? n : null;
-}
-
 function hasMediaFilesTable(db: DatabaseSync): boolean {
   const row = db
     .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_files'")
@@ -120,7 +114,7 @@ export function prepareBackfillLookup(
   mediaId: unknown,
   catalogCodeOverride?: unknown,
 ): PrepareBackfillLookupResult {
-  const numericMediaId = parseNumericMediaId(mediaId);
+  const numericMediaId = parsePositiveMediaId(mediaId);
   if (numericMediaId === null) {
     return {
       ready: false,
@@ -246,7 +240,7 @@ export function buildBackfillDraftFromMetadata(
   resolvedCode: string,
   expectedRevision?: number | undefined,
 ): FetchBackfillMetadataResult {
-  const numericMediaId = parseNumericMediaId(mediaId);
+  const numericMediaId = parsePositiveMediaId(mediaId);
   const media =
     numericMediaId !== null && hasMediaFilesTable(db)
       ? getMediaDetailInDatabase(db, String(numericMediaId))
@@ -507,7 +501,7 @@ export function applyMediaBackfill(
         abort('INVALID_INPUT', 'Backfill input must be an object.');
       }
 
-      const numericMediaId = parseNumericMediaId(input.mediaId);
+      const numericMediaId = parsePositiveMediaId(input.mediaId);
       if (numericMediaId === null) {
         abort('INVALID_INPUT', `Invalid mediaId: ${String(input.mediaId)}`);
       }

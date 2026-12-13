@@ -5,7 +5,7 @@ import path from 'node:path'
 import { it } from 'node:test'
 import { openMediaLibraryDatabase } from '../../src/db/schema.ts'
 import { importTagStudioDatabase } from '../../src/import/tagstudio-importer.ts'
-import { createM2ImportTagStudioFixture } from '../../src/inventory/fixture-builder.ts'
+import { createM2ImportTagStudioFixture } from '../fixtures/tagstudio-fixture-builder.ts'
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts'
 
 it('B4: override allowlists fail closed and action states survive fresh queries', async () => {

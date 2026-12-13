@@ -1,5 +1,4 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { normalizeLookupKey } from '../inventory/tagstudio-inventory.ts'
 import type { MutationError, MutationErrorCode, MutationItemFailure } from '../types.ts'
 
 /** Hard upper bound for one `setMediaTags` request (`B3`, user-approved). */
@@ -156,6 +155,4 @@ export function cleanLabel(raw: unknown, what: string): string {
   return trimmed
 }
 
-export function normalizeLabel(label: string): string {
-  return normalizeLookupKey(label)
-}
+export { normalizeTagName as normalizeLabel } from '../domain/normalize.ts'

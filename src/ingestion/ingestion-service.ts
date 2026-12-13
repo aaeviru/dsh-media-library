@@ -9,11 +9,10 @@ import {
   verifyLocalFilesystemContainment,
   type IngestionFileOps,
 } from '../fs-safe-ops.ts';
-import { extractCatalogNumber, extractIsoDate } from '../inventory/tagstudio-inventory.ts';
+import { extractCatalogNumber, extractIsoDate, parseIsoYearMonth } from '../domain/catalog-codes.ts';
 import { abort, normalizeLabel, runMutation } from '../mutations/transaction.ts';
 import { findActiveTagByNameOrAlias, resolveOrCreateCustomTag } from '../mutations/tag-write-helpers.ts';
 import { normalizePath } from '../paths.ts';
-import { parseIsoYearMonth } from '../types.ts';
 import type {
   CommitIngestionResult,
   DeleteStagingFileInput,

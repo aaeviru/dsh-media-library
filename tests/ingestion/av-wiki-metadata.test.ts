@@ -21,7 +21,7 @@ import {
   IGNORED_CATALOG_PREFIXES,
   UNCENSORED_STUDIO_PREFIXES,
   UNCENSORED_STUDIO_REGEX,
-} from '../../src/inventory/tagstudio-inventory.ts';
+} from '../../src/domain/catalog-codes.ts';
 import { listPerformerReviewQueue } from '../../src/performers/index.ts';
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts';
 import type { MediaRootConfig } from '../../src/types.ts';

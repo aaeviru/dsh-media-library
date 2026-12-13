@@ -9,7 +9,7 @@ export {
   type BackfillLookupRoute,
   type BackfillStandardCode,
   type ExtractedFc2Code,
-} from './fc2-code.ts';
+} from '../domain/catalog-codes.ts';
 export {
   applyMediaBackfill,
   buildBackfillDraftFromMetadata,
