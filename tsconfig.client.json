@@ -30,6 +30,7 @@
   },
   "include": [
     "src/client",
+    "src/contracts",
     "src/paths.ts",
     "src/types.ts"
   ]
