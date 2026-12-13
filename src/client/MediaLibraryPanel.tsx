@@ -579,6 +579,16 @@ export function MediaLibraryPanel({
   const showDiagnosticsVisible =
     activeTab === 'diagnostics' || (activeTab === 'library' && overview?.counts.mediaFiles === 0);
 
+  useEffect(() => {
+    if (!showDiagnosticsVisible) return;
+    setMountedTabs((prev) => {
+      if (prev.has('diagnostics')) return prev;
+      const next = new Set(prev);
+      next.add('diagnostics');
+      return next;
+    });
+  }, [showDiagnosticsVisible]);
+
   return (
     <div className={css.root}>
       {/* Top Header & Mutually Exclusive State-Preserving Tab Navigation (Issue #42 B5) */}

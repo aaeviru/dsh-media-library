@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DiagnosticsImportDrawer } from '../../src/client/DiagnosticsImportDrawer.tsx';
 import { MediaFileDialogs } from '../../src/client/MediaFileDialogs.tsx';
+import { MediaLibraryPanel } from '../../src/client/MediaLibraryPanel.tsx';
 import { OpsDrawer } from '../../src/client/OpsDrawer.tsx';
 import { en, type MediaLibraryKey } from '../../src/client/locales.ts';
 import type { MediaLibraryNamespace } from '../../src/client/namespace.ts';
@@ -336,5 +337,70 @@ describe('MediaFileDialogs', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onCloseDelete).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('MediaLibraryPanel inline onboarding import state preservation', () => {
+  it('keeps DiagnosticsImportDrawer mounted and retains inline import edits across tab switches before Diagnostics is ever opened', async () => {
+    const mediaLibrary = {
+      spikeStatus: vi.fn(async () => ({ ok: true as const, value: BASE_SPIKE_STATUS })),
+      getLibraryOverview: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          databasePath: '/tmp/dsh-ops/library.sqlite3',
+          databaseExists: true,
+          schemaVersion: 8,
+          activeUncRoot: '//NAS/Share',
+          defaultTagStudioSourcePath: '/data/ts_library.sqlite',
+          counts: {
+            mediaFiles: 0,
+            tags: 0,
+            tagAliases: 0,
+            mediaTags: 0,
+            importRuns: 0,
+          },
+          latestImportRun: null,
+        },
+      })),
+      getOpsStatus: vi.fn(async () => ({ ok: true as const, value: BASE_OPS_STATUS })),
+      listTags: vi.fn(async () => ({ ok: true as const, value: { tags: [], ambiguousAliases: [] } })),
+      searchMedia: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          items: [],
+          total: 0,
+          limit: 50,
+          offset: 0,
+          hasMore: false,
+          elapsedMs: 1,
+          appliedTagIds: [],
+          ambiguousAliases: [],
+        },
+      })),
+    } as unknown as MediaLibraryNamespace;
+
+    render(<MediaLibraryPanel t={t} mediaLibrary={mediaLibrary} />);
+
+    const sourceInput = (await screen.findByTestId('import-source-input')) as HTMLInputElement;
+    const uncInput = screen.getByTestId('import-unc-input') as HTMLInputElement;
+
+    fireEvent.change(sourceInput, { target: { value: '/custom/edited/ts.sqlite' } });
+    fireEvent.change(uncInput, { target: { value: '//CustomNAS/Videos' } });
+    expect(sourceInput.value).toBe('/custom/edited/ts.sqlite');
+    expect(uncInput.value).toBe('//CustomNAS/Videos');
+
+    // Switch away to Ops tab without ever clicking Diagnostics
+    fireEvent.click(screen.getByTestId('toggle-ops-panel-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('ops-panel').hidden).toBe(false);
+    });
+
+    // Return to Library tab and verify the inline import form retained edits
+    fireEvent.click(screen.getByTestId('tab-library-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('diagnostics-drawer').hidden).toBe(false);
+    });
+    expect((screen.getByTestId('import-source-input') as HTMLInputElement).value).toBe('/custom/edited/ts.sqlite');
+    expect((screen.getByTestId('import-unc-input') as HTMLInputElement).value).toBe('//CustomNAS/Videos');
   });
 });
