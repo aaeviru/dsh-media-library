@@ -569,10 +569,62 @@ try {
       Math.abs(wrapBox.height - inputBox.height) <= 4,
       `${label}: expected .comboboxWrap height (${wrapBox.height}) to match inputBox.height (${inputBox.height}) within 4px`,
     );
-    assert.ok(
-      Math.abs(dropdownBox.y - (inputBox.y + inputBox.height + 4)) <= 4,
-      `${label}: expected dropdown y (${dropdownBox.y}) to hug input bottom+4 (${inputBox.y + inputBox.height + 4}) within 4px`,
+    const dropdownMeta = await dropdown.evaluate((el) => {
+      const dr = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      const clippingAncestors = [];
+      let cur = el.parentElement;
+      while (cur && cur !== document.documentElement) {
+        const acs = getComputedStyle(cur);
+        const clipsY = ["hidden", "clip", "auto", "scroll"].includes(acs.overflowY);
+        const clipsX = ["hidden", "clip", "auto", "scroll"].includes(acs.overflowX);
+        if (clipsY || clipsX) {
+          const ar = cur.getBoundingClientRect();
+          if (
+            (clipsY && (dr.top < ar.top - 0.5 || dr.bottom > ar.bottom + 0.5)) ||
+            (clipsX && (dr.left < ar.left - 0.5 || dr.right > ar.right + 0.5))
+          ) {
+            clippingAncestors.push({ tag: cur.tagName, className: String(cur.className) });
+          }
+        }
+        cur = cur.parentElement;
+      }
+      return {
+        parentIsBody: el.parentElement === document.body,
+        position: cs.position,
+        placement: el.getAttribute("data-placement"),
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        clippingAncestors,
+      };
+    });
+    assert.equal(dropdownMeta.parentIsBody, true, `${label}: expected TagPicker dropdown portaled to document.body`);
+    assert.equal(dropdownMeta.position, "fixed", `${label}: expected TagPicker dropdown position: fixed`);
+    assert.equal(
+      dropdownMeta.clippingAncestors.length,
+      0,
+      `${label}: expected zero clipping ancestors, got ${JSON.stringify(dropdownMeta.clippingAncestors)}`,
     );
+    assert.ok(
+      dropdownBox.y >= 4 && dropdownBox.y + dropdownBox.height <= dropdownMeta.viewportHeight - 4,
+      `${label}: expected dropdown inside viewport height (${dropdownMeta.viewportHeight}), got y=${dropdownBox.y} h=${dropdownBox.height}`,
+    );
+    assert.ok(
+      Math.abs(dropdownBox.x - inputBox.x) <= 4 && Math.abs(dropdownBox.width - inputBox.width) <= 4,
+      `${label}: expected dropdown x/width (${dropdownBox.x}, ${dropdownBox.width}) to align with input (${inputBox.x}, ${inputBox.width})`,
+    );
+    if (dropdownMeta.placement === "top") {
+      assert.ok(
+        Math.abs((dropdownBox.y + dropdownBox.height + 4) - inputBox.y) <= 4,
+        `${label}: expected flipped-top dropdown bottom+4 (${dropdownBox.y + dropdownBox.height + 4}) to hug input top (${inputBox.y}) within 4px`,
+      );
+    } else {
+      assert.equal(dropdownMeta.placement, "bottom", `${label}: unexpected data-placement=${dropdownMeta.placement}`);
+      assert.ok(
+        Math.abs(dropdownBox.y - (inputBox.y + inputBox.height + 4)) <= 4,
+        `${label}: expected dropdown y (${dropdownBox.y}) to hug input bottom+4 (${inputBox.y + inputBox.height + 4}) within 4px`,
+      );
+    }
     const wrapStyle = await wrap.evaluate((el) => {
       const cs = getComputedStyle(el);
       return { flexGrow: cs.flexGrow, flexShrink: cs.flexShrink, flexBasis: cs.flexBasis };
