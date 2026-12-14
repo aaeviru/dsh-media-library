@@ -184,8 +184,70 @@ export async function verifyBackfill({ page, mediaBtn, dshHome }) {
 
     await page.click('[data-testid="backfill-tag-picker-input"]');
     await assertTagPickerGeometry(page, 'MetadataBackfillPanel', 'backfill-tag-picker-input', 'backfill-tag-picker-dropdown', false);
+    // Issue #120 B1/B2: verify unclipped height, forced top flip on resize while open, and scroll tracking while open
+    try {
+      const bfInputLoc = page.locator('[data-testid="backfill-tag-picker-input"]');
+      const bfDropLoc = page.locator('[data-testid="backfill-tag-picker-dropdown"]');
+      const openDropBox = await bfDropLoc.boundingBox();
+      const openScrollHeight = await bfDropLoc.evaluate((el) => el.scrollHeight);
+      assert.ok(
+        openDropBox && openDropBox.height >= Math.min(openScrollHeight, 220),
+        `Issue #120 B1: expected unclipped full dropdown height >= ${Math.min(openScrollHeight, 220)}, got ${JSON.stringify(openDropBox)} (scrollHeight=${openScrollHeight})`,
+      );
+
+      const waitNextFrame = () =>
+        page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+      await page.setViewportSize({ width: 1280, height: 640 });
+      await bfInputLoc.scrollIntoViewIfNeeded();
+      await waitNextFrame();
+      const shortInputBox = await bfInputLoc.boundingBox();
+      const shortDropBox = await bfDropLoc.boundingBox();
+      assert.ok(shortInputBox && shortDropBox, 'Issue #120 B2: missing boundingBox after resize');
+      assert.ok(
+        Math.abs((shortDropBox.y + shortDropBox.height + 4) - shortInputBox.y) <= 4,
+        `Issue #120 B2: expected dropdown to flip above input on 1280x640 viewport, input=${JSON.stringify(shortInputBox)} drop=${JSON.stringify(shortDropBox)}`,
+      );
+      assert.ok(
+        shortDropBox.y >= 4 && shortDropBox.height >= Math.min(openScrollHeight, 200),
+        `Issue #120 B2: expected flipped dropdown inside viewport with generous height, got ${JSON.stringify(shortDropBox)}`,
+      );
+
+      const scrolledDelta = await bfInputLoc.evaluate((el) => {
+        let cur = el.parentElement;
+        while (cur && cur !== document.documentElement) {
+          const cs = getComputedStyle(cur);
+          if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && cur.scrollHeight > cur.clientHeight) {
+            const before = cur.scrollTop;
+            cur.scrollTop = Math.max(0, before - 80);
+            if (cur.scrollTop === before) cur.scrollTop = before + 80;
+            return cur.scrollTop - before;
+          }
+          cur = cur.parentElement;
+        }
+        return 0;
+      });
+      assert.notEqual(scrolledDelta, 0, 'Issue #120 B2: expected scrollable ancestor to scroll while dropdown is open');
+      await waitNextFrame();
+      const scrolledInputBox = await bfInputLoc.boundingBox();
+      const scrolledDropBox = await bfDropLoc.boundingBox();
+      assert.ok(scrolledInputBox && scrolledDropBox, 'Issue #120 B2: missing boundingBox after scroll');
+      assert.ok(
+        Math.abs(scrolledInputBox.y - shortInputBox.y) >= 20,
+        `Issue #120 B2: expected input to move on scroll (before=${shortInputBox.y}, after=${scrolledInputBox.y})`,
+      );
+      const alignedAfterScroll =
+        Math.abs(scrolledDropBox.y - (scrolledInputBox.y + scrolledInputBox.height + 4)) <= 4 ||
+        Math.abs((scrolledDropBox.y + scrolledDropBox.height + 4) - scrolledInputBox.y) <= 4;
+      assert.ok(
+        alignedAfterScroll,
+        `Issue #120 B2: expected dropdown to track input after scroll, input=${JSON.stringify(scrolledInputBox)} drop=${JSON.stringify(scrolledDropBox)}`,
+      );
+    } finally {
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
     await page.keyboard.press('Escape');
-    console.log('Issue #97 TagPicker dropdown geometry E2E (all 5 column + horizontal row call sites): PASS');
+    console.log('Issue #97 & #120 TagPicker dropdown geometry, portal unclip, flip, resize & scroll E2E: PASS');
 
     // Verify zero performer_review_queue writes during fetch, and Cancel writes nothing
     await page.click('[data-testid="backfill-cancel-btn"]');

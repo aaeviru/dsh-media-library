@@ -616,6 +616,7 @@
   position: relative;
   width: 100%;
   min-width: 220px;
+  anchor-name: var(--tag-picker-anchor);
 }
 
 .row > .comboboxWrap,
@@ -625,13 +626,20 @@
 }
 
 .dropdownMenu {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
+  position: fixed;
+  position-anchor: var(--tag-picker-anchor);
+  position-visibility: anchors-visible;
+  inset: auto;
+  top: calc(anchor(bottom) + 4px);
+  left: max(8px, min(anchor(left), calc(100vw - anchor-size(width) - 8px)));
+  width: min(anchor-size(width), calc(100vw - 16px));
+  height: fit-content;
+  max-height: min(240px, calc(100dvh - 16px));
+  margin: 0;
+  position-try-fallbacks: flip-block, --tag-picker-below-clamped, --tag-picker-above-clamped;
   z-index: 9998;
-  max-height: 240px;
   overflow-y: auto;
+  box-sizing: border-box;
   border-radius: 10px;
   border: 0;
   background: var(--dsw-alias-bg-layer-2);
@@ -641,6 +649,20 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+@position-try --tag-picker-below-clamped {
+  top: calc(anchor(bottom) + 4px);
+  bottom: 8px;
+  max-height: min(240px, 100%);
+  align-self: start;
+}
+
+@position-try --tag-picker-above-clamped {
+  top: 8px;
+  bottom: calc(anchor(top) + 4px);
+  max-height: min(240px, 100%);
+  align-self: end;
 }
 
 .dropdownItem {
