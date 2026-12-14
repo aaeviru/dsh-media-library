@@ -2,7 +2,7 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   useEffect,
-  useLayoutEffect,
+  useId,
   useRef,
   useState,
 } from 'react';
@@ -10,75 +10,6 @@ import { createPortal } from 'react-dom';
 import type { TagSummary } from '../../types.ts';
 import { cx } from './primitives.ts';
 import css from './styles.module.css';
-
-const DROPDOWN_GAP_PX = 4;
-const VIEWPORT_MARGIN_PX = 8;
-const DROPDOWN_MAX_HEIGHT_PX = 240;
-
-interface AnchorRectLike {
-  readonly top: number;
-  readonly bottom: number;
-  readonly left: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-interface DropdownPlacement {
-  readonly placement: 'bottom' | 'top';
-  readonly top?: number | undefined;
-  readonly bottom?: number | undefined;
-  readonly left: number;
-  readonly width: number;
-  readonly maxHeight: number;
-}
-
-function computeDropdownPlacement(
-  anchorRect: AnchorRectLike,
-  viewportWidth: number,
-  viewportHeight: number,
-): DropdownPlacement {
-  const safeViewportWidth = Math.max(0, viewportWidth);
-  const safeViewportHeight = Math.max(0, viewportHeight);
-  const maxAllowedWidth = Math.max(0, safeViewportWidth - VIEWPORT_MARGIN_PX * 2);
-  const width = anchorRect.width > 0 ? Math.min(anchorRect.width, maxAllowedWidth) : maxAllowedWidth;
-  const maxLeft = Math.max(0, safeViewportWidth - width - VIEWPORT_MARGIN_PX);
-  const minLeft = Math.min(VIEWPORT_MARGIN_PX, maxLeft);
-  const left = Math.max(minLeft, Math.min(anchorRect.left, maxLeft));
-  const spaceBelow = Math.max(
-    0,
-    safeViewportHeight - anchorRect.bottom - DROPDOWN_GAP_PX - VIEWPORT_MARGIN_PX,
-  );
-  const spaceAbove = Math.max(0, anchorRect.top - DROPDOWN_GAP_PX - VIEWPORT_MARGIN_PX);
-  const flipToTop = spaceBelow < DROPDOWN_MAX_HEIGHT_PX && spaceAbove > spaceBelow;
-  if (flipToTop) {
-    return {
-      placement: 'top',
-      bottom: Math.max(VIEWPORT_MARGIN_PX, safeViewportHeight - anchorRect.top + DROPDOWN_GAP_PX),
-      left,
-      width,
-      maxHeight: Math.min(DROPDOWN_MAX_HEIGHT_PX, spaceAbove),
-    };
-  }
-  return {
-    placement: 'bottom',
-    top: Math.max(VIEWPORT_MARGIN_PX, anchorRect.bottom + DROPDOWN_GAP_PX),
-    left,
-    width,
-    maxHeight: Math.min(DROPDOWN_MAX_HEIGHT_PX, spaceBelow),
-  };
-}
-
-function isSamePlacement(a: DropdownPlacement | null, b: DropdownPlacement): boolean {
-  return (
-    a !== null &&
-    a.placement === b.placement &&
-    a.top === b.top &&
-    a.bottom === b.bottom &&
-    a.left === b.left &&
-    a.width === b.width &&
-    a.maxHeight === b.maxHeight
-  );
-}
 
 export interface TagPickerProps {
   readonly query: string;
@@ -103,6 +34,8 @@ export interface TagPickerProps {
  * Searchable, keyboard-accessible tag combobox (Issue #28 / #47 B2).
  * Supports ArrowUp/ArrowDown/Home/End navigation, Enter selection, Escape/outside-click dismissal,
  * IME composition guard, alias display, and optional inline "+ Create & add" row.
+ * Portals its listbox to document.body and tethers it with CSS Anchor Positioning so clipping
+ * panel ancestors never truncate options and Chromium flips above when bottom space is tight.
  */
 export function TagPicker({
   query,
@@ -124,10 +57,9 @@ export function TagPicker({
 }: TagPickerProps) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [placement, setPlacement] = useState<DropdownPlacement | null>(null);
   const comboboxRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
-  const hadNonZeroAnchorRef = useRef(false);
+  const anchorName = `--dsh-tag-picker-${useId().replace(/[^\w-]/g, '')}`;
 
   const hasCreate = Boolean(showCreateOption && onCreateTag && createOptionText);
   const totalOptions = (hasCreate ? 1 : 0) + candidates.length;
@@ -138,61 +70,6 @@ export function TagPicker({
       return prev >= totalOptions ? 0 : prev;
     });
   }, [totalOptions, query]);
-
-  useLayoutEffect(() => {
-    if (!dropdownOpen || disabled) {
-      hadNonZeroAnchorRef.current = false;
-      setPlacement(null);
-      return;
-    }
-
-    const updatePosition = () => {
-      const wrap = comboboxRef.current;
-      if (!wrap) return;
-      const rect = wrap.getBoundingClientRect();
-      const hasSize = rect.width > 0 || rect.height > 0;
-      if (hasSize) {
-        hadNonZeroAnchorRef.current = true;
-      } else if (hadNonZeroAnchorRef.current) {
-        setDropdownOpen(false);
-        return;
-      }
-
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      if (hasSize && (rect.bottom <= 0 || rect.top >= vh || rect.right <= 0 || rect.left >= vw)) {
-        setDropdownOpen(false);
-        return;
-      }
-
-      const next = computeDropdownPlacement(rect, vw, vh);
-      setPlacement((prev) => (isSamePlacement(prev, next) ? prev : next));
-    };
-
-    const handleScroll = (ev: Event) => {
-      const target = ev.target;
-      if (target instanceof Node && dropdownRef.current?.contains(target)) {
-        return;
-      }
-      updatePosition();
-    };
-
-    updatePosition();
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', handleScroll, true);
-
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined' && comboboxRef.current) {
-      ro = new ResizeObserver(updatePosition);
-      ro.observe(comboboxRef.current);
-    }
-
-    return () => {
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', handleScroll, true);
-      ro?.disconnect();
-    };
-  }, [dropdownOpen, disabled]);
 
   useEffect(() => {
     if (!dropdownOpen) return;
@@ -274,15 +151,7 @@ export function TagPicker({
     }
   };
 
-  const dropdownStyle: CSSProperties | undefined = placement
-    ? {
-        ...(placement.top !== undefined ? { top: `${placement.top}px` } : {}),
-        ...(placement.bottom !== undefined ? { bottom: `${placement.bottom}px` } : {}),
-        left: `${placement.left}px`,
-        width: `${placement.width}px`,
-        maxHeight: `${placement.maxHeight}px`,
-      }
-    : undefined;
+  const anchorStyle = { '--tag-picker-anchor': anchorName } as CSSProperties;
 
   const dropdownNode =
     dropdownOpen && !disabled ? (
@@ -290,8 +159,7 @@ export function TagPicker({
         ref={dropdownRef}
         role="listbox"
         data-testid={dropdownTestId}
-        data-placement={placement?.placement}
-        style={dropdownStyle}
+        style={anchorStyle}
         onMouseDown={(e) => {
           if (e.target === e.currentTarget) e.preventDefault();
         }}
@@ -352,7 +220,7 @@ export function TagPicker({
     ) : null;
 
   return (
-    <div ref={comboboxRef} className={css.comboboxWrap}>
+    <div ref={comboboxRef} className={css.comboboxWrap} style={anchorStyle}>
       <input
         type="text"
         role="combobox"

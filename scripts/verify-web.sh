@@ -592,7 +592,6 @@ try {
       return {
         parentIsBody: el.parentElement === document.body,
         position: cs.position,
-        placement: el.getAttribute("data-placement"),
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         clippingAncestors,
@@ -613,18 +612,12 @@ try {
       Math.abs(dropdownBox.x - inputBox.x) <= 4 && Math.abs(dropdownBox.width - inputBox.width) <= 4,
       `${label}: expected dropdown x/width (${dropdownBox.x}, ${dropdownBox.width}) to align with input (${inputBox.x}, ${inputBox.width})`,
     );
-    if (dropdownMeta.placement === "top") {
-      assert.ok(
-        Math.abs((dropdownBox.y + dropdownBox.height + 4) - inputBox.y) <= 4,
-        `${label}: expected flipped-top dropdown bottom+4 (${dropdownBox.y + dropdownBox.height + 4}) to hug input top (${inputBox.y}) within 4px`,
-      );
-    } else {
-      assert.equal(dropdownMeta.placement, "bottom", `${label}: unexpected data-placement=${dropdownMeta.placement}`);
-      assert.ok(
-        Math.abs(dropdownBox.y - (inputBox.y + inputBox.height + 4)) <= 4,
-        `${label}: expected dropdown y (${dropdownBox.y}) to hug input bottom+4 (${inputBox.y + inputBox.height + 4}) within 4px`,
-      );
-    }
+    const hugsBelow = Math.abs(dropdownBox.y - (inputBox.y + inputBox.height + 4)) <= 4;
+    const hugsAbove = Math.abs((dropdownBox.y + dropdownBox.height + 4) - inputBox.y) <= 4;
+    assert.ok(
+      hugsBelow || hugsAbove,
+      `${label}: expected dropdown (y=${dropdownBox.y}, h=${dropdownBox.height}) to hug input (y=${inputBox.y}, h=${inputBox.height}) below or above within 4px`,
+    );
     const wrapStyle = await wrap.evaluate((el) => {
       const cs = getComputedStyle(el);
       return { flexGrow: cs.flexGrow, flexShrink: cs.flexShrink, flexBasis: cs.flexBasis };
