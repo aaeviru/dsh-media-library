@@ -14,12 +14,12 @@ import {
   toPickedTagPreviewEntry,
   upsertTagPreviewEntry,
 } from '../../src/client/tag-draft-preview.ts';
-import {
-  normalizeTagName,
-  type IngestionManifestTag,
-  type ManifestPerformerPreview,
-  type NormalTagPreviewEntry,
-  type TagSummary,
+import { normalizeTagName } from '../../src/domain/normalize.ts';
+import type {
+  IngestionManifestTag,
+  ManifestPerformerPreview,
+  NormalTagPreviewEntry,
+  TagSummary,
 } from '../../src/types.ts';
 
 function makePerformerPreview(

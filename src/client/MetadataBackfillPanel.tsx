@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  normalizeTagName,
-  type MediaDetailItem,
-  type MediaSearchItem,
-  type MediaSortField,
-  type MediaSortOrder,
-  type NormalTagPreviewEntry,
-  type PerformerAliasPolicy,
-  type PerformerCandidateTag,
-  type PerformerReviewReason,
-  type TagSummary,
+import { normalizeTagName } from '../domain/normalize.ts';
+import type {
+  MediaDetailItem,
+  MediaSearchItem,
+  MediaSortField,
+  MediaSortOrder,
+  NormalTagPreviewEntry,
+  PerformerAliasPolicy,
+  PerformerCandidateTag,
+  PerformerReviewReason,
+  TagSummary,
 } from '../types.ts';
 import {
   appendCandidateTagToDraft,

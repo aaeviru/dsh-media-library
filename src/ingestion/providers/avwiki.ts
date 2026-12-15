@@ -1,4 +1,4 @@
-import { parseStandardProductCode } from '../../types.ts';
+import { parseStandardProductCode } from '../../domain/catalog-codes.ts';
 import {
   cleanMetadataText,
   cleanPreservingPunctuation,

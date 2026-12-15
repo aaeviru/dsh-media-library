@@ -1,15 +1,15 @@
-import {
-  extractBackfillRouteFromMedia,
-  normalizeTagName,
-  type ApplyMediaBackfillInput,
-  type BackfillPerformerDecision,
-  type FetchBackfillMetadataResult,
-  type MediaSearchItem,
-  type MediaTagChip,
-  type NormalTagPreviewEntry,
-  type PerformerAliasPolicy,
-  type PerformerCandidateTag,
-  type PerformerReviewReason,
+import { extractBackfillRouteFromMedia } from '../domain/catalog-codes.ts';
+import { normalizeTagName } from '../domain/normalize.ts';
+import type {
+  ApplyMediaBackfillInput,
+  BackfillPerformerDecision,
+  FetchBackfillMetadataResult,
+  MediaSearchItem,
+  MediaTagChip,
+  NormalTagPreviewEntry,
+  PerformerAliasPolicy,
+  PerformerCandidateTag,
+  PerformerReviewReason,
 } from '../types.ts';
 import { buildResolvedTagPreviewMap } from './tag-draft-preview.ts';
 

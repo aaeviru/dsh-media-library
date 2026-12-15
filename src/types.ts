@@ -114,38 +114,3 @@ export type {
   UpsertPerformerAliasInput,
   UpsertPerformerAliasResult,
 } from './contracts/remote.ts';
-
-// ---------------------------------------------------------------------------
-// Shared Pure Runtime Helpers & Non-RPC Lookup Route Types
-// ---------------------------------------------------------------------------
-
-export {
-  normalizePerformerName,
-  normalizeTagName,
-  parsePositiveMediaId,
-} from './domain/normalize.ts';
-
-export {
-  extractBackfillRouteFromMedia,
-  extractBackfillRouteFromText,
-  extractCatalogNumber,
-  extractFc2CodeFromMedia,
-  extractFc2CodeFromText,
-  extractIsoDate,
-  extractStandardCodeFromText,
-  IGNORED_CATALOG_PREFIXES,
-  parseFc2Code,
-  parseIsoYearMonth,
-  parseManualBackfillRoute,
-  parseManualFc2Code,
-  parseStandardProductCode,
-  resolveMetadataLookupRoute,
-  UNCENSORED_STUDIO_PREFIXES,
-  UNCENSORED_STUDIO_REGEX,
-  type BackfillLookupRoute,
-  type BackfillStandardCode,
-  type ExtractedFc2Code,
-  type MetadataLookupRoute,
-  type ParsedFc2Code,
-  type ParsedStandardProductCode,
-} from './domain/catalog-codes.ts';
