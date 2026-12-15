@@ -11,7 +11,7 @@
 - **项目红线（不可违反的不变量）**：
   1. **只读源数据**：严禁修改生产或副本 TagStudio 数据库（`ts_library.sqlite`），导入前后必须校验源库 SHA-256 不变。
   2. **存储位置**：SQLite 数据库必须位于 Windows 本机 DSH 数据目录（如 `%DSH_HOME%/media-library/library.sqlite3`），严禁将在线写入的 SQLite 放在 SMB 共享、插件包目录或 `node_modules` 中。
-  3. **Host 唯一可信边界**：Client（React）和 Typert Remote 只传递 `mediaId` / `tagId` 与受控查询参数，严禁接收客户端传入的任意 Windows/UNC 路径；所有路径均由 Host 根据数据库记录与 allowlisted `media_roots` 通过 `normalizePath(...parts)`（`src/paths.ts`）重建并校验包含性。
+  3. **Host 唯一可信边界**：Client（React）和 Typert Remote 只传递 `mediaId` / `tagId` 与受控查询参数，严禁接收客户端传入的任意 Windows/UNC 路径；所有路径均由 Host 根据数据库记录与 allowlisted `media_roots` 通过 `normalizePath(...parts)`（`src/domain/paths.ts`）重建并校验包含性。
   4. **Harness 隔离**：未经 Contract 明确授权，不得修改 `deepseek-harness` workspace、根 lockfile、根 TypeScript 配置、系统注册表或用户个人 profile。
 
 ---

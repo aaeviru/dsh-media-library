@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { normalizePath } from '../../src/paths.ts';
+import { normalizePath } from '../../src/domain/paths.ts';
 import {
   DEFAULT_M1_ROOT_ID,
   MediaLibrarySpikeService,

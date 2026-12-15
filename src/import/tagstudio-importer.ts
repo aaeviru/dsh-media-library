@@ -14,7 +14,7 @@ import { extractCatalogNumber, extractIsoDate } from '../domain/catalog-codes.ts
 import { normalizeTagName as normalizeLookupKey } from '../domain/normalize.ts'
 import type { FileFingerprint } from '../fs-safe-ops.ts'
 import { withReadOnlySqlite } from '../inventory/tagstudio-inventory.ts'
-import { normalizePath } from '../paths.ts'
+import { normalizePath } from '../domain/paths.ts'
 
 export interface TagStudioImportOptions {
   readonly sourceDbPath: string

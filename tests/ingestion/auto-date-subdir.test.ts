@@ -17,7 +17,7 @@ import {
   scanStagingDirectory,
   type IngestionFileOps,
 } from '../../src/ingestion/index.ts';
-import { normalizePath } from '../../src/paths.ts';
+import { normalizePath } from '../../src/domain/paths.ts';
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts';
 import type { MediaRootConfig } from '../../src/types.ts';
 import { APP_VERSION } from '../../src/version.ts';

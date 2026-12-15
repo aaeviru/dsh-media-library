@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { normalizePath } from '../paths.ts';
+import { normalizePath } from '../domain/paths.ts';
 import {
   normalizeTagName,
   parseIsoYearMonth,

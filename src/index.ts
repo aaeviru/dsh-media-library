@@ -26,7 +26,7 @@ export {
   type PrepareBackfillLookupResult,
 } from './backfill/index.ts';
 export * from './types.ts';
-export * from './paths.ts';
+export * from './domain/paths.ts';
 
 export const name = 'dsh-media-library';
 export const inject = ['typert'];

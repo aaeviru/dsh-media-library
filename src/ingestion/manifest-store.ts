@@ -5,7 +5,7 @@ import { defaultIngestionFileOps, type IngestionFileOps } from '../fs-safe-ops.t
 import { extractCatalogNumber, extractIsoDate, parseIsoYearMonth } from '../domain/catalog-codes.ts';
 import { normalizeLabel } from '../mutations/transaction.ts';
 import { findActiveTagByNameOrAlias } from '../mutations/tag-write-helpers.ts';
-import { normalizePath } from '../paths.ts';
+import { normalizePath } from '../domain/paths.ts';
 import { evaluateManifestPerformers, normalizePerformerName } from '../performers/performer-service.ts';
 import type {
   FetchedMetadataCandidate,

@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { normalizePath } from '../paths.ts'
+import { normalizePath } from '../domain/paths.ts'
 import type {
   BackupKind,
   CreateBackupResult,

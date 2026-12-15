@@ -11,7 +11,7 @@ import {
   type IngestionFileOps,
 } from '../fs-safe-ops.ts';
 import { findManifestTask } from '../ingestion/ingestion-service.ts';
-import { normalizePath } from '../paths.ts';
+import { normalizePath } from '../domain/paths.ts';
 import type {
   DeleteMediaErrorCode,
   DeleteMediaInput,

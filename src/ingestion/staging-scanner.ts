@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { defaultIngestionFileOps, type IngestionFileOps } from '../fs-safe-ops.ts';
 import { extractCatalogNumber, extractIsoDate } from '../domain/catalog-codes.ts';
-import { normalizePath } from '../paths.ts';
+import { normalizePath } from '../domain/paths.ts';
 import type {
   IngestionManifest,
   IngestionState,
