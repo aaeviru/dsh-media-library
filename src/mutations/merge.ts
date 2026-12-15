@@ -6,6 +6,7 @@ import type {
   MergeTagsResult,
   PreviewMergeInput,
 } from '../types.ts'
+import { loadParentEdges, wouldFormCycle, type ParentEdge } from './tag-hierarchy.ts'
 import {
   abort,
   assertNotArchived,
@@ -79,24 +80,20 @@ function planMerge(db: DatabaseSync, input: PreviewMergeInput): MergePlan {
   }
 
   // Parent edges: child --> parent. Replace B with A, dedupe, then look for a cycle through A.
-  const allEdges = db.prepare('SELECT tag_id, parent_tag_id FROM tag_parents').all() as Array<{
-    tag_id: number
-    parent_tag_id: number
-  }>
-  const keep: Array<{ tagId: number; parentId: number }> = []
-  const involvingSource: Array<{ tagId: number; parentId: number }> = []
-  for (const e of allEdges) {
-    const edge = { tagId: Number(e.tag_id), parentId: Number(e.parent_tag_id) }
+  const allEdges = loadParentEdges(db)
+  const keep: ParentEdge[] = []
+  const involvingSource: ParentEdge[] = []
+  for (const edge of allEdges) {
     if (edge.tagId === source.id || edge.parentId === source.id) involvingSource.push(edge)
     else keep.push(edge)
   }
-  const key = (e: { tagId: number; parentId: number }): string => `${e.tagId}>${e.parentId}`
+  const key = (e: ParentEdge): string => `${e.tagId}>${e.parentId}`
   const existing = new Set(keep.map(key))
-  const newEdges: Array<{ tagId: number; parentId: number }> = []
+  const newEdges: ParentEdge[] = []
   let edgesDeduped = 0
   let selfLoop = false
   for (const e of involvingSource) {
-    const mapped = {
+    const mapped: ParentEdge = {
       tagId: e.tagId === source.id ? target.id : e.tagId,
       parentId: e.parentId === source.id ? target.id : e.parentId,
     }
@@ -112,28 +109,7 @@ function planMerge(db: DatabaseSync, input: PreviewMergeInput): MergePlan {
     newEdges.push(mapped)
   }
 
-  let wouldCreateCycle = selfLoop
-  if (!wouldCreateCycle) {
-    const parents = new Map<number, number[]>()
-    for (const e of [...keep, ...newEdges]) {
-      const list = parents.get(e.tagId) ?? []
-      list.push(e.parentId)
-      parents.set(e.tagId, list)
-    }
-    // Cycle through A exists iff A is reachable from itself following child -> parent edges.
-    const seen = new Set<number>()
-    const stack = [...(parents.get(target.id) ?? [])]
-    while (stack.length > 0) {
-      const id = stack.pop()!
-      if (id === target.id) {
-        wouldCreateCycle = true
-        break
-      }
-      if (seen.has(id)) continue
-      seen.add(id)
-      stack.push(...(parents.get(id) ?? []))
-    }
-  }
+  const wouldCreateCycle = selfLoop || wouldFormCycle([...keep, ...newEdges], target.id)
 
   const performerAliasesToMigrate: Array<{ id: number; normalizedName: string; rawAlias: string; policy: string }> = []
   const performerAliasesDeduped: Array<{ id: number; normalizedName: string; rawAlias: string; policy: string }> = []

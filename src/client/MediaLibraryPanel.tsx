@@ -113,7 +113,9 @@ export function MediaLibraryPanel({
   const [tagSearchInput, setTagSearchInput] = useState('');
   const [availableTags, setAvailableTags] = useState<readonly TagSummary[]>([]);
   const [tagAmbiguousAliases, setTagAmbiguousAliases] = useState<readonly AmbiguousAliasWarning[]>([]);
-  const [selectedTags, setSelectedTags] = useState<readonly { id: number; name: string }[]>([]);
+  const [selectedTags, setSelectedTags] = useState<
+    readonly { id: number; name: string; activeDescendantCount?: number | undefined }[]
+  >([]);
   const [untaggedOnly, setUntaggedOnly] = useState(false);
   const [sortBy, setSortBy] = useState<MediaSortField>('media_date');
   const [sortOrder, setSortOrder] = useState<MediaSortOrder>('desc');
@@ -374,7 +376,7 @@ export function MediaLibraryPanel({
   );
 
   const toggleTagSelection = useCallback(
-    (tag: { id: number; name: string }) => {
+    (tag: { id: number; name: string; activeDescendantCount?: number | undefined }) => {
       setSelectedTags((prev) => {
         const exists = prev.some((item) => item.id === tag.id);
         const next = exists ? prev.filter((item) => item.id !== tag.id) : [...prev, tag];
@@ -938,17 +940,29 @@ export function MediaLibraryPanel({
             {selectedTags.length > 0 ? (
               <div data-testid="active-tag-filters" className={css.rowTight}>
                 <span className={css.muted}>{t('activeTagFilters')}</span>
-                {selectedTags.map((tag) => (
-                  <button
-                    key={tag.id}
-                    type="button"
-                    data-testid={`active-tag-chip-${tag.id}`}
-                    onClick={() => toggleTagSelection(tag)}
-                    className={cx(css.pillChip, css.pillChipActive)}
-                  >
-                    {tag.name} ×
-                  </button>
-                ))}
+                {selectedTags.map((tag) => {
+                  const descCount =
+                    availableTags.find((item) => item.id === tag.id)?.activeDescendantCount ??
+                    tag.activeDescendantCount ??
+                    0;
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      data-testid={`active-tag-chip-${tag.id}`}
+                      onClick={() => toggleTagSelection(tag)}
+                      className={cx(css.pillChip, css.pillChipActive)}
+                    >
+                      {tag.name}
+                      {descCount > 0 ? (
+                        <span className={css.mutedSm}>
+                          ({t('tagFilterIncludesDescendants').replace('{count}', String(descCount))})
+                        </span>
+                      ) : null}{' '}
+                      ×
+                    </button>
+                  );
+                })}
               </div>
             ) : null}
 
@@ -964,11 +978,29 @@ export function MediaLibraryPanel({
                       key={tag.id}
                       type="button"
                       data-testid={`tag-option-${tag.id}`}
-                      onClick={() => toggleTagSelection({ id: tag.id, name: tag.name })}
+                      onClick={() =>
+                        toggleTagSelection({
+                          id: tag.id,
+                          name: tag.name,
+                          activeDescendantCount: tag.activeDescendantCount,
+                        })
+                      }
                       className={cx(css.pillChip, isSelected && css.pillChipActive)}
                     >
                       {tag.name}
-                      {aliasLabel} <span className={css.mutedSm}>[{tag.mediaCount}]</span>
+                      {aliasLabel}
+                      {(tag.activeDescendantCount ?? 0) > 0 ? (
+                        <span
+                          data-testid={`tag-descendant-badge-${tag.id}`}
+                          className={css.subCountBadge}
+                        >
+                          {t('tagDescendantCountHint').replace(
+                            '{count}',
+                            String(tag.activeDescendantCount ?? 0),
+                          )}
+                        </span>
+                      ) : null}{' '}
+                      <span className={css.mutedSm}>[{tag.mediaCount}]</span>
                     </button>
                   );
                 })}

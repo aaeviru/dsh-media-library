@@ -109,6 +109,8 @@ export type {
   StagingFileItem,
   TagMutationResult,
   TagMutationSuccess,
+  TagParentInput,
+  TagRelationRef,
   TagRevisionInput,
   TagSummary,
   UpsertPerformerAliasInput,

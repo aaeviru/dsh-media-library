@@ -133,6 +133,13 @@ export const ambiguousAliasWarningSchema = z.object({
 }).readonly();
 export type AmbiguousAliasWarning = z.infer<typeof ambiguousAliasWarningSchema>;
 
+export const tagRelationRefSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  archived: z.boolean(),
+}).readonly();
+export type TagRelationRef = z.infer<typeof tagRelationRefSchema>;
+
 export const tagSummarySchema = z.object({
   id: z.number(),
   name: z.string(),
@@ -143,6 +150,11 @@ export const tagSummarySchema = z.object({
   revision: z.number(),
   archived: z.boolean(),
   mergedIntoId: z.number().nullable(),
+  parentIds: z.array(z.number()).readonly().optional(),
+  childIds: z.array(z.number()).readonly().optional(),
+  parents: z.array(tagRelationRefSchema).readonly().optional(),
+  children: z.array(tagRelationRefSchema).readonly().optional(),
+  activeDescendantCount: z.number().optional(),
 }).readonly();
 export type TagSummary = z.infer<typeof tagSummarySchema>;
 
@@ -274,6 +286,9 @@ export const mutationErrorCodeSchema = z.enum([
   'BATCH_TOO_LARGE',
   'TAG_IN_USE',
   'MERGE_WOULD_CREATE_CYCLE',
+  'TAG_PARENT_CYCLE',
+  'TAG_PARENT_CONFLICT',
+  'TAG_PARENT_NOT_FOUND',
   'TAG_ARCHIVED',
   'TAG_NOT_ARCHIVED',
   'READ_ONLY_DEGRADED',
@@ -313,6 +328,13 @@ export const aliasInputSchema = z.object({
   expectedRevision: z.number(),
 }).readonly();
 export type AliasInput = z.infer<typeof aliasInputSchema>;
+
+export const tagParentInputSchema = z.object({
+  tagId: z.number(),
+  parentTagId: z.number(),
+  expectedRevision: z.number(),
+}).readonly();
+export type TagParentInput = z.infer<typeof tagParentInputSchema>;
 
 export const tagRevisionInputSchema = z.object({
   tagId: z.number(),
@@ -1191,6 +1213,16 @@ export const MEDIA_LIBRARY_REMOTE_CONTRACT = {
   removeAlias: {
     description: 'Remove an alias from a tag using optimistic revision checking.',
     param: { name: 'input', description: 'Tag id, alias text and expected revision.', schema: aliasInputSchema, tsType: 'AliasInput' },
+    result: { schema: tagMutationResultSchema, tsType: 'TagMutationResult' },
+  },
+  addTagParent: {
+    description: 'Attach a direct parent tag edge in tag_parents with optimistic revision checking and in-transaction DAG cycle rejection.',
+    param: { name: 'input', description: 'Child tag id, parent tag id, and expected child revision.', schema: tagParentInputSchema, tsType: 'TagParentInput' },
+    result: { schema: tagMutationResultSchema, tsType: 'TagMutationResult' },
+  },
+  removeTagParent: {
+    description: 'Remove a direct parent tag edge from tag_parents with optimistic revision checking.',
+    param: { name: 'input', description: 'Child tag id, parent tag id, and expected child revision.', schema: tagParentInputSchema, tsType: 'TagParentInput' },
     result: { schema: tagMutationResultSchema, tsType: 'TagMutationResult' },
   },
   setMediaTags: {

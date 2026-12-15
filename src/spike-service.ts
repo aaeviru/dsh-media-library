@@ -12,8 +12,8 @@ import {
   softDeleteStagingFile, type IngestionFileOps,
 } from './ingestion/index.ts';
 import {
-  addAlias, archiveTag, createTag, mergeTags, moveIndexedMediaFile, previewMerge,
-  removeAlias, renameTag, restoreTag, setMediaTags, softDeleteIndexedMediaFile,
+  addAlias, addTagParent, archiveTag, createTag, mergeTags, moveIndexedMediaFile, previewMerge,
+  removeAlias, removeTagParent, renameTag, restoreTag, setMediaTags, softDeleteIndexedMediaFile,
 } from './mutations/index.ts';
 import { normalizeLabel } from './mutations/transaction.ts';
 import {
@@ -139,6 +139,8 @@ export class MediaLibrarySpikeService {
   renameTag(input: T.RenameTagInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => renameTag(db, input)); }
   addAlias(input: T.AliasInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => addAlias(db, input)); }
   removeAlias(input: T.AliasInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => removeAlias(db, input)); }
+  addTagParent(input: T.TagParentInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => addTagParent(db, input)); }
+  removeTagParent(input: T.TagParentInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => removeTagParent(db, input)); }
   setMediaTags(input: T.SetMediaTagsInput): Promise<T.SetMediaTagsResult> { return this.lifecycle.withWriteDb((db) => setMediaTags(db, input)); }
   archiveTag(input: T.TagRevisionInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => archiveTag(db, input)); }
   restoreTag(input: T.TagRevisionInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => restoreTag(db, input)); }

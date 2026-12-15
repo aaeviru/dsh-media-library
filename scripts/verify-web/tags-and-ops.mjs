@@ -144,6 +144,110 @@ export async function verifyTagsAndOps({ page }) {
   await page.click('[data-testid="toggle-tag-mgmt-btn"]');
   console.log('Issue #5 M3 UI E2E (XSS-as-data, create/alias/rename/archive/restore, batch tag, merge preview+confirm): PASS');
 
+  // Issue #125 M5-A E2E: parent-child edge add/remove, cycle rejection, archive warning, and transitive parent search
+  await page.click('[data-testid="toggle-tag-mgmt-btn"]');
+  await page.waitForSelector('[data-testid="tag-management-panel"]');
+  await page.fill('[data-testid="tagmgmt-filter-input"]', '');
+
+  await page.fill('[data-testid="tagmgmt-create-input"]', 'M5_Parent');
+  await page.click('[data-testid="tagmgmt-create-btn"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="tagmgmt-selected-name"]')?.textContent === 'M5_Parent');
+
+  await page.fill('[data-testid="tagmgmt-create-input"]', 'M5_Child');
+  await page.click('[data-testid="tagmgmt-create-btn"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="tagmgmt-selected-name"]')?.textContent === 'M5_Child');
+
+  // Attach M5_Parent as parent of M5_Child via searchable TagPicker
+  await page.click('[data-testid="tagmgmt-parent-picker-input"]');
+  await page.fill('[data-testid="tagmgmt-parent-picker-input"]', 'M5_Parent');
+  await page.waitForSelector('[data-testid="tagmgmt-parent-picker-dropdown"]');
+  await assertTagPickerGeometry(
+    page,
+    'TagManagementPanel(ParentPicker)',
+    'tagmgmt-parent-picker-input',
+    'tagmgmt-parent-picker-dropdown',
+    true,
+  );
+  await page.keyboard.press('Enter');
+  await page.click('[data-testid="tagmgmt-parent-add-btn"]');
+  await page.locator('[data-testid="tagmgmt-busy"]').waitFor({ state: 'detached' });
+  await page.waitForSelector('[data-testid="tagmgmt-message"]');
+  assert.ok(
+    (await page.locator('[data-testid="tagmgmt-parents-section"]').innerText()).includes('M5_Parent'),
+    'Expected M5_Parent to appear under M5_Child parent tags',
+  );
+
+  // Click parent pill to jump to M5_Parent and verify direct child + descendant badge + archive warning
+  await page.locator('button[data-testid^="tagmgmt-parent-jump-"]').first().click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="tagmgmt-selected-name"]')?.textContent === 'M5_Parent');
+  assert.ok(
+    (await page.locator('[data-testid="tagmgmt-children-section"]').innerText()).includes('M5_Child'),
+    'Expected M5_Child to appear under M5_Parent direct children',
+  );
+  await page.waitForSelector('[data-testid="tagmgmt-descendant-count"]');
+
+  await page.click('[data-testid="tagmgmt-archive-btn"]');
+  await page.waitForSelector('[data-testid="tagmgmt-archive-descendant-warning"]');
+  await page.click('[data-testid="tagmgmt-archive-cancel-btn"]');
+
+  // Attempt reverse edge M5_Parent -> M5_Child and verify TAG_PARENT_CYCLE rejection
+  await page.click('[data-testid="tagmgmt-parent-picker-input"]');
+  await page.fill('[data-testid="tagmgmt-parent-picker-input"]', 'M5_Child');
+  await page.waitForSelector('[data-testid="tagmgmt-parent-picker-dropdown"]');
+  await page.keyboard.press('Enter');
+  await page.click('[data-testid="tagmgmt-parent-add-btn"]');
+  await page.locator('[data-testid="tagmgmt-busy"]').waitFor({ state: 'detached' });
+  const cycleErr = await page.locator('[data-testid="tagmgmt-error"]').innerText();
+  assert.ok(cycleErr.includes('TAG_PARENT_CYCLE'), `Expected TAG_PARENT_CYCLE error, got: ${cycleErr}`);
+
+  // Tag first media row with M5_Child only, then filter Library by M5_Parent to prove transitive descendant search
+  await page.click('[data-testid="tab-library-btn"]');
+  await page.click('[data-testid="search-reset-btn"]');
+  await page.waitForFunction(() => document.querySelectorAll('input[data-testid^="select-media-checkbox-"]').length >= 1);
+  // Clear any previously checked rows then select only the first row
+  const clearBatchBtn = page.locator('[data-testid="batch-clear-btn"]');
+  if (await clearBatchBtn.isVisible()) {
+    await clearBatchBtn.click();
+  }
+  await page.locator('input[data-testid^="select-media-checkbox-"]').first().check();
+  await page.waitForSelector('[data-testid="batch-tag-bar"]');
+  await page.click('[data-testid="batch-tag-input"]');
+  await page.fill('[data-testid="batch-tag-input"]', 'M5_Child');
+  await page.waitForSelector('[data-testid="batch-tag-dropdown"]');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('[data-testid="batch-result-banner"]');
+  await page.click('[data-testid="batch-clear-btn"]');
+
+  await page.fill('[data-testid="tag-search-input"]', 'M5_Parent');
+  const m5ParentOption = page.locator('button[data-testid^="tag-option-"]', { hasText: 'M5_Parent' }).first();
+  await m5ParentOption.waitFor();
+  assert.ok(
+    (await m5ParentOption.locator('[data-testid^="tag-descendant-badge-"]').count()) === 1,
+    'Expected M5_Parent tag pill to show active descendant count badge',
+  );
+  await m5ParentOption.click();
+  await page.waitForFunction(
+    () => (document.querySelector('[data-testid="search-results-summary"]')?.textContent ?? '').includes('(1 / 1'),
+  );
+
+  // Remove parent edge M5_Child -> M5_Parent and verify M5_Parent no longer matches the M5_Child-only row
+  await page.click('[data-testid="toggle-tag-mgmt-btn"]');
+  await page.fill('[data-testid="tagmgmt-filter-input"]', 'M5_Child');
+  await page.locator('button[data-testid^="tagmgmt-row-"]', { hasText: 'M5_Child' }).first().click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="tagmgmt-selected-name"]')?.textContent === 'M5_Child');
+  await page.locator('button[data-testid^="tagmgmt-parent-remove-"]').first().click();
+  await page.locator('[data-testid="tagmgmt-busy"]').waitFor({ state: 'detached' });
+  await page.waitForSelector('[data-testid="tagmgmt-message"]');
+  await page.fill('[data-testid="tagmgmt-filter-input"]', '');
+
+  await page.click('[data-testid="tab-library-btn"]');
+  await page.waitForFunction(
+    () => (document.querySelector('[data-testid="search-results-summary"]')?.textContent ?? '').includes('(0 / 0'),
+  );
+  await page.click('[data-testid="search-reset-btn"]');
+  await page.fill('[data-testid="tag-search-input"]', '');
+  console.log('Issue #125 M5-A UI E2E (parent-child add/remove, cycle block, archive warning, transitive parent search): PASS');
+
   // Issue #6 M3 Ops E2E: open Backup & Ops panel, create verified backup, export JSON & CSV mapping reports
   await page.click('[data-testid="toggle-ops-panel-btn"]');
   await page.waitForSelector('[data-testid="ops-panel"]');
