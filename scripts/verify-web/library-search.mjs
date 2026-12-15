@@ -50,9 +50,10 @@ export async function verifyLibrarySearch({ page, fixtureDb, dshHome, errors }) 
   const studioTestId = await studioOption.getAttribute('data-testid');
   await page.fill('[data-testid="tag-search-input"]', 'alpha');
   await page.locator(`[data-testid="${studioTestId}"]`).click();
-  await waitRows(2);
-  await page.fill('[data-testid="tag-search-input"]', 'PA');
-  await suggestions.getByRole('button', { name: /^Performer A / }).click();
+  // Studio Alpha is parent of Performer A in the M2 fixture -> matches 3 rows transitively
+  await waitRows(3);
+  await page.fill('[data-testid="tag-search-input"]', 'fav');
+  await suggestions.getByRole('button', { name: /^Favorite / }).click();
   await waitRows(1);
   assert.ok((await page.locator('tr[data-testid^="media-row-"]').innerText()).includes('LIB-101_part1'));
   await reset();

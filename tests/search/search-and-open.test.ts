@@ -100,11 +100,12 @@ describe('M2 Read-Only Search, Keyset Pagination, Native Open & 10k/100k Benchma
       searchByStudioName.items.map(i => i.mediaId),
       searchByStudioAlias.items.map(i => i.mediaId),
     )
-    assert.equal(searchByStudioName.totalMatching, 2) // LIB-101_part1.mkv and FC2-PPV-1476760/video.mp4
+    assert.equal(searchByStudioName.totalMatching, 3) // LIB-101_part1.mkv, LIB-101_part2 (via child Performer A), and FC2-PPV-1476760/video.mp4
 
-    // Multi-tag AND filter: Performer A AND Studio Alpha -> only LIB-101_part1.mkv
+    // Multi-tag AND filter: Favorite AND Performer A -> only LIB-101_part1.mkv
+    const favoriteTagId = (await service.listTags({ query: 'Favorite' })).tags[0]!.id
     const andSearch = await service.searchMedia({
-      tagIds: [performerATagId, searchByStudioName.resolvedTagIds[0]!],
+      tagIds: [performerATagId, favoriteTagId],
     })
     assert.equal(andSearch.totalMatching, 1)
     assert.equal(andSearch.items[0]?.filename, 'LIB-101_part1.mkv')

@@ -64,6 +64,7 @@ import type {
   SetMediaTagsResult,
   SpikeStatus,
   TagMutationResult,
+  TagParentInput,
   TagRevisionInput,
   UpsertPerformerAliasInput,
   UpsertPerformerAliasResult,
@@ -219,6 +220,22 @@ export class MediaLibraryRemote extends TypertRemoteService {
   @Remote('removeAlias')
   async removeAlias(input: AliasInput): Promise<TagMutationResult> {
     return this.spikeService.removeAlias(input);
+  }
+
+  /**
+   * Attach a direct parent tag edge in tag_parents with optimistic revision checking and DAG cycle rejection.
+   */
+  @Remote('addTagParent')
+  async addTagParent(input: TagParentInput): Promise<TagMutationResult> {
+    return this.spikeService.addTagParent(input);
+  }
+
+  /**
+   * Remove a direct parent tag edge from tag_parents with optimistic revision checking.
+   */
+  @Remote('removeTagParent')
+  async removeTagParent(input: TagParentInput): Promise<TagMutationResult> {
+    return this.spikeService.removeTagParent(input);
   }
 
   /**

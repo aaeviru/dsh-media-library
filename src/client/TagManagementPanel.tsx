@@ -3,6 +3,7 @@ import type {
   MergePreviewSuccess,
   MutationError,
   MutationErrorCode,
+  TagRelationRef,
   TagSummary,
 } from '../types.ts';
 import type { MediaLibraryKey } from './locales.ts';
@@ -20,6 +21,9 @@ const ERROR_KEYS: Partial<Record<MutationErrorCode, MediaLibraryKey>> = {
   BATCH_TOO_LARGE: 'errBatchTooLarge',
   TAG_IN_USE: 'errTagInUse',
   MERGE_WOULD_CREATE_CYCLE: 'errMergeCycle',
+  TAG_PARENT_CYCLE: 'errTagParentCycle',
+  TAG_PARENT_CONFLICT: 'errTagParentConflict',
+  TAG_PARENT_NOT_FOUND: 'errTagParentNotFound',
   TAG_ARCHIVED: 'errTagArchived',
   READ_ONLY_DEGRADED: 'errReadOnlyDegraded',
 };
@@ -48,16 +52,21 @@ export function TagManagementPanel({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [detachedSelected, setDetachedSelected] = useState<TagSummary | null>(null);
 
   const [createName, setCreateName] = useState('');
   const [renameValue, setRenameValue] = useState('');
   const [aliasValue, setAliasValue] = useState('');
   const [mergeSourceId, setMergeSourceId] = useState<number | null>(null);
   const [mergeQuery, setMergeQuery] = useState('');
+  const [parentCandidateId, setParentCandidateId] = useState<number | null>(null);
+  const [parentQuery, setParentQuery] = useState('');
+  const [parentOptionPool, setParentOptionPool] = useState<readonly TagSummary[] | null>(null);
   const [preview, setPreview] = useState<MergePreviewSuccess | null>(null);
   const [confirmingArchive, setConfirmingArchive] = useState(false);
 
-  const selected = tags.find((tag) => tag.id === selectedId) ?? null;
+  const selectedInPage = tags.find((tag) => tag.id === selectedId) ?? null;
+  const selected = selectedInPage ?? (detachedSelected?.id === selectedId ? detachedSelected : null);
 
   const reload = useCallback(async () => {
     try {
@@ -67,7 +76,20 @@ export function TagManagementPanel({
         includeArchived: showArchived,
       });
       if (res.ok) {
-        setTags(res.value.tags);
+        const nextTags = res.value.tags;
+        setTags(nextTags);
+        if (selectedId !== null && !nextTags.some((tag) => tag.id === selectedId)) {
+          const singleRes = await mediaLibrary.listTags({
+            tagIds: [selectedId],
+            limit: 1,
+            includeArchived: true,
+          });
+          if (singleRes.ok) {
+            setDetachedSelected(singleRes.value.tags[0] ?? null);
+          }
+        } else {
+          setDetachedSelected(null);
+        }
       } else {
         setError(res.error.message || t('rpcError'));
       }
@@ -76,21 +98,73 @@ export function TagManagementPanel({
     } finally {
       setLoaded(true);
     }
-  }, [mediaLibrary, query, showArchived, t]);
+  }, [mediaLibrary, query, showArchived, selectedId, t]);
 
   useEffect(() => {
     void reload();
   }, [reload]);
 
   useEffect(() => {
-    setRenameValue(selected?.name ?? '');
+    if (selectedId === null || selectedInPage) {
+      setDetachedSelected(null);
+      return;
+    }
+    let cancelled = false;
+    void mediaLibrary
+      .listTags({ tagIds: [selectedId], limit: 1, includeArchived: true })
+      .then((res) => {
+        if (!cancelled && res.ok) {
+          setDetachedSelected(res.value.tags[0] ?? null);
+        }
+      })
+      .catch(() => {
+        // Non-fatal fallback lookup
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mediaLibrary, selectedId, selectedInPage]);
+
+  useEffect(() => {
     setAliasValue('');
     setPreview(null);
     setMergeSourceId(null);
     setMergeQuery('');
+    setParentCandidateId(null);
+    setParentQuery('');
     setConfirmingArchive(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
+
+  useEffect(() => {
+    setRenameValue(selected?.name ?? '');
+  }, [selected?.id, selected?.name]);
+
+  useEffect(() => {
+    if (!selected || selected.archived) {
+      setParentOptionPool(null);
+      return;
+    }
+    let cancelled = false;
+    const trimmed = parentQuery.trim();
+    const effectiveQuery =
+      parentCandidateId !== null &&
+      (parentOptionPool ?? []).some((tag) => tag.id === parentCandidateId && tag.name.toLowerCase() === trimmed.toLowerCase())
+        ? undefined
+        : trimmed || undefined;
+    void mediaLibrary
+      .listTags({ query: effectiveQuery, limit: 50, includeArchived: false })
+      .then((res) => {
+        if (!cancelled && res.ok) {
+          setParentOptionPool(res.value.tags);
+        }
+      })
+      .catch(() => {
+        // Non-fatal picker autocomplete error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mediaLibrary, selected?.id, selected?.archived, selected?.revision, parentQuery]);
 
   /** Run one Host write; surfaces structured errors and refreshes on conflict. */
   const run = useCallback(
@@ -164,6 +238,41 @@ export function TagManagementPanel({
     );
   };
 
+  const handleAddParent = () => {
+    if (!selected || parentCandidateId === null) return;
+    return run(
+      () =>
+        mediaLibrary.addTagParent({
+          tagId: selected.id,
+          parentTagId: parentCandidateId,
+          expectedRevision: selected.revision,
+        }),
+      t('tagMgmtSaved'),
+      () => {
+        setParentCandidateId(null);
+        setParentQuery('');
+      },
+    );
+  };
+
+  const handleRemoveParent = (parentTagId: number) => {
+    if (!selected) return;
+    return run(
+      () =>
+        mediaLibrary.removeTagParent({
+          tagId: selected.id,
+          parentTagId,
+          expectedRevision: selected.revision,
+        }),
+      t('tagMgmtSaved'),
+    );
+  };
+
+  const handleJumpToTag = (ref: TagRelationRef) => {
+    if (ref.archived && !showArchived) setShowArchived(true);
+    setSelectedId(ref.id);
+  };
+
   const handleArchive = () => {
     if (!selected) return;
     setConfirmingArchive(false);
@@ -217,6 +326,13 @@ export function TagManagementPanel({
       },
     );
   };
+
+  const parentCandidates = useMemo(() => {
+    if (!selected || selected.archived) return [];
+    const attached = new Set(selected.parentIds ?? selected.parents?.map((p) => p.id) ?? []);
+    const pool = parentOptionPool ?? (parentQuery.trim() ? [] : tags);
+    return pool.filter((tag) => !tag.archived && tag.id !== selected.id && !attached.has(tag.id));
+  }, [parentOptionPool, parentQuery, tags, selected]);
 
   const mergeCandidates = useMemo(() => {
     const active = tags.filter((tag) => !tag.archived && tag.id !== selectedId);
@@ -325,6 +441,16 @@ export function TagManagementPanel({
                 <span className={css.mutedSm}>
                   [{tag.mediaCount}] · r{tag.revision}
                 </span>
+                {((tag.parentIds?.length ?? 0) > 0 || (tag.childIds?.length ?? 0) > 0) ? (
+                  <span data-testid={`tagmgmt-rel-badge-${tag.id}`} className={css.subCountBadge}>
+                    {[
+                      (tag.parentIds?.length ?? 0) > 0 ? `↑${tag.parentIds?.length}` : '',
+                      (tag.childIds?.length ?? 0) > 0 ? `↓${tag.childIds?.length}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                  </span>
+                ) : null}
                 {tag.archived ? (
                   <span data-testid={`tagmgmt-archived-badge-${tag.id}`} className={css.mutedSm}>
                     {' '}{t('tagMgmtArchivedBadge')}
@@ -406,6 +532,19 @@ export function TagManagementPanel({
             )}
           </div>
 
+          {confirmingArchive && !selected.archived && (selected.activeDescendantCount ?? 0) > 0 ? (
+            <div
+              role="alert"
+              data-testid="tagmgmt-archive-descendant-warning"
+              className={cx(css.banner, css.bannerWarn)}
+            >
+              {t('tagMgmtArchiveDescendantWarning').replace(
+                '{count}',
+                String(selected.activeDescendantCount ?? 0),
+              )}
+            </div>
+          ) : null}
+
           <div className={css.rowTight}>
             {selected.aliases.length === 0 ? (
               <span className={css.muted}>{t('tagMgmtNoAliases')}</span>
@@ -453,6 +592,107 @@ export function TagManagementPanel({
             >
               {t('tagMgmtAddAliasBtn')}
             </button>
+          </div>
+
+          <div data-testid="tagmgmt-parents-section" className={css.stackSm}>
+            <strong>{t('tagMgmtParentsHeading')}</strong>
+            <div className={css.rowTight}>
+              {(selected.parents ?? []).length === 0 ? (
+                <span className={css.muted}>{t('tagMgmtNoParents')}</span>
+              ) : (
+                (selected.parents ?? []).map((parent) => (
+                  <span
+                    key={parent.id}
+                    data-testid={`tagmgmt-parent-${parent.id}`}
+                    className={cx(css.pillChip, css.pillChipStatic, parent.archived && css.listRowArchived)}
+                  >
+                    <button
+                      type="button"
+                      data-testid={`tagmgmt-parent-jump-${parent.id}`}
+                      onClick={() => handleJumpToTag(parent)}
+                      className={css.chipLabelBtn}
+                    >
+                      {parent.name}
+                      {parent.archived ? ` ${t('tagMgmtArchivedBadge')}` : ''}
+                    </button>
+                    {!selected.archived && !parent.archived ? (
+                      <button
+                        type="button"
+                        aria-label={`${t('tagMgmtRemoveParentBtn')}: ${parent.name}`}
+                        data-testid={`tagmgmt-parent-remove-${parent.id}`}
+                        disabled={busy}
+                        onClick={() => void handleRemoveParent(parent.id)}
+                        className={css.chipRemoveBtn}
+                      >
+                        ×
+                      </button>
+                    ) : null}
+                  </span>
+                ))
+              )}
+            </div>
+            {!selected.archived ? (
+              <div className={css.row}>
+                <TagPicker
+                  query={parentQuery}
+                  onQueryChange={(next) => {
+                    setParentQuery(next);
+                    setParentCandidateId(null);
+                  }}
+                  candidates={parentCandidates}
+                  selectedTagId={parentCandidateId}
+                  onSelectTag={(tag) => {
+                    setParentCandidateId(tag.id);
+                    setParentQuery(tag.name);
+                  }}
+                  placeholder={t('tagMgmtPickParent')}
+                  noMatchText={t('batchNoMatch')}
+                  disabled={busy}
+                  ariaLabel={t('tagMgmtParentPickerLabel')}
+                  inputTestId="tagmgmt-parent-picker-input"
+                  dropdownTestId="tagmgmt-parent-picker-dropdown"
+                  optionTestIdPrefix="tagmgmt-parent-picker-option-"
+                />
+                <button
+                  type="button"
+                  data-testid="tagmgmt-parent-add-btn"
+                  disabled={busy || parentCandidateId === null}
+                  onClick={() => void handleAddParent()}
+                  className={css.btn}
+                >
+                  {t('tagMgmtAddParentBtn')}
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          <div data-testid="tagmgmt-children-section" className={css.stackSm}>
+            <div className={css.rowTight}>
+              <strong>{t('tagMgmtChildrenHeading')}</strong>
+              {(selected.activeDescendantCount ?? 0) > 0 ? (
+                <span data-testid="tagmgmt-descendant-count" className={css.subCountBadge}>
+                  {t('tagDescendantCountHint').replace('{count}', String(selected.activeDescendantCount ?? 0))}
+                </span>
+              ) : null}
+            </div>
+            <div className={css.rowTight}>
+              {(selected.children ?? []).length === 0 ? (
+                <span className={css.muted}>{t('tagMgmtNoChildren')}</span>
+              ) : (
+                (selected.children ?? []).map((child) => (
+                  <button
+                    key={child.id}
+                    type="button"
+                    data-testid={`tagmgmt-child-${child.id}`}
+                    onClick={() => handleJumpToTag(child)}
+                    className={cx(css.pillChip, child.archived && css.listRowArchived)}
+                  >
+                    {child.name}
+                    {child.archived ? ` ${t('tagMgmtArchivedBadge')}` : ''}
+                  </button>
+                ))
+              )}
+            </div>
           </div>
 
           {!selected.archived ? (
