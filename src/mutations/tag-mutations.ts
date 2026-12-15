@@ -209,6 +209,9 @@ export function requestTagDeletion(
       if (tag.archived_at === null) {
         env.db.prepare('UPDATE tags SET archived_at = ? WHERE id = ?').run(env.now, tag.id)
       }
+      if (hasTopTagGroupsTable(env.db)) {
+        env.db.prepare('DELETE FROM top_tag_groups WHERE tag_id = ?').run(tag.id)
+      }
       const revision = bumpTagRevision(env, tag.id)
       return { payload: { tagId: tag.id, revision, archivedInsteadOfDeleted: true }, result: { tagId: tag.id, revision } }
     },

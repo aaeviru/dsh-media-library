@@ -17,6 +17,8 @@ import {
   listTopTagGroups,
   mergeTags,
   reorderTopTagGroups,
+  requestTagDeletion,
+  restoreTag,
   setTagTopGroup,
   updateTagKind,
 } from '../../src/mutations/index.ts'
@@ -406,5 +408,93 @@ describe('M5-B (#126) tags.kind, top_tag_groups, and structured ingestion/backfi
       (s.db.prepare('SELECT kind FROM tags WHERE id = ?').get(existingCustom) as { kind: string }).kind,
       'custom',
     )
+  })
+
+  it('Critic regressions: requestTagDeletion/archive/merge prune top_tag_groups, archived ancestor stops descent, reorder validates input, and >5 pins balance color slots', async () => {
+    const s = await openSeededDb()
+    const unrefPinned = s.tag('UnrefCategory')
+    const p1 = setTagTopGroup(s.db, { tagId: unrefPinned, pinned: true, expectedRevision: 1 })
+    assert.equal(p1.ok, true)
+    if (!p1.ok) return
+    assert.equal(listTopTagGroups(s.db).some((g) => g.tagId === unrefPinned), true)
+
+    // requestTagDeletion archives unreferenced tag AND prunes top_tag_groups so restore does not resurrect it as pinned
+    const delRes = requestTagDeletion(s.db, { tagId: unrefPinned, expectedRevision: p1.revision })
+    assert.equal(delRes.ok, true)
+    if (!delRes.ok) return
+    assert.equal(
+      s.db.prepare('SELECT 1 FROM top_tag_groups WHERE tag_id = ?').get(unrefPinned),
+      undefined,
+    )
+    const restRes = restoreTag(s.db, { tagId: unrefPinned, expectedRevision: delRes.revision })
+    assert.equal(restRes.ok, true)
+    assert.equal(listTopTagGroups(s.db).some((g) => g.tagId === unrefPinned), false)
+
+    // archiveTag and mergeTags prune top_tag_groups
+    const archCat = s.tag('ArchCat')
+    const mergeSrc = s.tag('MergeSrcCat')
+    const mergeDst = s.tag('MergeDst')
+    const pArch = setTagTopGroup(s.db, { tagId: archCat, pinned: true, expectedRevision: 1 })
+    const pSrc = setTagTopGroup(s.db, { tagId: mergeSrc, pinned: true, expectedRevision: 1 })
+    assert.equal(pArch.ok && pSrc.ok, true)
+    if (!pArch.ok || !pSrc.ok) return
+    assert.equal(archiveTag(s.db, { tagId: archCat, expectedRevision: pArch.revision }).ok, true)
+    assert.equal(
+      s.db.prepare('SELECT 1 FROM top_tag_groups WHERE tag_id = ?').get(archCat),
+      undefined,
+    )
+    assert.equal(
+      mergeTags(s.db, {
+        targetTagId: mergeDst,
+        sourceTagId: mergeSrc,
+        expectedTargetRevision: 1,
+        expectedSourceRevision: pSrc.revision,
+      }).ok,
+      true,
+    )
+    assert.equal(
+      s.db.prepare('SELECT 1 FROM top_tag_groups WHERE tag_id = ?').get(mergeSrc),
+      undefined,
+    )
+
+    // reorderTopTagGroups negative cases
+    const activeKeys = listTopTagGroups(s.db).map((g) => g.groupKey)
+    assert.equal(reorderTopTagGroups(s.db, { groupKeys: [] }).ok, false)
+    assert.equal(reorderTopTagGroups(s.db, { groupKeys: [activeKeys[0]!] }).ok, false)
+    assert.equal(reorderTopTagGroups(s.db, { groupKeys: [activeKeys[0]!, activeKeys[0]!] }).ok, false)
+    assert.equal(reorderTopTagGroups(s.db, { groupKeys: [...activeKeys.slice(1), 'cat:999999'] }).ok, false)
+
+    // Archived intermediate ancestor stops top-group descent
+    const rootCat = s.tag('RootCat')
+    const midTag = s.tag('MidArchived')
+    const leafTag = s.tag('LeafTag')
+    assert.equal(addTagParent(s.db, { tagId: midTag, parentTagId: rootCat, expectedRevision: 1 }).ok, true)
+    assert.equal(addTagParent(s.db, { tagId: leafTag, parentTagId: midTag, expectedRevision: 1 }).ok, true)
+    assert.equal(setTagTopGroup(s.db, { tagId: rootCat, pinned: true, expectedRevision: 1 }).ok, true)
+    // Before archiving midTag, leafTag belongs to cat:rootCat
+    assert.equal(
+      listTagsInDatabase(s.db, { topGroupKey: `cat:${rootCat}`, limit: 50 }).tags.some((t) => t.id === leafTag),
+      true,
+    )
+    // After archiving midTag, leafTag no longer descends from rootCat
+    const midRev = (s.db.prepare('SELECT revision FROM tags WHERE id = ?').get(midTag) as { revision: number }).revision
+    assert.equal(archiveTag(s.db, { tagId: midTag, expectedRevision: midRev }).ok, true)
+    assert.equal(
+      listTagsInDatabase(s.db, { topGroupKey: `cat:${rootCat}`, limit: 50 }).tags.some((t) => t.id === leafTag),
+      false,
+    )
+
+    // Pinning 7 categories balances color_slot across 0..4 instead of piling onto slot 0
+    const extraIds = ['C2', 'C3', 'C4', 'C5', 'C6', 'C7'].map((n) => s.tag(n))
+    for (const id of extraIds) {
+      assert.equal(setTagTopGroup(s.db, { tagId: id, pinned: true, expectedRevision: 1 }).ok, true)
+    }
+    const catSlots = listTopTagGroups(s.db)
+      .filter((g) => g.type === 'category')
+      .map((g) => g.colorSlot)
+    const counts = new Map<number, number>()
+    for (const slot of catSlots) counts.set(slot, (counts.get(slot) ?? 0) + 1)
+    assert.equal(counts.size, 5)
+    assert.equal(Math.max(...counts.values()) - Math.min(...counts.values()) <= 1, true)
   })
 })

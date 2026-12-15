@@ -62,11 +62,13 @@ export function TagManagementPanel({
   mediaLibrary,
   onChanged,
   focusRequest,
+  refreshToken = 0,
 }: {
   t: Translate;
   mediaLibrary: MediaLibraryNamespace;
   onChanged: () => Promise<void> | void;
   focusRequest?: TagManagementFocusRequest | null | undefined;
+  refreshToken?: number | undefined;
 }) {
   const [query, setQuery] = useState('');
   const [activeGroupKey, setActiveGroupKey] = useState<string>('all');
@@ -143,13 +145,26 @@ export function TagManagementPanel({
     }
   }, [mediaLibrary, query, activeGroupKey, showArchived, selectedId, t]);
 
+  const prevRefreshTokenRef = useRef(refreshToken);
+
   useEffect(() => {
     void reload();
   }, [reload]);
 
   useEffect(() => {
+    if (prevRefreshTokenRef.current === refreshToken) return;
+    prevRefreshTokenRef.current = refreshToken;
+    void reload();
+  }, [refreshToken, reload]);
+
+  useEffect(() => {
     if (!focusRequest) return;
-    setSelectedId(focusRequest.tagId);
+    if (selectedId === focusRequest.tagId) {
+      void reload();
+    } else {
+      setSelectedId(focusRequest.tagId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusRequest]);
 
   useLayoutEffect(() => {
@@ -357,7 +372,7 @@ export function TagManagementPanel({
   };
 
   const handleUpdateKind = (nextKind: TagKind) => {
-    if (!selected || selected.kind === nextKind) return;
+    if (!selected || (selected.kind ?? 'custom') === nextKind) return;
     return run(
       () =>
         mediaLibrary.updateTagKind({

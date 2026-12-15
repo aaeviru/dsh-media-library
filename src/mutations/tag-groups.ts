@@ -310,18 +310,19 @@ export function setTagTopGroup(
           .prepare('SELECT group_key FROM top_tag_groups WHERE group_key = ?')
           .get(groupKey)
         if (!existing) {
-          const usedSlots = new Set(
-            (
-              env.db
-                .prepare('SELECT color_slot FROM top_tag_groups WHERE tag_id IS NOT NULL')
-                .all() as Array<{ color_slot: number }>
-            ).map((r) => Number(r.color_slot)),
-          )
-          let colorSlot = usedSlots.size % 5
-          for (let slot = 0; slot < 5; slot++) {
-            if (!usedSlots.has(slot)) {
+          const slotCounts = [0, 0, 0, 0, 0]
+          for (const row of env.db
+            .prepare('SELECT color_slot FROM top_tag_groups WHERE tag_id IS NOT NULL')
+            .all() as Array<{ color_slot: number }>) {
+            const slot = Number(row.color_slot)
+            if (slot >= 0 && slot < slotCounts.length) {
+              slotCounts[slot] = slotCounts[slot]! + 1
+            }
+          }
+          let colorSlot = 0
+          for (let slot = 1; slot < slotCounts.length; slot++) {
+            if (slotCounts[slot]! < slotCounts[colorSlot]!) {
               colorSlot = slot
-              break
             }
           }
           const maxRow = env.db

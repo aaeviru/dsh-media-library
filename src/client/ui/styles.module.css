@@ -651,8 +651,10 @@
   letter-spacing: -1px;
 }
 
-.topGroupTabDraggable:hover .dragGrip {
-  opacity: 0.85;
+@media (hover: hover) {
+  .topGroupTabDraggable:hover .dragGrip {
+    opacity: 0.85;
+  }
 }
 
 .contextMenuHead {

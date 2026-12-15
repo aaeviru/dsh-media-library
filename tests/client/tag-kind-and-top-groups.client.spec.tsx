@@ -346,4 +346,65 @@ describe('MediaLibraryPanel Variant A+ top groups, drag reorder & right-click me
       });
     });
   });
+
+  it('reloads mounted TagManagementPanel when refreshToken increments after Library top-group mutations', async () => {
+    let tagRevision = 1;
+    let groups: readonly TopTagGroup[] = DEFAULT_GROUPS;
+    const listTags = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        tags: [makeTag({ id: 40, name: '4K', kind: 'custom', revision: tagRevision })],
+        ambiguousAliases: [],
+      },
+    }));
+    const listTopTagGroups = vi.fn(async () => ({ ok: true as const, value: groups }));
+    const updateTagKind = vi.fn(async () => ({
+      ok: true as const,
+      value: { ok: true as const, tagId: 40, revision: tagRevision + 1, mutationId: 99 },
+    }));
+    const mediaLibrary = {
+      listTags,
+      listTopTagGroups,
+      updateTagKind,
+    } as unknown as MediaLibraryNamespace;
+
+    const { rerender } = render(
+      <TagManagementPanel t={t} mediaLibrary={mediaLibrary} onChanged={vi.fn()} refreshToken={0} />,
+    );
+    fireEvent.click(await screen.findByTestId('tagmgmt-row-40'));
+    expect(screen.getByTestId('tagmgmt-row-40').textContent).toContain('r1');
+
+    // Simulate Library tab pinning tag 40 (bumping revision to 2 and adding cat:40)
+    tagRevision = 2;
+    groups = [
+      ...DEFAULT_GROUPS,
+      {
+        groupKey: 'cat:40',
+        type: 'category',
+        kindGroup: null,
+        tagId: 40,
+        tagName: '4K',
+        position: 3,
+        colorSlot: 1,
+        tagCount: 1,
+      },
+    ];
+    rerender(
+      <TagManagementPanel t={t} mediaLibrary={mediaLibrary} onChanged={vi.fn()} refreshToken={1} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tagmgmt-row-40').textContent).toContain('r2');
+    });
+    expect(screen.getByTestId('tagmgmt-group-cat:40')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('tagmgmt-kind-btn-seller'));
+    await waitFor(() => {
+      expect(updateTagKind).toHaveBeenCalledWith({
+        tagId: 40,
+        kind: 'seller',
+        expectedRevision: 2,
+      });
+    });
+  });
 });

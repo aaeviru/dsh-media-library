@@ -203,6 +203,8 @@ export function MediaLibraryPanel({
   const [tagMgmtFocusRequest, setTagMgmtFocusRequest] =
     useState<TagManagementFocusRequest | null>(null);
   const tagMgmtFocusSeqRef = useRef(0);
+  const [tagMgmtRefreshToken, setTagMgmtRefreshToken] = useState(0);
+  const loadTagsSeqRef = useRef(0);
 
   // Action, Context Menu & File-Op Modal state
   const [pendingMediaId, setPendingMediaId] = useState<string | null>(null);
@@ -234,12 +236,14 @@ export function MediaLibraryPanel({
   const loadTags = useCallback(
     async (queryText: string, groupKeyOverride?: string) => {
       const effectiveGroupKey = groupKeyOverride ?? activeTopGroupKey;
+      const reqSeq = ++loadTagsSeqRef.current;
       try {
         const res = await mediaLibrary.listTags({
           query: queryText.trim() || undefined,
           topGroupKey: effectiveGroupKey === 'all' ? undefined : effectiveGroupKey,
           limit: 40,
         });
+        if (reqSeq !== loadTagsSeqRef.current) return;
         if (res.ok) {
           setAvailableTags(res.value.tags);
           setTagAmbiguousAliases(res.value.ambiguousAliases);
@@ -370,14 +374,19 @@ export function MediaLibraryPanel({
     await Promise.all(tasks);
   }, [coordinator, loadTopGroups, loadTags, executeSearch, mediaLibrary]);
 
+  const handleExternalTagsChanged = useCallback(async () => {
+    setTagMgmtRefreshToken((n) => n + 1);
+    await handleTagsChanged();
+  }, [handleTagsChanged]);
+
   const handleBackfillApplied = useCallback(() => {
     void Promise.all([
-      handleTagsChanged(),
+      handleExternalTagsChanged(),
       mediaLibrary.getLibraryOverview().then((ov) => {
         if (ov.ok) setOverview(ov.value);
       }),
     ]);
-  }, [handleTagsChanged, mediaLibrary]);
+  }, [handleExternalTagsChanged, mediaLibrary]);
 
   const openBackfillForMedia = useCallback(
     (mediaId: string) => {
@@ -613,7 +622,7 @@ export function MediaLibraryPanel({
         const res = await mediaLibrary.reorderTopTagGroups({ groupKeys: keys });
         if (res.ok && res.value.ok) {
           setTopGroups(res.value.groups);
-          await handleTagsChanged();
+          await handleExternalTagsChanged();
         } else if (res.ok && !res.value.ok) {
           setLoadError(res.value.message);
         }
@@ -621,7 +630,7 @@ export function MediaLibraryPanel({
         setLoadError(err instanceof Error ? err.message : String(err));
       }
     },
-    [topGroups, mediaLibrary, handleTagsChanged],
+    [topGroups, mediaLibrary, handleExternalTagsChanged],
   );
 
   const handleMoveTopGroupStep = useCallback(
@@ -655,7 +664,7 @@ export function MediaLibraryPanel({
           expectedRevision: revision,
         });
         if (res.ok && res.value.ok) {
-          await handleTagsChanged();
+          await handleExternalTagsChanged();
         } else if (res.ok && !res.value.ok) {
           setLoadError(res.value.message);
         }
@@ -663,7 +672,7 @@ export function MediaLibraryPanel({
         setLoadError(err instanceof Error ? err.message : String(err));
       }
     },
-    [mediaLibrary, handleTagsChanged],
+    [mediaLibrary, handleExternalTagsChanged],
   );
 
   const handleRowContextMenu = useCallback(
@@ -987,7 +996,7 @@ export function MediaLibraryPanel({
             t={t}
             mediaLibrary={mediaLibrary}
             degraded={Boolean(opsStatus?.degradedState.degraded)}
-            onCommitted={handleTagsChanged}
+            onCommitted={handleExternalTagsChanged}
           />
         </div>
       ) : null}
@@ -1013,6 +1022,7 @@ export function MediaLibraryPanel({
             mediaLibrary={mediaLibrary}
             onChanged={handleTagsChanged}
             focusRequest={tagMgmtFocusRequest}
+            refreshToken={tagMgmtRefreshToken}
           />
         </div>
       ) : null}
@@ -1193,6 +1203,7 @@ export function MediaLibraryPanel({
                           setDragOverGroupKey((prev) => (prev === group.groupKey ? null : prev));
                         }}
                         onDrop={(ev) => {
+                          if (isDegraded) return;
                           ev.preventDefault();
                           const sourceKey = draggingGroupKey ?? ev.dataTransfer.getData('text/plain');
                           setDraggingGroupKey(null);
@@ -1367,7 +1378,7 @@ export function MediaLibraryPanel({
               mediaLibrary={mediaLibrary}
               selectedItems={items.filter((item) => selectedMediaIds.has(item.mediaId))}
               onClearSelection={() => setSelectedMediaIds(new Set())}
-              onApplied={handleTagsChanged}
+              onApplied={handleExternalTagsChanged}
             />
           )}
 
