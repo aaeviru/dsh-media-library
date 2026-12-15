@@ -160,6 +160,7 @@ export type TagSummary = z.infer<typeof tagSummarySchema>;
 
 export const listTagsInputSchema = z.object({
   query: z.string().optional(),
+  tagIds: z.array(z.number()).readonly().optional(),
   limit: z.number().optional(),
   includeArchived: z.boolean().optional(),
 }).readonly();
@@ -175,6 +176,7 @@ export const mediaTagChipSchema = z.object({
   id: z.number(),
   name: z.string(),
   shorthand: z.string().nullable(),
+  activeDescendantCount: z.number().optional(),
 }).readonly();
 export type MediaTagChip = z.infer<typeof mediaTagChipSchema>;
 

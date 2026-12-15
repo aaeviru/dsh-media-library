@@ -271,8 +271,39 @@ export function MediaLibraryPanel({
   }, []);
 
   const handleTagsChanged = useCallback(async () => {
-    await Promise.all([loadTags(coordinator.getDraft().tagSearchInput), executeSearch()]);
-  }, [coordinator, loadTags, executeSearch]);
+    const draft = coordinator.getDraft();
+    const tasks: Promise<unknown>[] = [loadTags(draft.tagSearchInput), executeSearch()];
+    if (draft.selectedTagIds.length > 0) {
+      tasks.push(
+        mediaLibrary
+          .listTags({
+            tagIds: draft.selectedTagIds,
+            limit: draft.selectedTagIds.length,
+            includeArchived: true,
+          })
+          .then((res) => {
+            if (!res.ok) return;
+            const byId = new Map(res.value.tags.map((tag) => [tag.id, tag]));
+            setSelectedTags((prev) =>
+              prev.map((item) => {
+                const fresh = byId.get(item.id);
+                return fresh
+                  ? {
+                      id: fresh.id,
+                      name: fresh.name,
+                      activeDescendantCount: fresh.activeDescendantCount,
+                    }
+                  : item;
+              }),
+            );
+          })
+          .catch(() => {
+            // Non-fatal selected chip metadata refresh error
+          }),
+      );
+    }
+    await Promise.all(tasks);
+  }, [coordinator, loadTags, executeSearch, mediaLibrary]);
 
   const handleBackfillApplied = useCallback(() => {
     void Promise.all([
@@ -1130,16 +1161,37 @@ export function MediaLibraryPanel({
                         </td>
                         <td className={cx(css.td, css.tdTags)}>
                           <div className={css.rowTight}>
-                            {item.tags.map((tag) => (
-                              <button
-                                key={tag.id}
-                                type="button"
-                                onClick={() => toggleTagSelection({ id: tag.id, name: tag.name })}
-                                className={css.pillChip}
-                              >
-                                {tag.name}
-                              </button>
-                            ))}
+                            {item.tags.map((tag) => {
+                              const descCount =
+                                availableTags.find((entry) => entry.id === tag.id)?.activeDescendantCount ??
+                                tag.activeDescendantCount ??
+                                0;
+                              return (
+                                <button
+                                  key={tag.id}
+                                  type="button"
+                                  data-testid={`media-row-tag-${item.mediaId}-${tag.id}`}
+                                  onClick={() =>
+                                    toggleTagSelection({
+                                      id: tag.id,
+                                      name: tag.name,
+                                      activeDescendantCount: descCount,
+                                    })
+                                  }
+                                  className={css.pillChip}
+                                >
+                                  {tag.name}
+                                  {descCount > 0 ? (
+                                    <span
+                                      data-testid={`media-row-tag-descendant-badge-${item.mediaId}-${tag.id}`}
+                                      className={css.subCountBadge}
+                                    >
+                                      {t('tagDescendantCountHint').replace('{count}', String(descCount))}
+                                    </span>
+                                  ) : null}
+                                </button>
+                              );
+                            })}
                           </div>
                         </td>
                         <td className={cx(css.td, css.tdNowrap)}>{renderStatusBadge(item.status)}</td>

@@ -34,6 +34,10 @@ describe('M5-A (#125) transitive active-descendant search & 100k performance', (
       byCostume.items.map((item) => item.id).sort((a, b) => a - b),
       [mCostume, mUniform, mOl, mSailor],
     )
+    const costumeRow = byCostume.items.find((item) => item.id === mCostume)
+    assert.equal(costumeRow?.tags.find((tag) => tag.id === costume)?.activeDescendantCount, 3)
+    const uniformRow = byCostume.items.find((item) => item.id === mUniform)
+    assert.equal(uniformRow?.tags.find((tag) => tag.id === uniform)?.activeDescendantCount, 2)
 
     // Searching by tag name/alias resolves to Costume and also expands transitively
     s.alias(costume, 'cosplay_alias')
@@ -127,43 +131,63 @@ describe('M5-A (#125) transitive active-descendant search & 100k performance', (
     assert.deepEqual(collected, ids)
   })
 
-  it('B5: 100k media transitive parent search stays well under 1000ms', async () => {
+  it('B5: 100k media wide-hierarchy transitive searches (99 children / 200 matches and 499 children / 0 matches) stay well under 1000ms', async () => {
     const s = await openSeededDb()
-    const root = s.tag('PerfRoot')
-    const branch1 = s.tag('PerfBranch1')
-    const branch2 = s.tag('PerfBranch2')
-    const leaf1 = s.tag('PerfLeaf1')
-    const leaf2 = s.tag('PerfLeaf2')
+    const wide99 = s.tag('WideParent99')
+    const wide499 = s.tag('WideParent499')
     const noiseTag = s.tag('Noise')
 
-    assert.equal(addTagParent(s.db, { tagId: branch1, parentTagId: root, expectedRevision: 1 }).ok, true)
-    assert.equal(addTagParent(s.db, { tagId: branch2, parentTagId: root, expectedRevision: 1 }).ok, true)
-    assert.equal(addTagParent(s.db, { tagId: leaf1, parentTagId: branch1, expectedRevision: 1 }).ok, true)
-    assert.equal(addTagParent(s.db, { tagId: leaf2, parentTagId: branch2, expectedRevision: 1 }).ok, true)
-
     s.db.exec('BEGIN IMMEDIATE;')
+    const insTagRow = s.db.prepare(
+      `INSERT INTO tags (name, normalized_name, created_at, updated_at) VALUES (?, ?, 'now', 'now')`,
+    )
+    const insEdge = s.db.prepare(`INSERT INTO tag_parents (tag_id, parent_tag_id) VALUES (?, ?)`)
+
+    const children99: number[] = []
+    for (let c = 1; c <= 99; c++) {
+      const cid = Number(insTagRow.run(`W99_Child_${c}`, `w99_child_${c}`).lastInsertRowid)
+      insEdge.run(cid, wide99)
+      children99.push(cid)
+    }
+    for (let c = 1; c <= 499; c++) {
+      const cid = Number(insTagRow.run(`W499_Child_${c}`, `w499_child_${c}`).lastInsertRowid)
+      insEdge.run(cid, wide499)
+    }
+
     const insMedia = s.db.prepare(
       `INSERT INTO media_files (id, root_id, relative_path, filename, extension, media_date)
        VALUES (?, 'nas-main', ?, ?, 'mkv', ?)`,
     )
-    const insTag = s.db.prepare(
+    const insMediaTag = s.db.prepare(
       `INSERT INTO media_tags (media_id, tag_id, source, created_at) VALUES (?, ?, 'manual', 'now')`,
     )
+    // 100k media rows, every row bound to 1 tag; 200 rows distributed across the 99 active children
     for (let i = 1; i <= 100_000; i++) {
       const month = String((i % 12) + 1).padStart(2, '0')
       const day = String((i % 28) + 1).padStart(2, '0')
       insMedia.run(i, `dir/${i}.mkv`, `v${i}.mkv`, `2025-${month}-${day}`)
       if (i % 500 === 0) {
-        insTag.run(i, i % 1000 === 0 ? leaf1 : leaf2)
-      } else if (i % 25 === 0) {
-        insTag.run(i, noiseTag)
+        insMediaTag.run(i, children99[(i / 500 - 1) % children99.length]!)
+      } else {
+        insMediaTag.run(i, noiseTag)
       }
     }
     s.db.exec('COMMIT;')
 
-    const result = searchMediaInDatabase(s.db, { tagIds: [root], limit: 50 })
-    assert.equal(result.totalMatching, 200)
-    assert.equal(result.items.length, 50)
-    assert.ok(result.elapsedMs < 1000, `Expected < 1000ms for 100k transitive parent search, got ${result.elapsedMs}ms`)
+    const res99 = searchMediaInDatabase(s.db, { tagIds: [wide99], limit: 50 })
+    assert.equal(res99.totalMatching, 200)
+    assert.equal(res99.items.length, 50)
+    assert.ok(
+      res99.elapsedMs < 1000,
+      `Expected < 1000ms for 100k wide-99 transitive search, got ${res99.elapsedMs}ms`,
+    )
+
+    const res499 = searchMediaInDatabase(s.db, { tagIds: [wide499], limit: 50 })
+    assert.equal(res499.totalMatching, 0)
+    assert.equal(res499.items.length, 0)
+    assert.ok(
+      res499.elapsedMs < 1000,
+      `Expected < 1000ms for 100k wide-499 zero-match transitive search, got ${res499.elapsedMs}ms`,
+    )
   })
 })

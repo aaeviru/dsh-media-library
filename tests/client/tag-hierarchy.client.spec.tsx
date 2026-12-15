@@ -147,6 +147,41 @@ describe('TagManagementPanel hierarchy controls (M5-A #125 B4)', () => {
     const errBanner = await screen.findByTestId('tagmgmt-error');
     expect(errBanner.textContent).toContain('TAG_PARENT_CYCLE');
   });
+
+  it('fetches and displays a direct child outside the loaded 200-tag list via explicit tagIds lookup', async () => {
+    const parentTag = makeTag({
+      id: 10,
+      name: 'TopParent',
+      childIds: [999],
+      children: [{ id: 999, name: 'DeepLowFreqChild', archived: false }],
+      activeDescendantCount: 1,
+    });
+    const lowFreqChild = makeTag({
+      id: 999,
+      name: 'DeepLowFreqChild',
+      parentIds: [10],
+      parents: [{ id: 10, name: 'TopParent', archived: false }],
+      revision: 4,
+    });
+
+    const listTags = vi.fn(async (input?: { tagIds?: readonly number[] }) => {
+      if (input?.tagIds?.includes(999)) {
+        return { ok: true as const, value: { tags: [lowFreqChild], ambiguousAliases: [] } };
+      }
+      // Page list omits lowFreqChild (simulating >200 tags)
+      return { ok: true as const, value: { tags: [parentTag], ambiguousAliases: [] } };
+    });
+
+    const mediaLibrary = { listTags } as unknown as MediaLibraryNamespace;
+    render(<TagManagementPanel t={t} mediaLibrary={mediaLibrary} onChanged={vi.fn()} />);
+
+    fireEvent.click(await screen.findByTestId('tagmgmt-row-10'));
+    fireEvent.click(screen.getByTestId('tagmgmt-child-999'));
+
+    expect((await screen.findByTestId('tagmgmt-selected-name')).textContent).toBe('DeepLowFreqChild');
+    expect(screen.getByTestId('tagmgmt-parent-10').textContent).toContain('TopParent');
+    expect(listTags).toHaveBeenCalledWith({ tagIds: [999], limit: 1, includeArchived: true });
+  });
 });
 
 describe('MediaLibraryPanel descendant badges (M5-A #125)', () => {
@@ -199,7 +234,7 @@ describe('MediaLibraryPanel descendant badges (M5-A #125)', () => {
           schemaVersion: 8,
           activeUncRoot: '\\\\NAS\\Share',
           defaultTagStudioSourcePath: '',
-          counts: { mediaFiles: 1, tags: 1, tagAliases: 0, mediaTags: 1, importRuns: 0 },
+          counts: { mediaFiles: 1, tags: 2, tagAliases: 0, mediaTags: 1, importRuns: 0 },
           lastImport: null,
         },
       })),
@@ -211,9 +246,26 @@ describe('MediaLibraryPanel descendant badges (M5-A #125)', () => {
       searchMedia: vi.fn(async () => ({
         ok: true as const,
         value: {
-          items: [],
+          items: [
+            {
+              mediaId: '50',
+              id: 50,
+              rootId: 'nas-main',
+              relativePath: 'clip.mp4',
+              filename: 'clip.mp4',
+              extension: '.mp4',
+              title: 'Clip',
+              catalogNumber: 'IPX-050',
+              mediaDate: '2026-01-01',
+              addedAt: '2026-01-01T00:00:00Z',
+              status: 'indexed' as const,
+              revision: 1,
+              // Row parent tag #88 is NOT in availableTags (simulating >40 autocomplete window)
+              tags: [{ id: 88, name: 'OffPageParent', shorthand: null, activeDescendantCount: 3 }],
+            },
+          ],
           nextCursor: null,
-          totalMatching: 0,
+          totalMatching: 1,
           elapsedMs: 1,
           resolvedTagIds: [],
           unresolvedTagQueries: [],
@@ -227,5 +279,10 @@ describe('MediaLibraryPanel descendant badges (M5-A #125)', () => {
     expect((await screen.findByTestId('tag-descendant-badge-10')).textContent).toBe('+2 sub');
     fireEvent.click(screen.getByTestId('tag-option-10'));
     expect((await screen.findByTestId('active-tag-chip-10')).textContent).toContain('incl. 2 sub');
+
+    // Media-row parent pill absent from autocomplete list still displays +3 sub and preserves it on selection
+    expect((await screen.findByTestId('media-row-tag-descendant-badge-50-88')).textContent).toBe('+3 sub');
+    fireEvent.click(screen.getByTestId('media-row-tag-50-88'));
+    expect((await screen.findByTestId('active-tag-chip-88')).textContent).toContain('incl. 3 sub');
   });
 });

@@ -5,7 +5,6 @@ import {
   assertNotArchived,
   assertTagRevision,
   bumpTagRevision,
-  isPositiveInteger,
   requireTag,
   runMutation,
   type RunMutationOptions,
@@ -117,8 +116,8 @@ export function addTagParent(
 
 /**
  * `B2`: remove direct parent edge `(tagId, parentTagId)` inside a single write transaction.
- * Enforces child `expectedRevision` and rejects archived child tags; allows detaching an
- * archived parent so active children are never stranded.
+ * Enforces child `expectedRevision` and rejects self-loops, missing/archived endpoints,
+ * and missing edges.
  */
 export function removeTagParent(
   db: DatabaseSync,
@@ -132,20 +131,19 @@ export function removeTagParent(
       const child = requireTag(env.db, input?.tagId)
       assertTagRevision(child, input?.expectedRevision)
       assertNotArchived(child)
-      if (!isPositiveInteger(input?.parentTagId)) {
-        abort('INVALID_INPUT', `Invalid parentTagId: ${String(input?.parentTagId)}`)
-      }
-      if (child.id === input.parentTagId) {
+      const parent = requireTag(env.db, input?.parentTagId)
+      assertNotArchived(parent)
+      if (child.id === parent.id) {
         abort('INVALID_INPUT', `Tag #${child.id} cannot reference itself as a parent`)
       }
 
       const res = env.db
         .prepare('DELETE FROM tag_parents WHERE tag_id = ? AND parent_tag_id = ?')
-        .run(child.id, input.parentTagId)
+        .run(child.id, parent.id)
       if (Number(res.changes) === 0) {
         abort(
           'TAG_PARENT_NOT_FOUND',
-          `Tag #${child.id} "${child.name}" does not have parent #${input.parentTagId}`,
+          `Tag #${child.id} "${child.name}" does not have parent #${parent.id} "${parent.name}"`,
         )
       }
 
@@ -154,7 +152,8 @@ export function removeTagParent(
         payload: {
           tagId: child.id,
           tagName: child.name,
-          parentTagId: input.parentTagId,
+          parentTagId: parent.id,
+          parentTagName: parent.name,
           revision,
         },
         result: { tagId: child.id, revision },

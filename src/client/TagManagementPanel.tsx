@@ -52,6 +52,7 @@ export function TagManagementPanel({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [detachedSelected, setDetachedSelected] = useState<TagSummary | null>(null);
 
   const [createName, setCreateName] = useState('');
   const [renameValue, setRenameValue] = useState('');
@@ -64,7 +65,8 @@ export function TagManagementPanel({
   const [preview, setPreview] = useState<MergePreviewSuccess | null>(null);
   const [confirmingArchive, setConfirmingArchive] = useState(false);
 
-  const selected = tags.find((tag) => tag.id === selectedId) ?? null;
+  const selectedInPage = tags.find((tag) => tag.id === selectedId) ?? null;
+  const selected = selectedInPage ?? (detachedSelected?.id === selectedId ? detachedSelected : null);
 
   const reload = useCallback(async () => {
     try {
@@ -74,7 +76,20 @@ export function TagManagementPanel({
         includeArchived: showArchived,
       });
       if (res.ok) {
-        setTags(res.value.tags);
+        const nextTags = res.value.tags;
+        setTags(nextTags);
+        if (selectedId !== null && !nextTags.some((tag) => tag.id === selectedId)) {
+          const singleRes = await mediaLibrary.listTags({
+            tagIds: [selectedId],
+            limit: 1,
+            includeArchived: true,
+          });
+          if (singleRes.ok) {
+            setDetachedSelected(singleRes.value.tags[0] ?? null);
+          }
+        } else {
+          setDetachedSelected(null);
+        }
       } else {
         setError(res.error.message || t('rpcError'));
       }
@@ -83,14 +98,34 @@ export function TagManagementPanel({
     } finally {
       setLoaded(true);
     }
-  }, [mediaLibrary, query, showArchived, t]);
+  }, [mediaLibrary, query, showArchived, selectedId, t]);
 
   useEffect(() => {
     void reload();
   }, [reload]);
 
   useEffect(() => {
-    setRenameValue(selected?.name ?? '');
+    if (selectedId === null || selectedInPage) {
+      setDetachedSelected(null);
+      return;
+    }
+    let cancelled = false;
+    void mediaLibrary
+      .listTags({ tagIds: [selectedId], limit: 1, includeArchived: true })
+      .then((res) => {
+        if (!cancelled && res.ok) {
+          setDetachedSelected(res.value.tags[0] ?? null);
+        }
+      })
+      .catch(() => {
+        // Non-fatal fallback lookup
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mediaLibrary, selectedId, selectedInPage]);
+
+  useEffect(() => {
     setAliasValue('');
     setPreview(null);
     setMergeSourceId(null);
@@ -98,8 +133,11 @@ export function TagManagementPanel({
     setParentCandidateId(null);
     setParentQuery('');
     setConfirmingArchive(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
+
+  useEffect(() => {
+    setRenameValue(selected?.name ?? '');
+  }, [selected?.id, selected?.name]);
 
   useEffect(() => {
     if (!selected || selected.archived) {
@@ -232,9 +270,6 @@ export function TagManagementPanel({
 
   const handleJumpToTag = (ref: TagRelationRef) => {
     if (ref.archived && !showArchived) setShowArchived(true);
-    if (!tags.some((tag) => tag.id === ref.id) && query.trim()) {
-      setQuery('');
-    }
     setSelectedId(ref.id);
   };
 
@@ -580,7 +615,7 @@ export function TagManagementPanel({
                       {parent.name}
                       {parent.archived ? ` ${t('tagMgmtArchivedBadge')}` : ''}
                     </button>
-                    {!selected.archived ? (
+                    {!selected.archived && !parent.archived ? (
                       <button
                         type="button"
                         aria-label={`${t('tagMgmtRemoveParentBtn')}: ${parent.name}`}

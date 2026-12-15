@@ -121,9 +121,14 @@ describe('M5-A (#125) tag_parents mutations & hierarchy summaries', () => {
     assert.equal(archivedPathCycle.ok, false)
     if (!archivedPathCycle.ok) assert.equal(archivedPathCycle.code, 'TAG_PARENT_CYCLE')
 
-    // Active child C CAN detach archived parent B so it is never stranded
-    const detachArchived = removeTagParent(s.db, { tagId: c, parentTagId: b, expectedRevision: 2 })
-    assert.equal(detachArchived.ok, true)
+    // B2: removeTagParent also rejects archived parent endpoint with zero trace
+    const beforeRemoveArchived = s.snapshot()
+    const logsBeforeRemoveArchived = s.logCount()
+    const removeArchivedParent = removeTagParent(s.db, { tagId: c, parentTagId: b, expectedRevision: 2 })
+    assert.equal(removeArchivedParent.ok, false)
+    if (!removeArchivedParent.ok) assert.equal(removeArchivedParent.code, 'TAG_ARCHIVED')
+    assert.equal(s.snapshot(), beforeRemoveArchived)
+    assert.equal(s.logCount(), logsBeforeRemoveArchived)
   })
 
   it('B3: listTagsInDatabase hydrates parentIds, childIds, parents, children, and activeDescendantCount even under query filter', async () => {
@@ -164,6 +169,12 @@ describe('M5-A (#125) tag_parents mutations & hierarchy summaries', () => {
     assert.equal(restoreTag(s.db, { tagId: mid, expectedRevision: 3 }).ok, true)
     const rootAfterRestore = listTagsInDatabase(s.db, { query: 'RootCat' }).tags[0]!
     assert.equal(rootAfterRestore.activeDescendantCount, 2)
+
+    // Explicit tagIds lookup fetches low-frequency targets outside top-N pages
+    const byExplicitId = listTagsInDatabase(s.db, { tagIds: [leaf], limit: 1, includeArchived: true })
+    assert.equal(byExplicitId.tags.length, 1)
+    assert.equal(byExplicitId.tags[0]?.id, leaf)
+    assert.deepEqual(byExplicitId.tags[0]?.parentIds, [extraParent, mid])
   })
 
   it('B2: SpikeService exposes addTagParent/removeTagParent and blocks writes in degraded mode', async () => {

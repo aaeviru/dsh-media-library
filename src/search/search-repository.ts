@@ -340,26 +340,10 @@ function hydrateTagHierarchyForSummaries(
   }
 
   // Only load active-to-active edges if at least one listed tag has children.
-  if (childRows.length > 0) {
-    const activeEdgeRows = db
-      .prepare(
-        `SELECT tp.parent_tag_id, tp.tag_id
-         FROM tag_parents tp
-         JOIN tags p ON p.id = tp.parent_tag_id
-         JOIN tags c ON c.id = tp.tag_id
-         ${hasArchivedAt ? 'WHERE p.archived_at IS NULL AND c.archived_at IS NULL' : ''}`,
-      )
-      .all() as Array<{ parent_tag_id: number; tag_id: number }>
+  const resolvedActiveChildrenMap =
+    childRows.length > 0 ? loadActiveChildrenMap(db, hasArchivedAt) : activeChildrenMap
 
-    for (const edge of activeEdgeRows) {
-      const parentId = Number(edge.parent_tag_id)
-      const list = activeChildrenMap.get(parentId) ?? []
-      list.push(Number(edge.tag_id))
-      activeChildrenMap.set(parentId, list)
-    }
-  }
-
-  return { parentsByTagId, childrenByTagId, activeChildrenMap }
+  return { parentsByTagId, childrenByTagId, activeChildrenMap: resolvedActiveChildrenMap }
 }
 
 function countActiveDescendants(rootId: number, activeChildrenMap: Map<number, number[]>): number {
@@ -387,6 +371,13 @@ export function listTagsInDatabase(
   const limit = Math.min(Math.max(Number(input?.limit ?? 100), 1), 500)
   const rawQuery = input?.query?.trim() ?? ''
   const normQuery = normalizeLookupKey(rawQuery)
+  const explicitTagIds =
+    input?.tagIds !== undefined
+      ? [...new Set(input.tagIds.map(Number).filter((id) => Number.isInteger(id) && id >= 0))].slice(0, 500)
+      : null
+  if (explicitTagIds !== null && explicitTagIds.length === 0) {
+    return { tags: [], ambiguousAliases: [] }
+  }
   const tagCols = getTableColumns(db, 'tags')
   const hasArchivedAt = tagCols.has('archived_at')
   const hasMergedIntoId = tagCols.has('merged_into_id')
@@ -394,6 +385,9 @@ export function listTagsInDatabase(
   const archivedFilter = hasArchivedAt && !input?.includeArchived ? 't.archived_at IS NULL' : ''
   const archivedSelect = hasArchivedAt ? 't.archived_at' : 'NULL AS archived_at'
   const mergedSelect = hasMergedIntoId ? 't.merged_into_id' : 'NULL AS merged_into_id'
+  const explicitIdFilter =
+    explicitTagIds !== null ? `t.id IN (${explicitTagIds.map(() => '?').join(', ')})` : ''
+  const explicitIdParams = explicitTagIds ?? []
 
   let tagRows: Array<{
     id: number
@@ -408,6 +402,7 @@ export function listTagsInDatabase(
   }>
 
   if (!normQuery) {
+    const whereParts = [archivedFilter, explicitIdFilter].filter(Boolean)
     tagRows = db
       .prepare(
         `SELECT
@@ -421,11 +416,11 @@ export function listTagsInDatabase(
            ${archivedSelect},
            ${mergedSelect}
          FROM tags t
-         ${archivedFilter ? `WHERE ${archivedFilter}` : ''}
+         ${whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : ''}
          ORDER BY media_count DESC, t.normalized_name ASC, t.id ASC
          LIMIT ?`,
       )
-      .all(limit) as typeof tagRows
+      .all(...explicitIdParams, limit) as typeof tagRows
   } else {
     const likePattern = `%${escapeSqlLike(normQuery)}%`
     tagRows = db
@@ -456,10 +451,20 @@ export function listTagsInDatabase(
               WHERE ta.tag_id = t.id AND ta.normalized_alias LIKE ? ESCAPE '\\'
             ))
             ${archivedFilter ? `AND ${archivedFilter}` : ''}
+            ${explicitIdFilter ? `AND ${explicitIdFilter}` : ''}
          ORDER BY exact_match DESC, media_count DESC, t.normalized_name ASC, t.id ASC
          LIMIT ?`,
       )
-      .all(normQuery, normQuery, normQuery, likePattern, likePattern, likePattern, limit) as typeof tagRows
+      .all(
+        normQuery,
+        normQuery,
+        normQuery,
+        likePattern,
+        likePattern,
+        likePattern,
+        ...explicitIdParams,
+        limit,
+      ) as typeof tagRows
   }
 
   const aliasesByTagId = new Map<number, string[]>()
@@ -627,17 +632,40 @@ export function resolveTagFilters(
   }
 }
 
+function loadActiveChildrenMap(db: DatabaseSync, hasArchivedAt: boolean): Map<number, number[]> {
+  const activeChildrenMap = new Map<number, number[]>()
+  const activeEdgeRows = db
+    .prepare(
+      `SELECT tp.parent_tag_id, tp.tag_id
+       FROM tag_parents tp
+       JOIN tags p ON p.id = tp.parent_tag_id
+       JOIN tags c ON c.id = tp.tag_id
+       ${hasArchivedAt ? 'WHERE p.archived_at IS NULL AND c.archived_at IS NULL' : ''}`,
+    )
+    .all() as Array<{ parent_tag_id: number; tag_id: number }>
+
+  for (const edge of activeEdgeRows) {
+    const parentId = Number(edge.parent_tag_id)
+    const list = activeChildrenMap.get(parentId) ?? []
+    list.push(Number(edge.tag_id))
+    activeChildrenMap.set(parentId, list)
+  }
+  return activeChildrenMap
+}
+
 function hydrateMediaTagsMap(
   db: DatabaseSync,
   mediaIds: readonly number[],
+  hasArchivedAt: boolean = getTableColumns(db, 'tags').has('archived_at'),
 ): Map<number, MediaTagChip[]> {
   const result = new Map<number, MediaTagChip[]>()
   if (mediaIds.length === 0) return result
 
   const placeholders = mediaIds.map(() => '?').join(', ')
+  const archivedSelect = hasArchivedAt ? 't.archived_at' : 'NULL AS archived_at'
   const rows = db
     .prepare(
-      `SELECT mt.media_id, t.id, t.name, t.shorthand
+      `SELECT mt.media_id, t.id, t.name, t.shorthand, ${archivedSelect}
        FROM media_tags mt
        JOIN tags t ON t.id = mt.tag_id
        WHERE mt.media_id IN (${placeholders})
@@ -648,15 +676,37 @@ function hydrateMediaTagsMap(
     id: number
     name: string
     shorthand: string | null
+    archived_at: string | null
   }>
+
+  const activePageTagIds = [
+    ...new Set(rows.filter(r => r.archived_at === null).map(r => Number(r.id))),
+  ]
+  const descendantCountByTagId = new Map<number, number>()
+  if (activePageTagIds.length > 0) {
+    const tagPlaceholders = activePageTagIds.map(() => '?').join(', ')
+    const hasAnyChild = db
+      .prepare(`SELECT 1 AS x FROM tag_parents WHERE parent_tag_id IN (${tagPlaceholders}) LIMIT 1`)
+      .get(...activePageTagIds)
+    if (hasAnyChild) {
+      const activeChildrenMap = loadActiveChildrenMap(db, hasArchivedAt)
+      for (const tid of activePageTagIds) {
+        const cnt = countActiveDescendants(tid, activeChildrenMap)
+        if (cnt > 0) descendantCountByTagId.set(tid, cnt)
+      }
+    }
+  }
 
   for (const r of rows) {
     const mid = Number(r.media_id)
+    const tid = Number(r.id)
     const list = result.get(mid) ?? []
+    const activeDescendantCount = descendantCountByTagId.get(tid) ?? 0
     list.push({
-      id: Number(r.id),
+      id: tid,
       name: String(r.name),
       shorthand: r.shorthand ? String(r.shorthand) : null,
+      activeDescendantCount,
     })
     result.set(mid, list)
   }
@@ -761,27 +811,27 @@ export function searchMediaInDatabase(
     }
   }
 
-  // 4. Multi-tag AND filter with transitive active-descendant expansion (`B1`)
-  const hasArchivedAt =
-    resolvedTagIds.length > 0 || input?.untaggedOnly === true
-      ? getTableColumns(db, 'tags').has('archived_at')
-      : false
+  // 4. Multi-tag AND filter with transitive active-descendant expansion (`B1`, `B5`)
+  // Use uncorrelated tag-first subqueries (`mf.id IN (SELECT mt.media_id FROM media_tags ...)`)
+  // so SQLite drives once from `idx_media_tags_tag_media (tag_id, media_id)` instead of
+  // probing per media row across 100k+ rows on wide hierarchies.
+  const hasArchivedAt = getTableColumns(db, 'tags').has('archived_at')
   for (const tagId of resolvedTagIds) {
     const closure = expandActiveTagDescendants(db, tagId, hasArchivedAt)
     if (closure.length === 1) {
       whereClauses.push(
-        'EXISTS (SELECT 1 FROM media_tags mt WHERE mt.media_id = mf.id AND mt.tag_id = ?)',
+        'mf.id IN (SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id = ?)',
       )
       baseParams.push(closure[0]!)
     } else if (closure.length <= MAX_INLINE_DESCENDANT_PARAMS) {
       const placeholders = closure.map(() => '?').join(', ')
       whereClauses.push(
-        `EXISTS (SELECT 1 FROM media_tags mt WHERE mt.media_id = mf.id AND mt.tag_id IN (${placeholders}))`,
+        `mf.id IN (SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id IN (${placeholders}))`,
       )
       baseParams.push(...closure)
     } else {
       whereClauses.push(
-        `EXISTS (SELECT 1 FROM media_tags mt WHERE mt.media_id = mf.id AND mt.tag_id IN (${activeDescendantCteSql(hasArchivedAt)}))`,
+        `mf.id IN (SELECT mt.media_id FROM media_tags mt WHERE mt.tag_id IN (${activeDescendantCteSql(hasArchivedAt)}))`,
       )
       baseParams.push(tagId)
     }
@@ -875,7 +925,7 @@ export function searchMediaInDatabase(
   const hasNextPage = rawRows.length > limit
   const pageRows = hasNextPage ? rawRows.slice(0, limit) : rawRows
   const mediaIds = pageRows.map(r => Number(r.id))
-  const tagsByMediaId = hydrateMediaTagsMap(db, mediaIds)
+  const tagsByMediaId = hydrateMediaTagsMap(db, mediaIds, hasArchivedAt)
 
   const items: MediaSearchItem[] = pageRows.map(r => {
     const id = Number(r.id)
