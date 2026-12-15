@@ -1,4 +1,4 @@
-import { normalizePath } from '../../paths.ts';
+import { normalizePath } from '../../domain/paths.ts';
 
 export type SettingsFieldGroup = 'pathsIngestion' | 'metadata' | 'backupProbe';
 export type SettingsFieldKind = 'uncRoot' | 'path' | 'targetSubdir' | 'url' | 'secret' | 'number' | 'boolean';

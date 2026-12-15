@@ -34,7 +34,7 @@ DSH Host (single trusted boundary & sole SQLite writer)
 ### Hard Invariants
 1. **Read-only TagStudio source**: `ts_library.sqlite` is never modified; imports verify source SHA-256 before and after.
 2. **Local SQLite only**: Online database and backups live on local NTFS/SSD (`%DSH_HOME%/media-library/`), never on SMB shares or inside the plugin bundle.
-3. **Host path boundary**: Client RPCs only pass IDs and controlled parameters; Host reconstructs and validates all paths through the single pure `normalizePath(...parts)` function (`src/paths.ts`).
+3. **Host path boundary**: Client RPCs only pass IDs and controlled parameters; Host reconstructs and validates all paths through the single pure `normalizePath(...parts)` function (`src/domain/paths.ts`).
 
 ### Path Convention & Windows Long-Path Note
 

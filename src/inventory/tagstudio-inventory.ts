@@ -14,7 +14,7 @@ import {
 } from '../domain/catalog-codes.ts'
 import { normalizeTagName as normalizeLookupKey } from '../domain/normalize.ts'
 import { type FileFingerprint, snapshotFileFingerprint } from '../fs-safe-ops.ts'
-import { normalizePath } from '../paths.ts'
+import { normalizePath } from '../domain/paths.ts'
 
 export {
   extractCatalogNumber,

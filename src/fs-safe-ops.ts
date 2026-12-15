@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { normalizePath } from './paths.ts';
+import { normalizePath } from './domain/paths.ts';
 
 export interface FileFingerprint {
   readonly path: string;

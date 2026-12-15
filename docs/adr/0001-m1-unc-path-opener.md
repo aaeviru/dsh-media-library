@@ -4,7 +4,7 @@
 - **Date**: 2026-11-15
 - **Refs**: [Issue #1](https://github.com/aaeviru/dsh-media-library/issues/1), [Issue #1 Contract](https://github.com/aaeviru/dsh-media-library/issues/1#issuecomment-6892348300)
 
-Decision 1's `src/unc-path.ts` and `path.win32` backslash normalization were superseded in Issue #84 (`v0.7.13`, schema `v8`) by `normalizePath(...parts)` in `src/paths.ts` (forward-slash canonical output). The M1 native-opener boundary and pre-flight reachability probe below remain historical rationale and active Host contract.
+Decision 1's `src/unc-path.ts` and `path.win32` backslash normalization were superseded in Issue #84 (`v0.7.13`, schema `v8`) by `normalizePath(...parts)` in `src/domain/paths.ts` (forward-slash canonical output). The M1 native-opener boundary and pre-flight reachability probe below remain historical rationale and active Host contract.
 
 ## Context
 

@@ -1,5 +1,5 @@
-import { normalizePerformerName } from '../types.ts';
 import { useEffect, useState } from 'react';
+import { normalizePerformerName } from '../domain/normalize.ts';
 import type {
   ManifestPerformerPreview,
   PerformerAliasRecord,

@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { normalizePath } from '../paths.ts';
-import {
-  normalizeTagName,
-  parseIsoYearMonth,
-  type IngestionManifest,
-  type IngestionTask,
-  type ManifestPerformerPreview,
-  type NormalTagPreviewEntry,
-  type PerformerAliasRecord,
-  type PerformerReviewItem,
-  type StagingFileItem,
-  type TagSummary,
+import { parseIsoYearMonth } from '../domain/catalog-codes.ts';
+import { normalizeTagName } from '../domain/normalize.ts';
+import { normalizePath } from '../domain/paths.ts';
+import type {
+  IngestionManifest,
+  IngestionTask,
+  ManifestPerformerPreview,
+  NormalTagPreviewEntry,
+  PerformerAliasRecord,
+  PerformerReviewItem,
+  StagingFileItem,
+  TagSummary,
 } from '../types.ts';
 import { PerformerDrawer, PerformerInlineCard } from './PerformerReviewSection.tsx';
 import type { MediaLibraryKey } from './locales.ts';

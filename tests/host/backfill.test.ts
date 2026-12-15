@@ -25,15 +25,13 @@ import {
   type FetchLike,
 } from '../../src/ingestion/metadata-fetcher.ts';
 import {
+  extractBackfillRouteFromText as domainExtractBackfillRouteFromText,
+  extractStandardCodeFromText as domainExtractStandardCodeFromText,
   IGNORED_CATALOG_PREFIXES,
   UNCENSORED_STUDIO_PREFIXES,
 } from '../../src/domain/catalog-codes.ts';
 import { evaluatePerformerNamesReadOnly } from '../../src/performers/index.ts';
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts';
-import {
-  extractBackfillRouteFromText as typesExtractBackfillRouteFromText,
-  extractStandardCodeFromText as typesExtractStandardCodeFromText,
-} from '../../src/types.ts';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(tmpdir(), prefix));
@@ -1219,11 +1217,11 @@ describe('Issue #89 B1: Dual-route extraction, manual override, and Client/Host 
     assert.equal(parseManualBackfillRoute('061315_01-10mu'), null);
   });
 
-  it('maintains 100% parity between Client src/types.ts extractBackfillRouteFromText and Host resolveMetadataLookupRoute', () => {
+  it('maintains 100% parity between Client src/domain/catalog-codes.ts extractBackfillRouteFromText and Host resolveMetadataLookupRoute', () => {
     assert.strictEqual(extractBackfillRouteFromText, resolveMetadataLookupRoute);
-    assert.strictEqual(typesExtractBackfillRouteFromText, resolveMetadataLookupRoute);
+    assert.strictEqual(domainExtractBackfillRouteFromText, resolveMetadataLookupRoute);
     assert.strictEqual(extractStandardCodeFromText, parseStandardProductCode);
-    assert.strictEqual(typesExtractStandardCodeFromText, parseStandardProductCode);
+    assert.strictEqual(domainExtractStandardCodeFromText, parseStandardProductCode);
 
     const corpus: Array<string | null | undefined> = [
       null,
@@ -1271,7 +1269,7 @@ describe('Issue #89 B1: Dual-route extraction, manual override, and Client/Host 
 
     for (const sample of corpus) {
       assert.deepEqual(
-        typesExtractBackfillRouteFromText(sample),
+        domainExtractBackfillRouteFromText(sample),
         resolveMetadataLookupRoute(sample),
         `Parity mismatch for input: ${String(sample)}`,
       );

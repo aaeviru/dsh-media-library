@@ -6,7 +6,7 @@ import {
 } from '../db/ops.ts';
 import { parsePositiveMediaId } from '../domain/normalize.ts';
 import { MetadataFetcher } from '../ingestion/index.ts';
-import { normalizePath } from '../paths.ts';
+import { normalizePath } from '../domain/paths.ts';
 import type { M1TestMediaItem, MediaRootConfig, SpikeStatus } from '../types.ts';
 
 export const DEFAULT_M1_ROOT_ID = 'nas-main';

@@ -5,11 +5,11 @@ import {
   resolveMetadataLookupRoute,
   UNCENSORED_STUDIO_PREFIXES,
   UNCENSORED_STUDIO_REGEX,
-  type FetchedMetadataCandidate,
   type MetadataLookupRoute,
   type ParsedFc2Code,
   type ParsedStandardProductCode,
-} from '../types.ts';
+} from '../domain/catalog-codes.ts';
+import type { FetchedMetadataCandidate } from '../types.ts';
 import { parseAvWikiHtml } from './providers/avwiki.ts';
 import {
   extractCmadbActressUrls,

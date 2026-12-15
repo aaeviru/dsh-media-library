@@ -12,7 +12,7 @@ import {
   inventoryTagStudioDatabase,
   snapshotFileFingerprint,
 } from '../../src/inventory/tagstudio-inventory.ts'
-import { normalizePath } from '../../src/paths.ts'
+import { normalizePath } from '../../src/domain/paths.ts'
 
 describe('TagStudio Read-Only Inventory & Multi-Candidate Comparator (Issue #2)', () => {
   let tempRoot: string

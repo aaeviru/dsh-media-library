@@ -6,7 +6,7 @@ import {
 } from '@deepseek-ai/dsh-native-command';
 import { openMediaLibraryDatabase } from '../db/schema.ts';
 import { parsePositiveMediaId } from '../domain/normalize.ts';
-import { normalizePath } from '../paths.ts';
+import { normalizePath } from '../domain/paths.ts';
 import type {
   MediaActionErrorCode,
   MediaActionResult,

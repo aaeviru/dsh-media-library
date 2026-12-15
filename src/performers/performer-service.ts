@@ -1,5 +1,5 @@
-import { normalizePerformerName } from '../types.ts';
-export { normalizePerformerName } from '../types.ts';
+import { normalizePerformerName } from '../domain/normalize.ts';
+export { normalizePerformerName } from '../domain/normalize.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   abort,

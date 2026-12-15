@@ -1,9 +1,9 @@
-import {
-  normalizeTagName,
-  type IngestionManifestTag,
-  type ManifestPerformerPreview,
-  type NormalTagPreviewEntry,
-  type TagSummary,
+import { normalizeTagName } from '../domain/normalize.ts';
+import type {
+  IngestionManifestTag,
+  ManifestPerformerPreview,
+  NormalTagPreviewEntry,
+  TagSummary,
 } from '../types.ts';
 
 export type DraftTagMatchState = 'name' | 'alias' | 'new' | 'pending' | 'unavailable';

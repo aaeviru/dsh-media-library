@@ -10,7 +10,7 @@ import {
 } from '../fs-safe-ops.ts';
 import { abort, runMutation } from '../mutations/transaction.ts';
 import { resolveOrCreateCustomTag } from '../mutations/tag-write-helpers.ts';
-import { normalizePath } from '../paths.ts';
+import { normalizePath } from '../domain/paths.ts';
 import { evaluateManifestPerformers } from '../performers/performer-service.ts';
 import type {
   CommitIngestionResult,

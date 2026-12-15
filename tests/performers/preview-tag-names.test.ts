@@ -11,7 +11,7 @@ import { addAlias, archiveTag, createTag } from '../../src/mutations/index.ts';
 import { normalizeLabel } from '../../src/mutations/transaction.ts';
 import { previewTagNames } from '../../src/performers/index.ts';
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts';
-import { normalizeTagName } from '../../src/types.ts';
+import { normalizeTagName } from '../../src/domain/normalize.ts';
 
 const cleanups: string[] = [];
 afterEach(() => {

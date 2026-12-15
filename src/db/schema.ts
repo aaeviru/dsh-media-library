@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
-import { normalizePath } from '../paths.ts'
+import { normalizePath } from '../domain/paths.ts'
 import { APP_VERSION } from '../version.ts'
 
 export const CURRENT_SCHEMA_VERSION = 8
