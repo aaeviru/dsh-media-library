@@ -6,6 +6,7 @@ import type {
   TagMutationResult,
   TagRevisionInput,
 } from '../types.ts'
+import { hasTopTagGroupsTable } from './tag-groups.ts'
 import {
   abort,
   assertNotArchived,
@@ -139,6 +140,9 @@ export function archiveTag(db: DatabaseSync, input: TagRevisionInput, options?: 
       assertTagRevision(tag, input.expectedRevision)
       assertNotArchived(tag)
       env.db.prepare('UPDATE tags SET archived_at = ? WHERE id = ?').run(env.now, tag.id)
+      if (hasTopTagGroupsTable(env.db)) {
+        env.db.prepare('DELETE FROM top_tag_groups WHERE tag_id = ?').run(tag.id)
+      }
       const revision = bumpTagRevision(env, tag.id)
       return { payload: { tagId: tag.id, revision }, result: { tagId: tag.id, revision } }
     },

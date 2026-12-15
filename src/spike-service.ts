@@ -5,6 +5,7 @@ import {
   createBackfillMetadataProvider, prepareBackfillLookup,
 } from './backfill/index.ts';
 import { parsePositiveMediaId } from './domain/normalize.ts';
+import { resolveStructuredWriterKind } from './ingestion/providers/shared.ts';
 import {
   commitIngestionManifest, defaultIngestionFileOps, ensureManifestForStagingFile,
   fetchMetadataForManifest, listIngestionManifests, listIngestionTasks,
@@ -12,8 +13,9 @@ import {
   softDeleteStagingFile, type IngestionFileOps,
 } from './ingestion/index.ts';
 import {
-  addAlias, addTagParent, archiveTag, createTag, mergeTags, moveIndexedMediaFile, previewMerge,
-  removeAlias, removeTagParent, renameTag, restoreTag, setMediaTags, softDeleteIndexedMediaFile,
+  addAlias, addTagParent, archiveTag, createTag, listTopTagGroups, mergeTags, moveIndexedMediaFile,
+  previewMerge, removeAlias, removeTagParent, renameTag, reorderTopTagGroups, restoreTag,
+  setMediaTags, setTagTopGroup, softDeleteIndexedMediaFile, updateTagKind,
 } from './mutations/index.ts';
 import { normalizeLabel } from './mutations/transaction.ts';
 import {
@@ -93,7 +95,14 @@ export class MediaLibrarySpikeService {
 
   private readonly ingestionFileOps: IngestionFileOps;
   private readonly now: () => Date;
-  private readonly lastBackfillFetchByMediaId = new Map<string, { readonly revision: number; readonly actresses: readonly string[] }>();
+  private readonly lastBackfillFetchByMediaId = new Map<
+    string,
+    {
+      readonly revision: number;
+      readonly actresses: readonly string[];
+      readonly writerTagKinds: Readonly<Record<string, 'seller' | 'studio'>>;
+    }
+  >();
 
   constructor(options: SpikeServiceOptions = {}) {
     this.now = options.now ?? (() => new Date());
@@ -141,6 +150,10 @@ export class MediaLibrarySpikeService {
   removeAlias(input: T.AliasInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => removeAlias(db, input)); }
   addTagParent(input: T.TagParentInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => addTagParent(db, input)); }
   removeTagParent(input: T.TagParentInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => removeTagParent(db, input)); }
+  updateTagKind(input: T.UpdateTagKindInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => updateTagKind(db, input)); }
+  listTopTagGroups(): Promise<T.TopTagGroup[]> { return this.lifecycle.withReadDb((db) => listTopTagGroups(db)); }
+  setTagTopGroup(input: T.SetTagTopGroupInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => setTagTopGroup(db, input)); }
+  reorderTopTagGroups(input: T.ReorderTopTagGroupsInput): Promise<T.ReorderTopTagGroupsResult> { return this.lifecycle.withWriteDb((db) => reorderTopTagGroups(db, input)); }
   setMediaTags(input: T.SetMediaTagsInput): Promise<T.SetMediaTagsResult> { return this.lifecycle.withWriteDb((db) => setMediaTags(db, input)); }
   archiveTag(input: T.TagRevisionInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => archiveTag(db, input)); }
   restoreTag(input: T.TagRevisionInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => restoreTag(db, input)); }
@@ -371,7 +384,7 @@ export class MediaLibrarySpikeService {
       .filter((n): n is string => typeof n === 'string').map((n) => n.trim())
       .filter((n) => n.length > 0 && normalizeLabel(n).length > 0);
     if (cleaned.length === 0) return [];
-    return this.lifecycle.withReadOnlyDb(
+    return this.lifecycle.withReadOnlyDb<T.NormalTagPreviewEntry[]>(
       (db) => previewTagNames(db, cleaned),
       () => cleaned.map((rawName) => ({ rawName, matchedTagId: null, matchedTagName: null, matchedVia: 'new' as const })),
     );
@@ -394,7 +407,17 @@ export class MediaLibrarySpikeService {
         const oldestKey = this.lastBackfillFetchByMediaId.keys().next().value;
         if (oldestKey !== undefined) this.lastBackfillFetchByMediaId.delete(oldestKey);
       }
-      this.lastBackfillFetchByMediaId.set(result.media.mediaId, { revision: result.media.revision, actresses: [...result.remote.actresses] });
+      const writerKind = resolveStructuredWriterKind(result.provider);
+      const writerTagKinds: Record<string, 'seller' | 'studio'> = {};
+      if (writerKind && result.remote.writer) {
+        const norm = normalizeLabel(result.remote.writer);
+        if (norm) writerTagKinds[norm] = writerKind;
+      }
+      this.lastBackfillFetchByMediaId.set(result.media.mediaId, {
+        revision: result.media.revision,
+        actresses: [...result.remote.actresses],
+        writerTagKinds,
+      });
     }
     return result;
   }
@@ -409,11 +432,12 @@ export class MediaLibrarySpikeService {
     const canonicalMediaId = numericMediaId !== null ? String(numericMediaId) : '';
     const recorded = canonicalMediaId ? this.lastBackfillFetchByMediaId.get(canonicalMediaId) : undefined;
     const requiredActresses = recorded && recorded.revision === input?.expectedRevision ? recorded.actresses : undefined;
+    const writerTagKinds = recorded && recorded.revision === input?.expectedRevision ? recorded.writerTagKinds : undefined;
     const res = await this.lifecycle.withReadDb((db) => {
       const active = this.locks.findBackfillPerformerFreezeTask(db, input?.performerDecisions);
       return active
         ? { ok: false as const, code: 'IN_PROGRESS' as const, message: `Task #${active.id} freezes this performer input.`, failures: [] }
-        : applyMediaBackfill(db, input, { now: this.now, requiredActresses });
+        : applyMediaBackfill(db, input, { now: this.now, requiredActresses, writerTagKinds });
     });
     if (res.ok) {
       if (canonicalMediaId) this.lastBackfillFetchByMediaId.delete(canonicalMediaId);

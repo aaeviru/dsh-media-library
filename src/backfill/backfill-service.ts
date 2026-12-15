@@ -8,6 +8,8 @@ import {
 } from '../domain/catalog-codes.ts';
 import { normalizePerformerName, parsePositiveMediaId } from '../domain/normalize.ts';
 import type { MetadataFetcher, ProviderLookupResult } from '../ingestion/metadata-fetcher.ts';
+import { resolveStructuredWriterKind } from '../ingestion/providers/shared.ts';
+import { VALID_TAG_KINDS } from '../mutations/tag-groups.ts';
 import {
   abort,
   assertNotArchived,
@@ -36,6 +38,7 @@ import type {
   MediaDetailItem,
   NormalTagPreviewEntry,
   PerformerAliasPolicy,
+  TagKind,
 } from '../types.ts';
 
 export type BackfillLookupTarget =
@@ -203,6 +206,7 @@ export function prepareBackfillLookup(
 interface RecordedBackfillPreview {
   readonly revision: number;
   readonly actresses: readonly string[];
+  readonly writerTagKinds: Readonly<Record<string, 'seller' | 'studio'>>;
 }
 
 const lastPreviewByDb = new WeakMap<DatabaseSync, Map<string, RecordedBackfillPreview>>();
@@ -212,13 +216,14 @@ function recordDbBackfillPreview(
   mediaId: string,
   revision: number,
   actresses: readonly string[],
+  writerTagKinds: Readonly<Record<string, 'seller' | 'studio'>>,
 ): void {
   let map = lastPreviewByDb.get(db);
   if (!map) {
     map = new Map();
     lastPreviewByDb.set(db, map);
   }
-  map.set(mediaId, { revision, actresses: [...actresses] });
+  map.set(mediaId, { revision, actresses: [...actresses], writerTagKinds: { ...writerTagKinds } });
 }
 
 function getDbBackfillPreview(db: DatabaseSync, mediaId: string): RecordedBackfillPreview | undefined {
@@ -231,6 +236,7 @@ function clearDbBackfillPreview(db: DatabaseSync, mediaId: string): void {
 
 export interface ApplyMediaBackfillOptions extends RunMutationOptions {
   readonly requiredActresses?: readonly string[] | undefined;
+  readonly writerTagKinds?: Readonly<Record<string, 'seller' | 'studio'>> | undefined;
 }
 
 export function buildBackfillDraftFromMetadata(
@@ -309,6 +315,13 @@ export function buildBackfillDraftFromMetadata(
   const seenRawNorms = new Set<string>();
   const candidateTagPreviews: NormalTagPreviewEntry[] = [];
 
+  const writerKind = resolveStructuredWriterKind(meta.provider);
+  const writerNorm = writerKind && remoteWriter ? normalizeLabel(remoteWriter) : '';
+  const writerTagKinds: Record<string, 'seller' | 'studio'> = {};
+  if (writerKind && writerNorm) {
+    writerTagKinds[writerNorm] = writerKind;
+  }
+
   for (const entry of rawPreviews) {
     const rawNorm = normalizeLabel(entry.rawName);
     if (!rawNorm) continue;
@@ -321,7 +334,11 @@ export function buildBackfillDraftFromMetadata(
       seenMatchedTagIds.add(entry.matchedTagId);
     }
     seenRawNorms.add(rawNorm);
-    candidateTagPreviews.push(entry);
+    const enrichedEntry: NormalTagPreviewEntry =
+      entry.matchedVia === 'new' && writerKind && rawNorm === writerNorm
+        ? { ...entry, kind: writerKind }
+        : entry;
+    candidateTagPreviews.push(enrichedEntry);
   }
 
   const performers = evaluatePerformerNamesReadOnly(db, meta.actresses, { mediaId: media.id });
@@ -332,7 +349,7 @@ export function buildBackfillDraftFromMetadata(
     mediaDate: media.mediaDate?.trim() ? media.mediaDate : remoteDate,
   };
 
-  recordDbBackfillPreview(db, media.mediaId, media.revision, remote.actresses);
+  recordDbBackfillPreview(db, media.mediaId, media.revision, remote.actresses, writerTagKinds);
 
   return {
     ok: true,
@@ -563,6 +580,33 @@ export function applyMediaBackfill(
 
       const addTagIds = parseAddTagIds(input.addTagIds);
       const addTagNames = parseAddTagNames(input.addTagNames);
+      const tagKindByNorm = new Map<string, TagKind>();
+      const recordedPreview = getDbBackfillPreview(env.db, String(numericMediaId));
+      const recordedWriterKinds =
+        options?.writerTagKinds ??
+        (recordedPreview && recordedPreview.revision === input.expectedRevision
+          ? recordedPreview.writerTagKinds
+          : undefined);
+      if (recordedWriterKinds) {
+        for (const [norm, kind] of Object.entries(recordedWriterKinds)) {
+          tagKindByNorm.set(norm, kind);
+        }
+      }
+      if (input.addTagKinds !== undefined) {
+        if (!Array.isArray(input.addTagKinds)) {
+          abort('INVALID_INPUT', 'addTagKinds must be an array when provided.');
+        }
+        for (const hint of input.addTagKinds) {
+          if (!hint || typeof hint !== 'object' || typeof hint.name !== 'string' || typeof hint.kind !== 'string') {
+            abort('INVALID_INPUT', 'Each addTagKinds entry must have string name and kind.');
+          }
+          if (!VALID_TAG_KINDS.has(hint.kind as TagKind)) {
+            abort('INVALID_INPUT', `Invalid tag kind "${String(hint.kind)}" in addTagKinds.`);
+          }
+          const norm = normalizeLabel(hint.name);
+          if (norm) tagKindByNorm.set(norm, hint.kind as TagKind);
+        }
+      }
       const performerDecisions = parsePerformerDecisions(input.performerDecisions);
 
       const dbPreview = getDbBackfillPreview(env.db, String(numericMediaId));
@@ -717,7 +761,9 @@ export function applyMediaBackfill(
         if (Number(ins.changes) > 0) addedTagIds.push(tag.id);
       }
       for (const tagName of addTagNames) {
-        const resolved = resolveOrCreateCustomTag(env, tagName, { strictLabel: true });
+        const hinted = tagKindByNorm.get(normalizeLabel(tagName));
+        const createKind: TagKind = hinted === 'seller' || hinted === 'studio' ? hinted : 'custom';
+        const resolved = resolveOrCreateCustomTag(env, tagName, { strictLabel: true, createKind });
         if (resolved.created) {
           createdTagIds.push(resolved.tagId);
         }

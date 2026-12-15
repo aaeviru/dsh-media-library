@@ -248,6 +248,73 @@ export async function verifyTagsAndOps({ page }) {
   await page.fill('[data-testid="tag-search-input"]', '');
   console.log('Issue #125 M5-A UI E2E (parent-child add/remove, cycle block, archive warning, transitive parent search): PASS');
 
+  // Issue #126 M5-B E2E: tags.kind update (seller), Variant A+ top-level category pin/reorder/unpin, right-click menu capture dismissal
+  await page.click('[data-testid="toggle-tag-mgmt-btn"]');
+  await page.waitForSelector('[data-testid="tag-management-panel"]');
+  await page.fill('[data-testid="tagmgmt-filter-input"]', '');
+
+  await page.fill('[data-testid="tagmgmt-create-input"]', 'M5B_Seller');
+  await page.click('[data-testid="tagmgmt-create-btn"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="tagmgmt-selected-name"]')?.textContent === 'M5B_Seller');
+
+  await page.click('[data-testid="tagmgmt-kind-btn-seller"]');
+  await page.locator('[data-testid="tagmgmt-busy"]').waitFor({ state: 'detached' });
+  await page.waitForSelector('[data-testid="tagmgmt-message"]');
+  const sellerKindPressed = await page.locator('[data-testid="tagmgmt-kind-btn-seller"]').getAttribute('aria-pressed');
+  assert.equal(sellerKindPressed, 'true', 'Expected M5B_Seller kind button to reflect seller');
+
+  // Pin M5_Parent as a top-level display category group
+  await page.fill('[data-testid="tagmgmt-filter-input"]', 'M5_Parent');
+  await page.locator('button[data-testid^="tagmgmt-row-"]', { hasText: 'M5_Parent' }).first().click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="tagmgmt-selected-name"]')?.textContent === 'M5_Parent');
+  await page.click('[data-testid="tagmgmt-topgroup-toggle-btn"]');
+  await page.locator('[data-testid="tagmgmt-busy"]').waitFor({ state: 'detached' });
+  await page.waitForSelector('[data-testid="tagmgmt-message"]');
+  await page.fill('[data-testid="tagmgmt-filter-input"]', '');
+
+  // Switch to Library and verify Variant A+ top groups bar, seller filter tab, right-click capture dismissal, reorder, and unpin
+  await page.click('[data-testid="tab-library-btn"]');
+  await page.waitForSelector('[data-testid="tag-top-groups-bar"]');
+  const pinnedCatTab = page.locator('button[data-testid^="tag-group-tab-cat:"]').first();
+  await pinnedCatTab.waitFor();
+  assert.ok((await pinnedCatTab.innerText()).includes('M5_Parent'), 'Expected M5_Parent tab in top group bar');
+
+  await page.click('[data-testid="tag-group-tab-kind:seller_studio"]');
+  await page.waitForFunction(() =>
+    (document.querySelector('[data-testid="tag-suggestions-list"]')?.textContent ?? '').includes('M5B_Seller'),
+  );
+
+  // Right-click a tag pill -> verify context menu opens -> left-click another pill -> verify immediate dismissal
+  await page.click('[data-testid="tag-group-tab-all"]');
+  const anyTagOption = page.locator('button[data-testid^="tag-option-"]').first();
+  await anyTagOption.waitFor();
+  await anyTagOption.click({ button: 'right' });
+  await page.waitForSelector('[data-testid="tag-context-menu"]');
+  await page.click('[data-testid="tag-group-tab-all"]');
+  await page.locator('[data-testid="tag-context-menu"]').waitFor({ state: 'detached' });
+
+  // Reorder pinned M5_Parent earlier via right-click menu and verify order updates
+  await pinnedCatTab.click({ button: 'right' });
+  await page.waitForSelector('[data-testid="tag-ctx-move-left"]');
+  await page.click('[data-testid="tag-ctx-move-left"]');
+  await page.waitForFunction(() => {
+    const tabs = [...document.querySelectorAll('[data-testid="tag-top-groups-bar"] button')].map((b) =>
+      b.getAttribute('data-testid'),
+    );
+    const catIdx = tabs.findIndex((id) => id && id.startsWith('tag-group-tab-cat:'));
+    const sellerIdx = tabs.indexOf('tag-group-tab-kind:seller_studio');
+    return catIdx > 0 && sellerIdx > catIdx;
+  });
+
+  // Unpin via right-click menu
+  await page.locator('button[data-testid^="tag-group-tab-cat:"]').first().click({ button: 'right' });
+  await page.waitForSelector('[data-testid="tag-ctx-unpin-group"]');
+  await page.click('[data-testid="tag-ctx-unpin-group"]');
+  await page.locator('button[data-testid^="tag-group-tab-cat:"]').waitFor({ state: 'detached' });
+
+  await page.click('[data-testid="search-reset-btn"]');
+  console.log('Issue #126 M5-B UI E2E (tags.kind seller, Variant A+ top-group pin/reorder/unpin, right-click dismissal): PASS');
+
   // Issue #6 M3 Ops E2E: open Backup & Ops panel, create verified backup, export JSON & CSV mapping reports
   await page.click('[data-testid="toggle-ops-panel-btn"]');
   await page.waitForSelector('[data-testid="ops-panel"]');

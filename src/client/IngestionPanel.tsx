@@ -30,6 +30,7 @@ import { useLiveTagPreview } from './useLiveTagPreview.ts';
 import { TagPicker } from './ui/TagPicker.tsx';
 import { cx } from './ui/primitives.ts';
 import css from './ui/styles.module.css';
+import { getTagBadgeMeta, getTagKindBadgeMeta } from './ui/tag-visuals.ts';
 
 type Translate = (key: MediaLibraryKey) => string;
 
@@ -1023,7 +1024,8 @@ export function IngestionPanel({
                   <span className={css.fieldLabel}>{t('ingestionTagsLabel')}</span>
                   {sortedTagPills.length > 0 ? (
                     <div data-testid="ingestion-tag-preview" className={css.rowTight}>
-                      {sortedTagPills.map(({ tagName, idx, matchedVia, matchedTagName }) => {
+                      {sortedTagPills.map(({ tagName, idx, matchedVia, matchedTagName, kind }) => {
+                        const kindBadge = getTagKindBadgeMeta(kind, t);
                         const badgeText =
                           matchedVia === 'name'
                             ? t('tagPreviewExisting')
@@ -1052,6 +1054,11 @@ export function IngestionPanel({
                             )}
                           >
                             <span>{tagName}</span>
+                            {kindBadge ? (
+                              <span className={cx(css.kindBadge, kindBadge.className)}>
+                                {kindBadge.label}
+                              </span>
+                            ) : null}
                             <span className={css.mutedSm}>({badgeText})</span>
                             {selected.manifest?.state !== 'indexed' ? (
                               <button
@@ -1076,6 +1083,7 @@ export function IngestionPanel({
                     candidates={tagCandidates}
                     selectedTagId={null}
                     onSelectTag={selectPickerTag}
+                    getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
                     showCreateOption={Boolean(trimmedPickerQuery && !hasExactPickerMatch)}
                     createOptionText={`+ ${t('batchCreateAndAdd')} “${trimmedPickerQuery}”`}
                     onCreateTag={() => appendDraftTag(trimmedPickerQuery)}

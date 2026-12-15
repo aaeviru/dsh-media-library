@@ -19,7 +19,9 @@ import type {
   MediaSortOrder,
   OpsStatus,
   SpikeStatus,
+  TagKind,
   TagSummary,
+  TopTagGroup,
 } from '../types.ts';
 import type { MediaLibraryKey } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
@@ -32,7 +34,10 @@ import {
   type MetadataBackfillFocusRequest,
 } from './MetadataBackfillPanel.tsx';
 import { OpsDrawer } from './OpsDrawer.tsx';
-import { TagManagementPanel } from './TagManagementPanel.tsx';
+import {
+  TagManagementPanel,
+  type TagManagementFocusRequest,
+} from './TagManagementPanel.tsx';
 import { MediaSortControls } from './ui/MediaSortControls.tsx';
 import {
   MediaSearchCoordinator,
@@ -41,6 +46,12 @@ import {
 } from './ui/search-coordinator.ts';
 import { Button, Tag, cx, type TagTone } from './ui/primitives.ts';
 import css from './ui/styles.module.css';
+import {
+  buildTagVisualTooltip,
+  getTagSemanticChipClass,
+  getTopGroupDotClass,
+  getTopGroupLabel,
+} from './ui/tag-visuals.ts';
 
 type Translate = (key: MediaLibraryKey) => string;
 
@@ -54,6 +65,32 @@ interface ContextMenuState {
   readonly filename: string;
   readonly x: number;
   readonly y: number;
+}
+
+type TagContextMenuState =
+  | {
+      readonly kind: 'group';
+      readonly group: TopTagGroup;
+      readonly x: number;
+      readonly y: number;
+    }
+  | {
+      readonly kind: 'tag';
+      readonly tagId: number;
+      readonly tagName: string;
+      readonly tagKind?: TagKind | undefined;
+      readonly revision?: number | undefined;
+      readonly x: number;
+      readonly y: number;
+    };
+
+interface SelectedFilterTag {
+  readonly id: number;
+  readonly name: string;
+  readonly activeDescendantCount?: number | undefined;
+  readonly kind?: TagKind | undefined;
+  readonly topGroupColorSlot?: number | null | undefined;
+  readonly topGroupNames?: readonly string[] | undefined;
 }
 
 function mapErrorCodeToMediaStatus(code: MediaActionErrorCode): MediaFileStatus | null {
@@ -111,11 +148,13 @@ export function MediaLibraryPanel({
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [tagSearchInput, setTagSearchInput] = useState('');
+  const [topGroups, setTopGroups] = useState<readonly TopTagGroup[]>([]);
+  const [activeTopGroupKey, setActiveTopGroupKey] = useState<string>('all');
+  const [draggingGroupKey, setDraggingGroupKey] = useState<string | null>(null);
+  const [dragOverGroupKey, setDragOverGroupKey] = useState<string | null>(null);
   const [availableTags, setAvailableTags] = useState<readonly TagSummary[]>([]);
   const [tagAmbiguousAliases, setTagAmbiguousAliases] = useState<readonly AmbiguousAliasWarning[]>([]);
-  const [selectedTags, setSelectedTags] = useState<
-    readonly { id: number; name: string; activeDescendantCount?: number | undefined }[]
-  >([]);
+  const [selectedTags, setSelectedTags] = useState<readonly SelectedFilterTag[]>([]);
   const [untaggedOnly, setUntaggedOnly] = useState(false);
   const [sortBy, setSortBy] = useState<MediaSortField>('media_date');
   const [sortOrder, setSortOrder] = useState<MediaSortOrder>('desc');
@@ -157,10 +196,13 @@ export function MediaLibraryPanel({
     tagSearchInput,
   });
 
-  // Metadata Backfill quick-jump focus request
+  // Metadata Backfill & Tag Management quick-jump focus requests
   const [backfillFocusRequest, setBackfillFocusRequest] =
     useState<MetadataBackfillFocusRequest | null>(null);
   const backfillFocusSeqRef = useRef(0);
+  const [tagMgmtFocusRequest, setTagMgmtFocusRequest] =
+    useState<TagManagementFocusRequest | null>(null);
+  const tagMgmtFocusSeqRef = useRef(0);
 
   // Action, Context Menu & File-Op Modal state
   const [pendingMediaId, setPendingMediaId] = useState<string | null>(null);
@@ -168,15 +210,34 @@ export function MediaLibraryPanel({
   const [mediaOpStatus, setMediaOpStatus] = useState<{ readonly ok: boolean; readonly message: string } | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+  const [tagContextMenu, setTagContextMenu] = useState<TagContextMenuState | null>(null);
+  const tagContextMenuRef = useRef<HTMLDivElement>(null);
   const [moveTarget, setMoveTarget] = useState<MediaSearchItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MediaSearchItem | null>(null);
   const [fileOpBusy, setFileOpBusy] = useState(false);
 
+  const loadTopGroups = useCallback(async () => {
+    if (typeof mediaLibrary.listTopTagGroups !== 'function') return;
+    try {
+      const res = await mediaLibrary.listTopTagGroups();
+      if (res.ok) {
+        setTopGroups(res.value);
+        setActiveTopGroupKey((prev) =>
+          prev.startsWith('cat:') && !res.value.some((g) => g.groupKey === prev) ? 'all' : prev,
+        );
+      }
+    } catch {
+      // Non-fatal top groups load error
+    }
+  }, [mediaLibrary]);
+
   const loadTags = useCallback(
-    async (queryText: string) => {
+    async (queryText: string, groupKeyOverride?: string) => {
+      const effectiveGroupKey = groupKeyOverride ?? activeTopGroupKey;
       try {
         const res = await mediaLibrary.listTags({
           query: queryText.trim() || undefined,
+          topGroupKey: effectiveGroupKey === 'all' ? undefined : effectiveGroupKey,
           limit: 40,
         });
         if (res.ok) {
@@ -187,7 +248,7 @@ export function MediaLibraryPanel({
         // Non-fatal tag autocomplete error
       }
     },
-    [mediaLibrary],
+    [mediaLibrary, activeTopGroupKey],
   );
 
   const createSearchCallbacks = useCallback(
@@ -222,6 +283,7 @@ export function MediaLibraryPanel({
           mediaLibrary.spikeStatus(),
           mediaLibrary.getLibraryOverview(),
           mediaLibrary.getOpsStatus(),
+          loadTopGroups(),
         ]);
 
         if (statusRes.ok) {
@@ -240,7 +302,7 @@ export function MediaLibraryPanel({
       loadTags,
       searchCallbacks: createSearchCallbacks(),
     });
-  }, [coordinator, mediaLibrary, t, loadTags, createSearchCallbacks]);
+  }, [coordinator, mediaLibrary, t, loadTags, loadTopGroups, createSearchCallbacks]);
 
   useEffect(() => {
     void refreshAll();
@@ -272,7 +334,7 @@ export function MediaLibraryPanel({
 
   const handleTagsChanged = useCallback(async () => {
     const draft = coordinator.getDraft();
-    const tasks: Promise<unknown>[] = [loadTags(draft.tagSearchInput), executeSearch()];
+    const tasks: Promise<unknown>[] = [loadTopGroups(), loadTags(draft.tagSearchInput), executeSearch()];
     if (draft.selectedTagIds.length > 0) {
       tasks.push(
         mediaLibrary
@@ -292,6 +354,9 @@ export function MediaLibraryPanel({
                       id: fresh.id,
                       name: fresh.name,
                       activeDescendantCount: fresh.activeDescendantCount,
+                      kind: fresh.kind,
+                      topGroupColorSlot: fresh.topGroupColorSlot,
+                      topGroupNames: fresh.topGroupNames,
                     }
                   : item;
               }),
@@ -303,7 +368,7 @@ export function MediaLibraryPanel({
       );
     }
     await Promise.all(tasks);
-  }, [coordinator, loadTags, executeSearch, mediaLibrary]);
+  }, [coordinator, loadTopGroups, loadTags, executeSearch, mediaLibrary]);
 
   const handleBackfillApplied = useCallback(() => {
     void Promise.all([
@@ -323,6 +388,52 @@ export function MediaLibraryPanel({
     },
     [selectTab],
   );
+
+  const openTagInManagement = useCallback(
+    (tagId: number) => {
+      setTagContextMenu(null);
+      tagMgmtFocusSeqRef.current += 1;
+      setTagMgmtFocusRequest({ tagId, seq: tagMgmtFocusSeqRef.current });
+      selectTab('tags');
+    },
+    [selectTab],
+  );
+
+  useLayoutEffect(() => {
+    const menu = tagContextMenuRef.current;
+    if (!tagContextMenu || !menu) return;
+    const rect = menu.getBoundingClientRect();
+    const x = Math.max(8, Math.min(tagContextMenu.x, window.innerWidth - rect.width - 8));
+    const y = Math.max(8, Math.min(tagContextMenu.y, window.innerHeight - rect.height - 8));
+    if (x !== tagContextMenu.x || y !== tagContextMenu.y) {
+      setTagContextMenu({ ...tagContextMenu, x, y });
+    }
+  }, [tagContextMenu]);
+
+  // Dismiss tag/group context menu via capture pointerdown (never blocked by stopPropagation), Escape, or blur
+  useEffect(() => {
+    if (!tagContextMenu) return;
+    const handlePointerDown = (ev: PointerEvent) => {
+      if (tagContextMenuRef.current?.contains(ev.target as Node | null)) return;
+      setTagContextMenu(null);
+    };
+    const dismiss = () => setTagContextMenu(null);
+    const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key === 'Escape') setTagContextMenu(null);
+    };
+    window.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('blur', dismiss);
+    window.addEventListener('resize', dismiss);
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('blur', dismiss);
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [tagContextMenu]);
 
   useLayoutEffect(() => {
     const menu = contextMenuRef.current;
@@ -407,7 +518,7 @@ export function MediaLibraryPanel({
   );
 
   const toggleTagSelection = useCallback(
-    (tag: { id: number; name: string; activeDescendantCount?: number | undefined }) => {
+    (tag: SelectedFilterTag) => {
       setSelectedTags((prev) => {
         const exists = prev.some((item) => item.id === tag.id);
         const next = exists ? prev.filter((item) => item.id !== tag.id) : [...prev, tag];
@@ -461,6 +572,7 @@ export function MediaLibraryPanel({
     setDateFrom('');
     setDateTo('');
     setSelectedTags([]);
+    setActiveTopGroupKey('all');
     setUntaggedOnly(false);
     setSortBy('media_date');
     setSortOrder('desc');
@@ -487,6 +599,72 @@ export function MediaLibraryPanel({
       overrideSortOrder: 'desc',
     });
   }, [coordinator, executeSearch]);
+
+  const handleReorderTopGroups = useCallback(
+    async (sourceKey: string, targetKey: string) => {
+      if (!sourceKey || !targetKey || sourceKey === targetKey) return;
+      const keys = topGroups.map((g) => g.groupKey);
+      const fromIdx = keys.indexOf(sourceKey);
+      const toIdx = keys.indexOf(targetKey);
+      if (fromIdx < 0 || toIdx < 0) return;
+      const [moved] = keys.splice(fromIdx, 1);
+      keys.splice(toIdx, 0, moved!);
+      try {
+        const res = await mediaLibrary.reorderTopTagGroups({ groupKeys: keys });
+        if (res.ok && res.value.ok) {
+          setTopGroups(res.value.groups);
+          await handleTagsChanged();
+        } else if (res.ok && !res.value.ok) {
+          setLoadError(res.value.message);
+        }
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [topGroups, mediaLibrary, handleTagsChanged],
+  );
+
+  const handleMoveTopGroupStep = useCallback(
+    async (groupKey: string, delta: -1 | 1) => {
+      setTagContextMenu(null);
+      const idx = topGroups.findIndex((g) => g.groupKey === groupKey);
+      const target = topGroups[idx + delta];
+      if (!target) return;
+      await handleReorderTopGroups(groupKey, target.groupKey);
+    },
+    [topGroups, handleReorderTopGroups],
+  );
+
+  const handleSetTagTopGroupFromLibrary = useCallback(
+    async (tagId: number, pinned: boolean, knownRevision?: number) => {
+      setTagContextMenu(null);
+      try {
+        let revision = knownRevision;
+        if (revision === undefined) {
+          const singleRes = await mediaLibrary.listTags({
+            tagIds: [tagId],
+            limit: 1,
+            includeArchived: true,
+          });
+          if (!singleRes.ok || !singleRes.value.tags[0]) return;
+          revision = singleRes.value.tags[0].revision;
+        }
+        const res = await mediaLibrary.setTagTopGroup({
+          tagId,
+          pinned,
+          expectedRevision: revision,
+        });
+        if (res.ok && res.value.ok) {
+          await handleTagsChanged();
+        } else if (res.ok && !res.value.ok) {
+          setLoadError(res.value.message);
+        }
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [mediaLibrary, handleTagsChanged],
+  );
 
   const handleRowContextMenu = useCallback(
     (ev: ReactMouseEvent<HTMLTableRowElement>, item: MediaSearchItem) => {
@@ -830,7 +1008,12 @@ export function MediaLibraryPanel({
       {/* Issue #5 Tag & Alias Management View (lazy-mounted, state-preserved) */}
       {mountedTabs.has('tags') ? (
         <div hidden={activeTab !== 'tags'} className={activeTab !== 'tags' ? css.hiddenTab : undefined}>
-          <TagManagementPanel t={t} mediaLibrary={mediaLibrary} onChanged={handleTagsChanged} />
+          <TagManagementPanel
+            t={t}
+            mediaLibrary={mediaLibrary}
+            onChanged={handleTagsChanged}
+            focusRequest={tagMgmtFocusRequest}
+          />
         </div>
       ) : null}
 
@@ -967,22 +1150,107 @@ export function MediaLibraryPanel({
               </button>
             </div>
 
+            {/* Variant A+ Top-Level Tag Group Bar (fixed All -> draggable structural & pinned parent groups -> fixed General) */}
+            {topGroups.length > 0 ? (
+              <div className={css.rowBetween}>
+                <div data-testid="tag-top-groups-bar" className={css.sortSegmented}>
+                  <button
+                    type="button"
+                    data-testid="tag-group-tab-all"
+                    onClick={() => setActiveTopGroupKey('all')}
+                    className={cx(css.sortSegBtn, activeTopGroupKey === 'all' && css.sortSegBtnActive)}
+                  >
+                    {t('tagGroupAll')}
+                  </button>
+                  {topGroups.map((group) => {
+                    const isActive = activeTopGroupKey === group.groupKey;
+                    const isDragging = draggingGroupKey === group.groupKey;
+                    const isDragOver = dragOverGroupKey === group.groupKey && draggingGroupKey !== group.groupKey;
+                    return (
+                      <button
+                        key={group.groupKey}
+                        type="button"
+                        draggable={!isDegraded}
+                        data-testid={`tag-group-tab-${group.groupKey}`}
+                        onClick={() => setActiveTopGroupKey(group.groupKey)}
+                        onContextMenu={(ev) => {
+                          ev.preventDefault();
+                          setContextMenu(null);
+                          setTagContextMenu({ kind: 'group', group, x: ev.clientX, y: ev.clientY });
+                        }}
+                        onDragStart={(ev) => {
+                          if (isDegraded) return;
+                          setDraggingGroupKey(group.groupKey);
+                          ev.dataTransfer.effectAllowed = 'move';
+                          ev.dataTransfer.setData('text/plain', group.groupKey);
+                        }}
+                        onDragOver={(ev) => {
+                          if (!draggingGroupKey || draggingGroupKey === group.groupKey) return;
+                          ev.preventDefault();
+                          setDragOverGroupKey(group.groupKey);
+                        }}
+                        onDragLeave={() => {
+                          setDragOverGroupKey((prev) => (prev === group.groupKey ? null : prev));
+                        }}
+                        onDrop={(ev) => {
+                          ev.preventDefault();
+                          const sourceKey = draggingGroupKey ?? ev.dataTransfer.getData('text/plain');
+                          setDraggingGroupKey(null);
+                          setDragOverGroupKey(null);
+                          void handleReorderTopGroups(sourceKey, group.groupKey);
+                        }}
+                        onDragEnd={() => {
+                          setDraggingGroupKey(null);
+                          setDragOverGroupKey(null);
+                        }}
+                        className={cx(
+                          css.sortSegBtn,
+                          css.topGroupTab,
+                          !isDegraded && css.topGroupTabDraggable,
+                          isActive && css.sortSegBtnActive,
+                          isDragging && css.topGroupTabDragging,
+                          isDragOver && css.topGroupTabDragOver,
+                        )}
+                      >
+                        {!isDegraded ? <span className={css.dragGrip}>⋮⋮</span> : null}
+                        <span className={cx(css.groupDot, getTopGroupDotClass(group))} />
+                        {getTopGroupLabel(group, t)} ({group.tagCount})
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    data-testid="tag-group-tab-other"
+                    onClick={() => setActiveTopGroupKey('other')}
+                    className={cx(css.sortSegBtn, activeTopGroupKey === 'other' && css.sortSegBtnActive)}
+                  >
+                    {t('tagGroupGeneral')}
+                  </button>
+                </div>
+                <span className={css.mutedSm}>{t('tagTopGroupsHint')}</span>
+              </div>
+            ) : null}
+
             {/* Active Selected Tag AND Filter Chips */}
             {selectedTags.length > 0 ? (
               <div data-testid="active-tag-filters" className={css.rowTight}>
                 <span className={css.muted}>{t('activeTagFilters')}</span>
                 {selectedTags.map((tag) => {
-                  const descCount =
-                    availableTags.find((item) => item.id === tag.id)?.activeDescendantCount ??
-                    tag.activeDescendantCount ??
-                    0;
+                  const live = availableTags.find((item) => item.id === tag.id);
+                  const descCount = live?.activeDescendantCount ?? tag.activeDescendantCount ?? 0;
+                  const visualSource = live ?? tag;
                   return (
                     <button
                       key={tag.id}
                       type="button"
                       data-testid={`active-tag-chip-${tag.id}`}
+                      title={buildTagVisualTooltip(tag.name, visualSource, t)}
                       onClick={() => toggleTagSelection(tag)}
-                      className={cx(css.pillChip, css.pillChipActive)}
+                      className={cx(
+                        css.pillChip,
+                        getTagSemanticChipClass(visualSource),
+                        css.pillChipActive,
+                      )}
                     >
                       {tag.name}
                       {descCount > 0 ? (
@@ -1002,6 +1270,7 @@ export function MediaLibraryPanel({
               <div data-testid="tag-suggestions-list" className={css.suggestionsList}>
                 {availableTags.slice(0, 24).map((tag) => {
                   const isSelected = selectedTags.some((item) => item.id === tag.id);
+                  const isPinned = topGroups.some((g) => g.type === 'category' && g.tagId === tag.id);
                   const aliasLabel =
                     tag.aliases.length > 0 ? ` (${tag.aliases.slice(0, 2).join(', ')})` : '';
                   return (
@@ -1009,15 +1278,37 @@ export function MediaLibraryPanel({
                       key={tag.id}
                       type="button"
                       data-testid={`tag-option-${tag.id}`}
+                      title={buildTagVisualTooltip(tag.name, tag, t)}
                       onClick={() =>
                         toggleTagSelection({
                           id: tag.id,
                           name: tag.name,
                           activeDescendantCount: tag.activeDescendantCount,
+                          kind: tag.kind,
+                          topGroupColorSlot: tag.topGroupColorSlot,
+                          topGroupNames: tag.topGroupNames,
                         })
                       }
-                      className={cx(css.pillChip, isSelected && css.pillChipActive)}
+                      onContextMenu={(ev) => {
+                        ev.preventDefault();
+                        setContextMenu(null);
+                        setTagContextMenu({
+                          kind: 'tag',
+                          tagId: tag.id,
+                          tagName: tag.name,
+                          tagKind: tag.kind,
+                          revision: tag.revision,
+                          x: ev.clientX,
+                          y: ev.clientY,
+                        });
+                      }}
+                      className={cx(
+                        css.pillChip,
+                        getTagSemanticChipClass(tag),
+                        isSelected && css.pillChipActive,
+                      )}
                     >
+                      {isPinned ? <span className={css.mutedSm}>★</span> : null}
                       {tag.name}
                       {aliasLabel}
                       {(tag.activeDescendantCount ?? 0) > 0 ? (
@@ -1162,23 +1453,51 @@ export function MediaLibraryPanel({
                         <td className={cx(css.td, css.tdTags)}>
                           <div className={css.rowTight}>
                             {item.tags.map((tag) => {
-                              const descCount =
-                                availableTags.find((entry) => entry.id === tag.id)?.activeDescendantCount ??
-                                tag.activeDescendantCount ??
-                                0;
+                              const live = availableTags.find((entry) => entry.id === tag.id);
+                              const descCount = live?.activeDescendantCount ?? tag.activeDescendantCount ?? 0;
+                              const visualSource = {
+                                kind: tag.kind ?? live?.kind,
+                                topGroupColorSlot:
+                                  tag.topGroupColorSlot !== undefined
+                                    ? tag.topGroupColorSlot
+                                    : live?.topGroupColorSlot,
+                                topGroupNames:
+                                  tag.topGroupNames && tag.topGroupNames.length > 0
+                                    ? tag.topGroupNames
+                                    : live?.topGroupNames,
+                              };
                               return (
                                 <button
                                   key={tag.id}
                                   type="button"
                                   data-testid={`media-row-tag-${item.mediaId}-${tag.id}`}
-                                  onClick={() =>
+                                  title={buildTagVisualTooltip(tag.name, visualSource, t)}
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
                                     toggleTagSelection({
                                       id: tag.id,
                                       name: tag.name,
                                       activeDescendantCount: descCount,
-                                    })
-                                  }
-                                  className={css.pillChip}
+                                      kind: visualSource.kind,
+                                      topGroupColorSlot: visualSource.topGroupColorSlot,
+                                      topGroupNames: visualSource.topGroupNames,
+                                    });
+                                  }}
+                                  onContextMenu={(ev) => {
+                                    ev.preventDefault();
+                                    ev.stopPropagation();
+                                    setContextMenu(null);
+                                    setTagContextMenu({
+                                      kind: 'tag',
+                                      tagId: tag.id,
+                                      tagName: tag.name,
+                                      tagKind: visualSource.kind,
+                                      revision: live?.revision,
+                                      x: ev.clientX,
+                                      y: ev.clientY,
+                                    });
+                                  }}
+                                  className={cx(css.pillChip, getTagSemanticChipClass(visualSource))}
                                 >
                                   {tag.name}
                                   {descCount > 0 ? (
@@ -1335,6 +1654,128 @@ export function MediaLibraryPanel({
           </button>
         </div>
       ) : null}
+
+      {/* Right-Click Context Menu for Tag Pills & Top-Level Groups */}
+      {tagContextMenu ? (() => {
+        if (tagContextMenu.kind === 'group') {
+          const g = tagContextMenu.group;
+          const idx = topGroups.findIndex((item) => item.groupKey === g.groupKey);
+          return (
+            <div
+              ref={tagContextMenuRef}
+              role="menu"
+              data-testid="tag-context-menu"
+              style={{ left: tagContextMenu.x, top: tagContextMenu.y }}
+              className={css.contextMenu}
+            >
+              <div className={css.contextMenuHead}>{getTopGroupLabel(g, t)}</div>
+              {g.type === 'category' && g.tagId !== null ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="tag-ctx-filter-group"
+                  onClick={() => {
+                    setTagContextMenu(null);
+                    toggleTagSelection({
+                      id: g.tagId!,
+                      name: g.tagName ?? g.groupKey,
+                      topGroupColorSlot: g.colorSlot,
+                    });
+                  }}
+                  className={css.contextMenuItem}
+                >
+                  {t('tagCtxFilterByGroup')}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="tag-ctx-move-left"
+                disabled={isDegraded || idx <= 0}
+                onClick={() => void handleMoveTopGroupStep(g.groupKey, -1)}
+                className={css.contextMenuItem}
+              >
+                {t('tagCtxMoveLeft')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="tag-ctx-move-right"
+                disabled={isDegraded || idx < 0 || idx >= topGroups.length - 1}
+                onClick={() => void handleMoveTopGroupStep(g.groupKey, 1)}
+                className={css.contextMenuItem}
+              >
+                {t('tagCtxMoveRight')}
+              </button>
+              {g.type === 'category' && g.tagId !== null ? (
+                <>
+                  <div className={css.contextMenuDivider} />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="tag-ctx-unpin-group"
+                    disabled={isDegraded}
+                    onClick={() => void handleSetTagTopGroupFromLibrary(g.tagId!, false)}
+                    className={cx(css.contextMenuItem, css.contextMenuItemDanger)}
+                  >
+                    {t('tagCtxUnpinTop')}
+                  </button>
+                </>
+              ) : null}
+            </div>
+          );
+        }
+
+        const isStructural =
+          tagContextMenu.tagKind === 'performer' ||
+          tagContextMenu.tagKind === 'seller' ||
+          tagContextMenu.tagKind === 'studio';
+        const isPinned = topGroups.some(
+          (g) => g.type === 'category' && g.tagId === tagContextMenu.tagId,
+        );
+        return (
+          <div
+            ref={tagContextMenuRef}
+            role="menu"
+            data-testid="tag-context-menu"
+            style={{ left: tagContextMenu.x, top: tagContextMenu.y }}
+            className={css.contextMenu}
+          >
+            <div className={css.contextMenuHead}>{tagContextMenu.tagName}</div>
+            {isStructural ? (
+              <button type="button" role="menuitem" disabled className={css.contextMenuItem}>
+                {t('tagCtxStructuralHint')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="tag-ctx-toggle-pin"
+                disabled={isDegraded}
+                onClick={() =>
+                  void handleSetTagTopGroupFromLibrary(
+                    tagContextMenu.tagId,
+                    !isPinned,
+                    tagContextMenu.revision,
+                  )
+                }
+                className={cx(css.contextMenuItem, isPinned && css.contextMenuItemDanger)}
+              >
+                {isPinned ? t('tagCtxUnpinTop') : t('tagCtxPinTop')}
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="tag-ctx-manage-tag"
+              onClick={() => openTagInManagement(tagContextMenu.tagId)}
+              className={css.contextMenuItem}
+            >
+              {t('tagCtxManageTag')}
+            </button>
+          </div>
+        );
+      })() : null}
 
       <MediaFileDialogs
         t={t}

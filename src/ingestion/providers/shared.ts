@@ -18,6 +18,19 @@ export interface ProviderLookupResult {
   readonly sourceUrl: string;
 }
 
+/**
+ * Map a provider's structured `writer` slot to its target `tags.kind` when creating a new tag:
+ * FC2 providers (`FC2CMADB`, `FC2PPVDB`) -> `'seller'`; AV-Wiki (`AVWIKI`) maker -> `'studio'`.
+ */
+export function resolveStructuredWriterKind(
+  provider: string | null | undefined,
+): 'seller' | 'studio' | null {
+  const normalized = (provider ?? '').trim().toLowerCase();
+  if (normalized === 'avwiki') return 'studio';
+  if (normalized === 'fc2cmadb' || normalized === 'fc2ppvdb') return 'seller';
+  return null;
+}
+
 function safeFromCodePoint(codePoint: number): string {
   if (!Number.isInteger(codePoint) || codePoint <= 0 || codePoint > 0x10ffff) {
     return '';

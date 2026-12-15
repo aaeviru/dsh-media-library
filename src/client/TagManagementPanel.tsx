@@ -1,18 +1,40 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   MergePreviewSuccess,
   MutationError,
   MutationErrorCode,
+  TagKind,
   TagRelationRef,
   TagSummary,
+  TopTagGroup,
 } from '../types.ts';
 import type { MediaLibraryKey } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
 import { TagPicker } from './ui/TagPicker.tsx';
 import { cx } from './ui/primitives.ts';
 import css from './ui/styles.module.css';
+import {
+  formatTagKindLabel,
+  getTagBadgeMeta,
+  getTopGroupBadgeClass,
+  getTopGroupDotClass,
+  getTopGroupLabel,
+} from './ui/tag-visuals.ts';
 
 type Translate = (key: MediaLibraryKey) => string;
+
+const EDITABLE_TAG_KINDS: readonly TagKind[] = ['custom', 'performer', 'seller', 'studio', 'series'];
+
+interface TagRowContextMenu {
+  readonly tag: TagSummary;
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface TagManagementFocusRequest {
+  readonly tagId: number;
+  readonly seq: number;
+}
 
 const ERROR_KEYS: Partial<Record<MutationErrorCode, MediaLibraryKey>> = {
   REVISION_CONFLICT: 'errRevisionConflict',
@@ -39,20 +61,26 @@ export function TagManagementPanel({
   t,
   mediaLibrary,
   onChanged,
+  focusRequest,
 }: {
   t: Translate;
   mediaLibrary: MediaLibraryNamespace;
   onChanged: () => Promise<void> | void;
+  focusRequest?: TagManagementFocusRequest | null | undefined;
 }) {
   const [query, setQuery] = useState('');
+  const [activeGroupKey, setActiveGroupKey] = useState<string>('all');
   const [showArchived, setShowArchived] = useState(false);
   const [tags, setTags] = useState<readonly TagSummary[]>([]);
+  const [topGroups, setTopGroups] = useState<readonly TopTagGroup[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [detachedSelected, setDetachedSelected] = useState<TagSummary | null>(null);
+  const [rowContextMenu, setRowContextMenu] = useState<TagRowContextMenu | null>(null);
+  const rowContextMenuRef = useRef<HTMLDivElement>(null);
 
   const [createName, setCreateName] = useState('');
   const [renameValue, setRenameValue] = useState('');
@@ -70,11 +98,26 @@ export function TagManagementPanel({
 
   const reload = useCallback(async () => {
     try {
-      const res = await mediaLibrary.listTags({
-        query: query.trim() || undefined,
-        limit: 200,
-        includeArchived: showArchived,
-      });
+      const [res, groupsRes] = await Promise.all([
+        mediaLibrary.listTags({
+          query: query.trim() || undefined,
+          topGroupKey: activeGroupKey === 'all' ? undefined : activeGroupKey,
+          limit: 200,
+          includeArchived: showArchived,
+        }),
+        typeof mediaLibrary.listTopTagGroups === 'function'
+          ? mediaLibrary.listTopTagGroups().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (groupsRes && groupsRes.ok) {
+        setTopGroups(groupsRes.value);
+        if (
+          activeGroupKey.startsWith('cat:') &&
+          !groupsRes.value.some((g) => g.groupKey === activeGroupKey)
+        ) {
+          setActiveGroupKey('all');
+        }
+      }
       if (res.ok) {
         const nextTags = res.value.tags;
         setTags(nextTags);
@@ -98,11 +141,51 @@ export function TagManagementPanel({
     } finally {
       setLoaded(true);
     }
-  }, [mediaLibrary, query, showArchived, selectedId, t]);
+  }, [mediaLibrary, query, activeGroupKey, showArchived, selectedId, t]);
 
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    setSelectedId(focusRequest.tagId);
+  }, [focusRequest]);
+
+  useLayoutEffect(() => {
+    const menu = rowContextMenuRef.current;
+    if (!rowContextMenu || !menu) return;
+    const rect = menu.getBoundingClientRect();
+    const x = Math.max(8, Math.min(rowContextMenu.x, window.innerWidth - rect.width - 8));
+    const y = Math.max(8, Math.min(rowContextMenu.y, window.innerHeight - rect.height - 8));
+    if (x !== rowContextMenu.x || y !== rowContextMenu.y) {
+      setRowContextMenu({ ...rowContextMenu, x, y });
+    }
+  }, [rowContextMenu]);
+
+  useEffect(() => {
+    if (!rowContextMenu) return;
+    const dismissOnPointerDown = (ev: PointerEvent) => {
+      if (rowContextMenuRef.current?.contains(ev.target as Node | null)) return;
+      setRowContextMenu(null);
+    };
+    const dismiss = () => setRowContextMenu(null);
+    const onKeyDown = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key === 'Escape') setRowContextMenu(null);
+    };
+    window.addEventListener('pointerdown', dismissOnPointerDown, true);
+    window.addEventListener('blur', dismiss);
+    window.addEventListener('resize', dismiss);
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', dismissOnPointerDown, true);
+      window.removeEventListener('blur', dismiss);
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [rowContextMenu]);
 
   useEffect(() => {
     if (selectedId === null || selectedInPage) {
@@ -273,6 +356,47 @@ export function TagManagementPanel({
     setSelectedId(ref.id);
   };
 
+  const handleUpdateKind = (nextKind: TagKind) => {
+    if (!selected || selected.kind === nextKind) return;
+    return run(
+      () =>
+        mediaLibrary.updateTagKind({
+          tagId: selected.id,
+          kind: nextKind,
+          expectedRevision: selected.revision,
+        }),
+      t('tagMgmtSaved'),
+    );
+  };
+
+  const handleToggleTopGroup = (tag: TagSummary, nextPinned: boolean) => {
+    setRowContextMenu(null);
+    return run(
+      () =>
+        mediaLibrary.setTagTopGroup({
+          tagId: tag.id,
+          pinned: nextPinned,
+          expectedRevision: tag.revision,
+        }),
+      t('tagMgmtSaved'),
+    );
+  };
+
+  const handleMoveTopGroup = (groupKey: string, delta: -1 | 1) => {
+    const idx = topGroups.findIndex((g) => g.groupKey === groupKey);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= topGroups.length) return;
+    const keys = topGroups.map((g) => g.groupKey);
+    const [moved] = keys.splice(idx, 1);
+    keys.splice(nextIdx, 0, moved!);
+    return run(() => mediaLibrary.reorderTopTagGroups({ groupKeys: keys }), t('tagMgmtSaved'));
+  };
+
+  const handleRowContextMenu = (ev: ReactMouseEvent<HTMLButtonElement>, tag: TagSummary) => {
+    ev.preventDefault();
+    setRowContextMenu({ tag, x: ev.clientX, y: ev.clientY });
+  };
+
   const handleArchive = () => {
     if (!selected) return;
     setConfirmingArchive(false);
@@ -413,6 +537,43 @@ export function TagManagementPanel({
         </label>
       </div>
 
+      <div className={css.row}>
+        <div data-testid="tagmgmt-group-bar" className={css.sortSegmented}>
+          <button
+            type="button"
+            data-testid="tagmgmt-group-all"
+            onClick={() => setActiveGroupKey('all')}
+            className={cx(css.sortSegBtn, activeGroupKey === 'all' && css.sortSegBtnActive)}
+          >
+            {t('tagGroupAll')}
+          </button>
+          {topGroups.map((group) => (
+            <button
+              key={group.groupKey}
+              type="button"
+              data-testid={`tagmgmt-group-${group.groupKey}`}
+              onClick={() => setActiveGroupKey(group.groupKey)}
+              className={cx(
+                css.sortSegBtn,
+                css.topGroupTab,
+                activeGroupKey === group.groupKey && css.sortSegBtnActive,
+              )}
+            >
+              <span className={cx(css.groupDot, getTopGroupDotClass(group))} />
+              {getTopGroupLabel(group, t)}
+            </button>
+          ))}
+          <button
+            type="button"
+            data-testid="tagmgmt-group-other"
+            onClick={() => setActiveGroupKey('other')}
+            className={cx(css.sortSegBtn, activeGroupKey === 'other' && css.sortSegBtnActive)}
+          >
+            {t('tagGroupGeneral')}
+          </button>
+        </div>
+      </div>
+
       {!loaded ? (
         <div data-testid="tagmgmt-loading" className={css.muted}>
           {t('tagMgmtLoading')}
@@ -423,42 +584,57 @@ export function TagManagementPanel({
         </div>
       ) : (
         <ul data-testid="tagmgmt-list" className={css.scrollList}>
-          {tags.map((tag) => (
-            <li key={tag.id}>
-              <button
-                type="button"
-                data-testid={`tagmgmt-row-${tag.id}`}
-                aria-pressed={tag.id === selectedId}
-                onClick={() => setSelectedId(tag.id)}
-                className={cx(
-                  css.listRowBtn,
-                  tag.id === selectedId && css.listRowBtnSelected,
-                  tag.archived && css.listRowArchived,
-                )}
-              >
-                <strong>{tag.name}</strong>
-                {tag.aliases.length > 0 ? <span> ({tag.aliases.join(', ')})</span> : null}{' '}
-                <span className={css.mutedSm}>
-                  [{tag.mediaCount}] · r{tag.revision}
-                </span>
-                {((tag.parentIds?.length ?? 0) > 0 || (tag.childIds?.length ?? 0) > 0) ? (
-                  <span data-testid={`tagmgmt-rel-badge-${tag.id}`} className={css.subCountBadge}>
-                    {[
-                      (tag.parentIds?.length ?? 0) > 0 ? `↑${tag.parentIds?.length}` : '',
-                      (tag.childIds?.length ?? 0) > 0 ? `↓${tag.childIds?.length}` : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                  </span>
-                ) : null}
-                {tag.archived ? (
-                  <span data-testid={`tagmgmt-archived-badge-${tag.id}`} className={css.mutedSm}>
-                    {' '}{t('tagMgmtArchivedBadge')}
-                  </span>
-                ) : null}
-              </button>
-            </li>
-          ))}
+          {tags.map((tag) => {
+            const pinnedGroup = topGroups.find((g) => g.type === 'category' && g.tagId === tag.id);
+            const badge = pinnedGroup
+              ? { label: t('tagMgmtPinnedBadge'), className: getTopGroupBadgeClass(pinnedGroup.colorSlot) }
+              : getTagBadgeMeta(tag, t);
+            return (
+              <li key={tag.id}>
+                <button
+                  type="button"
+                  data-testid={`tagmgmt-row-${tag.id}`}
+                  aria-pressed={tag.id === selectedId}
+                  onClick={() => setSelectedId(tag.id)}
+                  onContextMenu={(ev) => handleRowContextMenu(ev, tag)}
+                  className={cx(
+                    css.listRowBtn,
+                    tag.id === selectedId && css.listRowBtnSelected,
+                    tag.archived && css.listRowArchived,
+                  )}
+                >
+                  <strong>{tag.name}</strong>
+                  {tag.aliases.length > 0 ? <span> ({tag.aliases.join(', ')})</span> : null}{' '}
+                  <span className={css.mutedSm}>
+                    [{tag.mediaCount}] · r{tag.revision}
+                  </span>{' '}
+                  {badge ? (
+                    <span
+                      data-testid={`tagmgmt-kind-badge-${tag.id}`}
+                      className={cx(css.kindBadge, badge.className)}
+                    >
+                      {badge.label}
+                    </span>
+                  ) : null}
+                  {((tag.parentIds?.length ?? 0) > 0 || (tag.childIds?.length ?? 0) > 0) ? (
+                    <span data-testid={`tagmgmt-rel-badge-${tag.id}`} className={css.subCountBadge}>
+                      {[
+                        (tag.parentIds?.length ?? 0) > 0 ? `↑${tag.parentIds?.length}` : '',
+                        (tag.childIds?.length ?? 0) > 0 ? `↓${tag.childIds?.length}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    </span>
+                  ) : null}
+                  {tag.archived ? (
+                    <span data-testid={`tagmgmt-archived-badge-${tag.id}`} className={css.mutedSm}>
+                      {' '}{t('tagMgmtArchivedBadge')}
+                    </span>
+                  ) : null}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
 
@@ -544,6 +720,83 @@ export function TagManagementPanel({
               )}
             </div>
           ) : null}
+
+          {!selected.archived ? (
+            <div className={css.stackSm}>
+              <strong>{t('tagMgmtKindHeading')}</strong>
+              <div data-testid="tagmgmt-kind-selector" className={css.sortSegmented}>
+                {EDITABLE_TAG_KINDS.map((kind) => {
+                  const isCurrent = (selected.kind ?? 'custom') === kind;
+                  return (
+                    <button
+                      key={kind}
+                      type="button"
+                      data-testid={`tagmgmt-kind-btn-${kind}`}
+                      aria-pressed={isCurrent}
+                      disabled={busy}
+                      onClick={() => void handleUpdateKind(kind)}
+                      className={cx(css.sortSegBtn, isCurrent && css.sortSegBtnActive)}
+                    >
+                      {formatTagKindLabel(kind, t)} ({kind})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          {!selected.archived &&
+          selected.kind !== 'performer' &&
+          selected.kind !== 'seller' &&
+          selected.kind !== 'studio' ? (() => {
+            const pinnedIdx = topGroups.findIndex((g) => g.type === 'category' && g.tagId === selected.id);
+            const pinnedGroup = pinnedIdx >= 0 ? topGroups[pinnedIdx]! : null;
+            return (
+              <div data-testid="tagmgmt-topgroup-card" className={cx(css.rowBetween, css.topGroupCard)}>
+                <div>
+                  <strong>{t('tagMgmtTopGroupHeading')}</strong>
+                  <div className={css.mutedSm}>
+                    {pinnedGroup
+                      ? t('tagMgmtTopGroupPinnedHint').replace('{rank}', String(pinnedIdx + 1))
+                      : t('tagMgmtTopGroupUnpinnedHint')}
+                  </div>
+                </div>
+                <div className={css.rowTight}>
+                  {pinnedGroup ? (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="tagmgmt-topgroup-move-up"
+                        disabled={busy || pinnedIdx <= 0}
+                        onClick={() => void handleMoveTopGroup(pinnedGroup.groupKey, -1)}
+                        className={cx(css.btn, css.btnSm)}
+                      >
+                        {t('tagMgmtTopGroupMoveUp')}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="tagmgmt-topgroup-move-down"
+                        disabled={busy || pinnedIdx >= topGroups.length - 1}
+                        onClick={() => void handleMoveTopGroup(pinnedGroup.groupKey, 1)}
+                        className={cx(css.btn, css.btnSm)}
+                      >
+                        {t('tagMgmtTopGroupMoveDown')}
+                      </button>
+                    </>
+                  ) : null}
+                  <button
+                    type="button"
+                    data-testid="tagmgmt-topgroup-toggle-btn"
+                    disabled={busy}
+                    onClick={() => void handleToggleTopGroup(selected, !pinnedGroup)}
+                    className={cx(css.btn, css.btnSm, pinnedGroup && css.btnPrimary)}
+                  >
+                    {pinnedGroup ? t('tagMgmtTopGroupPinnedBtn') : t('tagMgmtTopGroupPinBtn')}
+                  </button>
+                </div>
+              </div>
+            );
+          })() : null}
 
           <div className={css.rowTight}>
             {selected.aliases.length === 0 ? (
@@ -645,6 +898,7 @@ export function TagManagementPanel({
                     setParentCandidateId(tag.id);
                     setParentQuery(tag.name);
                   }}
+                  getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
                   placeholder={t('tagMgmtPickParent')}
                   noMatchText={t('batchNoMatch')}
                   disabled={busy}
@@ -715,6 +969,7 @@ export function TagManagementPanel({
                     setMergeQuery(tag.name);
                     setPreview(null);
                   }}
+                  getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
                   placeholder={t('tagMgmtMergePickSource')}
                   noMatchText={t('batchNoMatch')}
                   disabled={busy}
@@ -784,6 +1039,44 @@ export function TagManagementPanel({
       ) : tags.length > 0 ? (
         <div className={css.muted}>{t('tagMgmtNoSelection')}</div>
       ) : null}
+
+      {rowContextMenu ? (() => {
+        const ctxTag = rowContextMenu.tag;
+        const isStructural =
+          ctxTag.kind === 'performer' || ctxTag.kind === 'seller' || ctxTag.kind === 'studio';
+        const isPinned = topGroups.some((g) => g.type === 'category' && g.tagId === ctxTag.id);
+        return (
+          <div
+            ref={rowContextMenuRef}
+            role="menu"
+            data-testid="tagmgmt-tag-context-menu"
+            style={{ left: rowContextMenu.x, top: rowContextMenu.y }}
+            className={css.contextMenu}
+          >
+            <div className={css.contextMenuHead}>{ctxTag.name}</div>
+            {ctxTag.archived ? (
+              <button type="button" role="menuitem" disabled className={css.contextMenuItem}>
+                {t('errTagArchived')}
+              </button>
+            ) : isStructural ? (
+              <button type="button" role="menuitem" disabled className={css.contextMenuItem}>
+                {t('tagCtxStructuralHint')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="tagmgmt-ctx-toggle-topgroup"
+                disabled={busy}
+                onClick={() => void handleToggleTopGroup(ctxTag, !isPinned)}
+                className={cx(css.contextMenuItem, isPinned && css.contextMenuItemDanger)}
+              >
+                {isPinned ? t('tagCtxUnpinTop') : t('tagCtxPinTop')}
+              </button>
+            )}
+          </div>
+        );
+      })() : null}
     </section>
   );
 }

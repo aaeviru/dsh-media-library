@@ -21,6 +21,16 @@ export {
   wouldFormCycle,
   type ParentEdge,
 } from './tag-hierarchy.ts'
+export {
+  listTopTagGroups,
+  updateTagKind,
+  setTagTopGroup,
+  reorderTopTagGroups,
+  hasTopTagGroupsTable,
+  isStructuralTagKind,
+  isNormalTagKind,
+  VALID_TAG_KINDS,
+} from './tag-groups.ts'
 export { moveIndexedMediaFile, softDeleteIndexedMediaFile } from './media-file-ops.ts'
 export { MAX_BATCH_MEDIA, runMutation, MutationAbort } from './transaction.ts'
 export {

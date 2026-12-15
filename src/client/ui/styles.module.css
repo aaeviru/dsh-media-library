@@ -479,6 +479,198 @@
   font-weight: 500;
 }
 
+/* Variant A+ semantic tag chip & badge palette (pure DSH --dsw-* tokens, light & dark safe) */
+.chipKindPerformer {
+  color: color-mix(in srgb, var(--dsw-static-violet-600) 72%, var(--dsw-alias-label-primary));
+  background: color-mix(in srgb, var(--dsw-static-violet-400) 15%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-static-violet-400) 45%, transparent);
+}
+
+.chipKindSeller {
+  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 78%, var(--dsw-alias-label-primary));
+  background: var(--dsw-alias-state-warn-tertiary);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, transparent);
+}
+
+.chipKindStudio {
+  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 78%, var(--dsw-alias-label-primary));
+  background: var(--dsw-alias-state-success-tertiary);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent);
+}
+
+.chipTopCat0 {
+  color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 78%, var(--dsw-alias-label-primary));
+  background: var(--dsw-alias-state-business-tertiary);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
+}
+
+.chipTopCat1 {
+  color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 78%, var(--dsw-alias-label-primary));
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 42%, transparent);
+}
+
+.chipTopCat2 {
+  color: color-mix(in srgb, var(--dsw-static-green-500) 76%, var(--dsw-alias-label-primary));
+  background: color-mix(in srgb, var(--dsw-static-green-500) 14%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-static-green-500) 42%, transparent);
+}
+
+.chipTopCat3 {
+  color: color-mix(in srgb, var(--dsw-static-deepseek-500) 76%, var(--dsw-alias-label-primary));
+  background: color-mix(in srgb, var(--dsw-static-deepseek-500) 14%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-static-deepseek-500) 42%, transparent);
+}
+
+.chipTopCat4 {
+  color: color-mix(in srgb, var(--dsw-static-amber-500) 78%, var(--dsw-alias-label-primary));
+  background: color-mix(in srgb, var(--dsw-static-amber-500) 14%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-static-amber-500) 42%, transparent);
+}
+
+.kindBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.kindBadgePerformer {
+  color: color-mix(in srgb, var(--dsw-static-violet-600) 78%, var(--dsw-alias-label-primary));
+  background: color-mix(in srgb, var(--dsw-static-violet-400) 16%, transparent);
+}
+
+.kindBadgeSeller {
+  color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 80%, var(--dsw-alias-label-primary));
+  background: var(--dsw-alias-state-warn-tertiary);
+}
+
+.kindBadgeStudio {
+  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 80%, var(--dsw-alias-label-primary));
+  background: var(--dsw-alias-state-success-tertiary);
+}
+
+.kindBadgeNeutral {
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.kindBadgeTopCat0 {
+  color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 80%, var(--dsw-alias-label-primary));
+  background: var(--dsw-alias-state-business-tertiary);
+}
+
+.kindBadgeTopCat1 {
+  color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 80%, var(--dsw-alias-label-primary));
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 13%, transparent);
+}
+
+.kindBadgeTopCat2 {
+  color: color-mix(in srgb, var(--dsw-static-green-500) 80%, var(--dsw-alias-label-primary));
+  background: color-mix(in srgb, var(--dsw-static-green-500) 15%, transparent);
+}
+
+.kindBadgeTopCat3 {
+  color: color-mix(in srgb, var(--dsw-static-deepseek-500) 80%, var(--dsw-alias-label-primary));
+  background: color-mix(in srgb, var(--dsw-static-deepseek-500) 15%, transparent);
+}
+
+.kindBadgeTopCat4 {
+  color: color-mix(in srgb, var(--dsw-static-amber-500) 80%, var(--dsw-alias-label-primary));
+  background: color-mix(in srgb, var(--dsw-static-amber-500) 15%, transparent);
+}
+
+.groupDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.dotPerformer {
+  background: var(--dsw-static-violet-400);
+}
+
+.dotSeller {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.dotTopCat0 {
+  background: var(--dsw-alias-state-business-primary);
+}
+
+.dotTopCat1 {
+  background: var(--dsw-alias-state-error-primary);
+}
+
+.dotTopCat2 {
+  background: var(--dsw-static-green-500);
+}
+
+.dotTopCat3 {
+  background: var(--dsw-static-deepseek-500);
+}
+
+.dotTopCat4 {
+  background: var(--dsw-static-amber-500);
+}
+
+.topGroupTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  user-select: none;
+}
+
+.topGroupTabDraggable {
+  cursor: grab;
+}
+
+.topGroupTabDraggable:active {
+  cursor: grabbing;
+}
+
+.topGroupTabDragging {
+  opacity: 0.45;
+}
+
+.topGroupTabDragOver {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -1px;
+  background: var(--dsw-alias-state-business-tertiary);
+}
+
+.dragGrip {
+  font-size: 10px;
+  opacity: 0.45;
+  letter-spacing: -1px;
+}
+
+.topGroupTabDraggable:hover .dragGrip {
+  opacity: 0.85;
+}
+
+.contextMenuHead {
+  padding: 4px 10px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  margin-bottom: 2px;
+}
+
+.topGroupCard {
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
 .suggestionsList {
   display: flex;
   gap: 6px;

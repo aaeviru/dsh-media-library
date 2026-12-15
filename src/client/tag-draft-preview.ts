@@ -3,6 +3,7 @@ import type {
   IngestionManifestTag,
   ManifestPerformerPreview,
   NormalTagPreviewEntry,
+  TagKind,
   TagSummary,
 } from '../types.ts';
 
@@ -39,6 +40,7 @@ export interface ResolvedTagMatch {
   readonly matchedTagId: number | null;
   readonly matchedTagName: string | null;
   readonly matchedVia: 'name' | 'alias' | 'new';
+  readonly kind?: TagKind | undefined;
 }
 
 export interface DraftTagPill {
@@ -47,6 +49,7 @@ export interface DraftTagPill {
   readonly matchedTagId: number | null;
   readonly matchedTagName: string | null;
   readonly matchedVia: DraftTagMatchState;
+  readonly kind?: TagKind | undefined;
 }
 
 export interface MergeTagPreviewSourcesInput {
@@ -176,6 +179,7 @@ export function toPickedTagPreviewEntry(tag: TagSummary): NormalTagPreviewEntry 
     matchedTagId: tag.id,
     matchedTagName: cleanName,
     matchedVia: 'name',
+    ...(tag.kind ? { kind: tag.kind } : {}),
   };
 }
 
@@ -245,6 +249,7 @@ export function buildResolvedTagPreviewMap(
       matchedTagId: tag.tagId,
       matchedTagName: cleanName,
       matchedVia: 'name',
+      ...(tag.kind ? { kind: tag.kind } : {}),
     });
   }
 
@@ -258,10 +263,13 @@ export function buildResolvedTagPreviewMap(
     for (const entry of preview.normalTags) {
       const key = normalizeTagName(entry.rawName);
       if (!key) continue;
+      const prev = map.get(key);
+      const kind = entry.kind ?? (entry.matchedVia === 'new' ? prev?.kind : undefined);
       map.set(key, {
         matchedTagId: entry.matchedTagId,
         matchedTagName: entry.matchedTagName,
         matchedVia: entry.matchedVia,
+        ...(kind ? { kind } : {}),
       });
     }
   }
@@ -269,20 +277,26 @@ export function buildResolvedTagPreviewMap(
   for (const entry of sources.pickedTagEntries ?? []) {
     const key = normalizeTagName(entry.rawName);
     if (!key) continue;
+    const prev = map.get(key);
+    const kind = entry.kind ?? (entry.matchedVia === 'new' ? prev?.kind : undefined);
     map.set(key, {
       matchedTagId: entry.matchedTagId,
       matchedTagName: entry.matchedTagName,
       matchedVia: entry.matchedVia,
+      ...(kind ? { kind } : {}),
     });
   }
 
   for (const entry of sources.liveTagPreviewEntries ?? []) {
     const key = normalizeTagName(entry.rawName);
     if (!key) continue;
+    const prev = map.get(key);
+    const kind = entry.kind ?? (entry.matchedVia === 'new' ? prev?.kind : undefined);
     map.set(key, {
       matchedTagId: entry.matchedTagId,
       matchedTagName: entry.matchedTagName,
       matchedVia: entry.matchedVia,
+      ...(kind ? { kind } : {}),
     });
   }
 
@@ -313,6 +327,7 @@ export function resolveDraftTagPills(
         matchedTagId: info?.matchedTagId ?? null,
         matchedTagName: info?.matchedTagName ?? null,
         matchedVia,
+        ...(info?.kind ? { kind: info.kind } : {}),
       };
     })
     .sort((a, b) => rankTagMatch(a.matchedVia) - rankTagMatch(b.matchedVia) || a.idx - b.idx);

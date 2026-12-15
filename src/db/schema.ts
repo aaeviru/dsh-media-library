@@ -5,7 +5,7 @@ import { backup, DatabaseSync } from 'node:sqlite'
 import { normalizePath } from '../domain/paths.ts'
 import { APP_VERSION } from '../version.ts'
 
-export const CURRENT_SCHEMA_VERSION = 8
+export const CURRENT_SCHEMA_VERSION = 9
 
 export interface SchemaMigration {
   readonly version: number
@@ -475,6 +475,67 @@ export const V8_CANONICAL_SLASH_PATHS_MIGRATION: SchemaMigration = {
   },
 }
 
+export const V9_TAG_KIND_AND_TOP_GROUPS_MIGRATION: SchemaMigration = {
+  version: 9,
+  description: 'Expand tags.kind CHECK with seller and add persisted top_tag_groups for customizable top-level tag display',
+  rebuildsReferencedTables: true,
+  up(db): void {
+    const seqRow = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'tags'").get() as
+      | { seq: number }
+      | undefined
+    const sequence = Number(seqRow?.seq ?? 0)
+
+    db.exec(`
+      CREATE TABLE tags_v9 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        normalized_name TEXT NOT NULL UNIQUE,
+        shorthand TEXT,
+        color_namespace TEXT,
+        color_slug TEXT,
+        is_category INTEGER NOT NULL DEFAULT 0 CHECK (is_category IN (0, 1)),
+        is_hidden INTEGER NOT NULL DEFAULT 0 CHECK (is_hidden IN (0, 1)),
+        kind TEXT NOT NULL DEFAULT 'custom' CHECK (kind IN ('builtin', 'custom', 'performer', 'seller', 'studio', 'series')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        archived_at TEXT,
+        merged_into_id INTEGER REFERENCES tags_v9(id) ON DELETE RESTRICT
+      );
+
+      INSERT INTO tags_v9 (
+        id, name, normalized_name, shorthand, color_namespace, color_slug,
+        is_category, is_hidden, kind, created_at, updated_at, revision, archived_at, merged_into_id
+      )
+      SELECT
+        id, name, normalized_name, shorthand, color_namespace, color_slug,
+        is_category, is_hidden, kind, created_at, updated_at, revision, archived_at, merged_into_id
+      FROM tags;
+
+      DROP TABLE tags;
+      ALTER TABLE tags_v9 RENAME TO tags;
+
+      CREATE INDEX idx_tags_archived_at ON tags(archived_at);
+      CREATE INDEX idx_tags_kind ON tags(kind);
+
+      CREATE TABLE top_tag_groups (
+        group_key TEXT PRIMARY KEY NOT NULL,
+        position INTEGER NOT NULL,
+        color_slot INTEGER NOT NULL DEFAULT 0 CHECK (color_slot >= 0 AND color_slot < 5),
+        tag_id INTEGER UNIQUE REFERENCES tags(id) ON DELETE CASCADE
+      );
+
+      INSERT OR IGNORE INTO top_tag_groups (group_key, position, color_slot, tag_id) VALUES
+        ('kind:performer', 0, 0, NULL),
+        ('kind:seller_studio', 1, 0, NULL);
+    `)
+
+    if (sequence > 0) {
+      db.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'tags'").run(sequence)
+    }
+  },
+}
+
 export const DEFAULT_MIGRATIONS: readonly SchemaMigration[] = [
   V1_SCHEMA_MIGRATION,
   V2_MEDIA_STATUS_MIGRATION,
@@ -484,6 +545,7 @@ export const DEFAULT_MIGRATIONS: readonly SchemaMigration[] = [
   V6_PERFORMER_ALIASES_MIGRATION,
   V7_INGESTION_PROGRESS_MIGRATION,
   V8_CANONICAL_SLASH_PATHS_MIGRATION,
+  V9_TAG_KIND_AND_TOP_GROUPS_MIGRATION,
 ]
 
 function ensureSchemaVersionsTable(db: DatabaseSync): void {

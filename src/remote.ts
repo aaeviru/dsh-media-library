@@ -53,6 +53,8 @@ import type {
   PromotePerformerTagResult,
   ReconcileIngestionResult,
   RenameTagInput,
+  ReorderTopTagGroupsInput,
+  ReorderTopTagGroupsResult,
   ResolvePerformerReviewInput,
   ResolvePerformerReviewResult,
   ReviewIngestionInput,
@@ -62,10 +64,13 @@ import type {
   SearchMediaResult,
   SetMediaTagsInput,
   SetMediaTagsResult,
+  SetTagTopGroupInput,
   SpikeStatus,
   TagMutationResult,
   TagParentInput,
   TagRevisionInput,
+  TopTagGroup,
+  UpdateTagKindInput,
   UpsertPerformerAliasInput,
   UpsertPerformerAliasResult,
 } from './types.ts';
@@ -236,6 +241,38 @@ export class MediaLibraryRemote extends TypertRemoteService {
   @Remote('removeTagParent')
   async removeTagParent(input: TagParentInput): Promise<TagMutationResult> {
     return this.spikeService.removeTagParent(input);
+  }
+
+  /**
+   * Update a single tag's kind (builtin/custom/performer/seller/studio/series) with optimistic revision checking.
+   */
+  @Remote('updateTagKind')
+  async updateTagKind(input: UpdateTagKindInput): Promise<TagMutationResult> {
+    return this.spikeService.updateTagKind(input);
+  }
+
+  /**
+   * List ordered top-level tag display groups (structural kind groups and user-pinned category parent tags).
+   */
+  @Remote('listTopTagGroups')
+  async listTopTagGroups(): Promise<TopTagGroup[]> {
+    return this.spikeService.listTopTagGroups();
+  }
+
+  /**
+   * Pin or unpin a normal tag as a top-level display category group.
+   */
+  @Remote('setTagTopGroup')
+  async setTagTopGroup(input: SetTagTopGroupInput): Promise<TagMutationResult> {
+    return this.spikeService.setTagTopGroup(input);
+  }
+
+  /**
+   * Atomically persist the display priority order of top-level tag groups.
+   */
+  @Remote('reorderTopTagGroups')
+  async reorderTopTagGroups(input: ReorderTopTagGroupsInput): Promise<ReorderTopTagGroupsResult> {
+    return this.spikeService.reorderTopTagGroups(input);
   }
 
   /**

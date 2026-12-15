@@ -364,12 +364,15 @@ export function previewTagNames(
   const hasArchivedAt = hasTagsTable && tableHasColumn(db, 'tags', 'archived_at');
   const activeTagFilter = hasArchivedAt ? 'AND archived_at IS NULL' : '';
   const activeAliasTagFilter = hasArchivedAt ? 'AND tg.archived_at IS NULL' : '';
+  const hasKind = hasTagsTable && tableHasColumn(db, 'tags', 'kind');
+  const kindSelect = hasKind ? 'kind' : "'custom' AS kind";
+  const aliasKindSelect = hasKind ? 'tg.kind' : "'custom' AS kind";
   const directStmt = hasTagsTable
-    ? db.prepare(`SELECT id, name FROM tags WHERE normalized_name = ? ${activeTagFilter} LIMIT 1`)
+    ? db.prepare(`SELECT id, name, ${kindSelect} FROM tags WHERE normalized_name = ? ${activeTagFilter} LIMIT 1`)
     : null;
   const aliasStmt = hasAliasesTable
     ? db.prepare(
-        `SELECT tg.id, tg.name
+        `SELECT tg.id, tg.name, ${aliasKindSelect}
          FROM tag_aliases ta
          JOIN tags tg ON tg.id = ta.tag_id
          WHERE ta.normalized_alias = ? ${activeAliasTagFilter}
@@ -382,6 +385,7 @@ export function previewTagNames(
     readonly matchedTagId: number | null;
     readonly matchedTagName: string | null;
     readonly matchedVia: 'name' | 'alias' | 'new';
+    readonly kind?: import('../types.ts').TagKind | undefined;
   }
   const cache = new Map<string, CachedLookup>();
   const out: NormalTagPreviewEntry[] = [];
@@ -395,20 +399,24 @@ export function previewTagNames(
 
     let resolved = cache.get(norm);
     if (!resolved) {
-      const direct = directStmt?.get(norm) as { id: number; name: string } | undefined;
+      const direct = directStmt?.get(norm) as { id: number; name: string; kind: string } | undefined;
       if (direct) {
+        const matchedKind = String(direct.kind || 'custom') as import('../types.ts').TagKind;
         resolved = {
           matchedTagId: Number(direct.id),
           matchedTagName: String(direct.name),
           matchedVia: 'name',
+          ...(matchedKind !== 'custom' ? { kind: matchedKind } : {}),
         };
       } else {
-        const viaAlias = aliasStmt?.get(norm) as { id: number; name: string } | undefined;
+        const viaAlias = aliasStmt?.get(norm) as { id: number; name: string; kind: string } | undefined;
         if (viaAlias) {
+          const matchedKind = String(viaAlias.kind || 'custom') as import('../types.ts').TagKind;
           resolved = {
             matchedTagId: Number(viaAlias.id),
             matchedTagName: String(viaAlias.name),
             matchedVia: 'alias',
+            ...(matchedKind !== 'custom' ? { kind: matchedKind } : {}),
           };
         } else {
           resolved = {
@@ -426,6 +434,7 @@ export function previewTagNames(
       matchedTagId: resolved.matchedTagId,
       matchedTagName: resolved.matchedTagName,
       matchedVia: resolved.matchedVia,
+      ...(resolved.kind ? { kind: resolved.kind } : {}),
     });
   }
 
@@ -433,20 +442,37 @@ export function previewTagNames(
 }
 
 function buildNormalTagPreview(db: DatabaseSync, rawTagsJson: string): NormalTagPreviewEntry[] {
-  let tagNames: Array<{ tagId?: number; name: string }> = [];
+  let tagNames: Array<{ tagId?: number; name: string; kind?: import('../types.ts').TagKind }> = [];
   try {
     const parsed = JSON.parse(rawTagsJson);
     if (Array.isArray(parsed)) {
-      tagNames = parsed.filter((t): t is { tagId?: number; name: string } => Boolean(t && typeof t.name === 'string'));
+      tagNames = parsed.filter(
+        (t): t is { tagId?: number; name: string; kind?: import('../types.ts').TagKind } =>
+          Boolean(t && typeof t.name === 'string'),
+      );
     }
   } catch {
     tagNames = [];
   }
 
+  const savedKindByNorm = new Map<string, import('../types.ts').TagKind>();
+  for (const t of tagNames) {
+    if (t.kind) {
+      const norm = normalizeLabel(t.name);
+      if (norm) savedKindByNorm.set(norm, t.kind);
+    }
+  }
+
   return previewTagNames(
     db,
     tagNames.map((t) => t.name),
-  );
+  ).map((entry) => {
+    if (entry.matchedVia === 'new' && !entry.kind) {
+      const saved = savedKindByNorm.get(normalizeLabel(entry.rawName));
+      if (saved) return { ...entry, kind: saved };
+    }
+    return entry;
+  });
 }
 
 function tableExists(db: DatabaseSync, tableName: string): boolean {

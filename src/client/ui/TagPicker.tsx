@@ -10,6 +10,7 @@ import { createPortal } from 'react-dom';
 import type { TagSummary } from '../../types.ts';
 import { cx } from './primitives.ts';
 import css from './styles.module.css';
+import type { TagBadgeMeta } from './tag-visuals.ts';
 
 export interface TagPickerProps {
   readonly query: string;
@@ -17,6 +18,7 @@ export interface TagPickerProps {
   readonly candidates: readonly TagSummary[];
   readonly selectedTagId: number | null;
   readonly onSelectTag: (tag: TagSummary) => void;
+  readonly getTagBadge?: ((tag: TagSummary) => TagBadgeMeta | null) | undefined;
   readonly showCreateOption?: boolean | undefined;
   readonly createOptionText?: string | undefined;
   readonly onCreateTag?: (() => void) | undefined;
@@ -43,6 +45,7 @@ export function TagPicker({
   candidates,
   selectedTagId,
   onSelectTag,
+  getTagBadge,
   showCreateOption = false,
   createOptionText,
   onCreateTag,
@@ -188,6 +191,7 @@ export function TagPicker({
             const optionIndex = hasCreate ? idx + 1 : idx;
             const isSelected = tag.id === selectedTagId;
             const isActive = optionIndex === activeIndex;
+            const badge = getTagBadge?.(tag) ?? null;
             return (
               <button
                 key={tag.id}
@@ -211,7 +215,12 @@ export function TagPicker({
                     <span className={css.mutedSm}> ({tag.aliases.join(', ')})</span>
                   ) : null}
                 </span>
-                <span className={cx(css.mutedSm, css.tdNowrap)}>[{tag.mediaCount}]</span>
+                <span className={cx(css.rowTight, css.tdNowrap)}>
+                  {badge ? (
+                    <span className={cx(css.kindBadge, badge.className)}>{badge.label}</span>
+                  ) : null}
+                  <span className={css.mutedSm}>[{tag.mediaCount}]</span>
+                </span>
               </button>
             );
           })

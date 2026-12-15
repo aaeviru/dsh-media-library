@@ -39,6 +39,7 @@ import { MediaSortControls } from './ui/MediaSortControls.tsx';
 import { TagPicker } from './ui/TagPicker.tsx';
 import { cx } from './ui/primitives.ts';
 import css from './ui/styles.module.css';
+import { getTagBadgeMeta, getTagKindBadgeMeta } from './ui/tag-visuals.ts';
 
 export type TranslateFn = (key: MediaLibraryKey) => string;
 
@@ -212,6 +213,7 @@ function PerformerDraftEditor({
           }}
           candidates={tagOptions}
           selectedTagId={selectedTag?.id ?? null}
+          getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
           onSelectTag={(tag) => {
             setSelectedTag({ id: tag.id, name: tag.name });
             setPickerQuery(tag.name);
@@ -1177,7 +1179,8 @@ export function MetadataBackfillPanel({
                         <span className={css.mutedSm}>{t('backfillCandidateTagsEmpty')}</span>
                       ) : (
                         <div className={css.rowTight}>
-                          {sortedCandidateTagPills.map(({ tagName, idx, matchedVia, matchedTagName }) => {
+                          {sortedCandidateTagPills.map(({ tagName, idx, matchedVia, matchedTagName, kind }) => {
+                            const kindBadge = getTagKindBadgeMeta(kind, t);
                             const badgeText =
                               matchedVia === 'name'
                                 ? t('tagPreviewExisting')
@@ -1202,6 +1205,11 @@ export function MetadataBackfillPanel({
                                 className={cx(css.pillChip, css.pillChipStatic, pillToneClass)}
                               >
                                 <span>{tagName}</span>
+                                {kindBadge ? (
+                                  <span className={cx(css.kindBadge, kindBadge.className)}>
+                                    {kindBadge.label}
+                                  </span>
+                                ) : null}
                                 <span className={css.mutedSm}>({badgeText})</span>
                                 <button
                                   type="button"
@@ -1230,6 +1238,7 @@ export function MetadataBackfillPanel({
                         onQueryChange={setTagPickerQuery}
                         candidates={tagCandidates}
                         selectedTagId={null}
+                        getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
                         onSelectTag={(tag) => {
                           const pickedEntry = toPickedTagPreviewEntry(tag);
                           updateSelectedDraft((cur) =>
