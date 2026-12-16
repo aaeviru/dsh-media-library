@@ -409,6 +409,87 @@ export const reorderTopTagGroupsResultSchema = z.union([
 ]);
 export type ReorderTopTagGroupsResult = z.infer<typeof reorderTopTagGroupsResultSchema>;
 
+export const bulkTagKindBackfillSourceSchema = z.enum(['performer_aliases', 'parent_descendants']);
+export type BulkTagKindBackfillSource = z.infer<typeof bulkTagKindBackfillSourceSchema>;
+
+export const bulkTagKindBackfillTargetKindSchema = z.enum(['performer', 'seller', 'studio']);
+export type BulkTagKindBackfillTargetKind = z.infer<typeof bulkTagKindBackfillTargetKindSchema>;
+
+export const previewBulkTagKindBackfillInputSchema = z.object({
+  source: bulkTagKindBackfillSourceSchema,
+  parentTagId: z.number().optional(),
+  targetKind: bulkTagKindBackfillTargetKindSchema.optional(),
+  includeNonCustom: z.boolean().optional(),
+}).readonly();
+export type PreviewBulkTagKindBackfillInput = z.infer<typeof previewBulkTagKindBackfillInputSchema>;
+
+export const bulkTagKindBackfillChangeItemSchema = z.object({
+  tagId: z.number(),
+  name: z.string(),
+  currentKind: tagKindSchema,
+  targetKind: bulkTagKindBackfillTargetKindSchema,
+  revision: z.number(),
+  isPinnedTopGroup: z.boolean(),
+}).readonly();
+export type BulkTagKindBackfillChangeItem = z.infer<typeof bulkTagKindBackfillChangeItemSchema>;
+
+export const bulkTagKindBackfillPreviewSuccessSchema = z.object({
+  ok: z.literal(true),
+  source: bulkTagKindBackfillSourceSchema,
+  targetKind: bulkTagKindBackfillTargetKindSchema,
+  parentTagId: z.number().nullable(),
+  parentTagName: z.string().nullable(),
+  includeNonCustom: z.boolean(),
+  changes: z.array(bulkTagKindBackfillChangeItemSchema).readonly(),
+  alreadyMatchingCount: z.number(),
+  skippedNonCustomCount: z.number(),
+  skippedArchivedCount: z.number(),
+}).readonly();
+export type BulkTagKindBackfillPreviewSuccess = z.infer<typeof bulkTagKindBackfillPreviewSuccessSchema>;
+
+export const bulkTagKindBackfillPreviewResultSchema = z.union([
+  bulkTagKindBackfillPreviewSuccessSchema,
+  mutationErrorSchema,
+]);
+export type BulkTagKindBackfillPreviewResult = z.infer<typeof bulkTagKindBackfillPreviewResultSchema>;
+
+export const bulkTagKindExpectedPriorKindSchema = z.object({
+  tagId: z.number(),
+  currentKind: tagKindSchema,
+}).readonly();
+export type BulkTagKindExpectedPriorKind = z.infer<typeof bulkTagKindExpectedPriorKindSchema>;
+
+export const applyBulkTagKindBackfillInputSchema = z.object({
+  source: bulkTagKindBackfillSourceSchema,
+  parentTagId: z.number().optional(),
+  targetKind: bulkTagKindBackfillTargetKindSchema.optional(),
+  includeNonCustom: z.boolean().optional(),
+  confirmedTagIds: z.array(z.number()).readonly().optional(),
+  expectedPriorKinds: z.array(bulkTagKindExpectedPriorKindSchema).readonly().optional(),
+}).readonly();
+export type ApplyBulkTagKindBackfillInput = z.infer<typeof applyBulkTagKindBackfillInputSchema>;
+
+export const applyBulkTagKindBackfillSuccessSchema = z.object({
+  ok: z.literal(true),
+  source: bulkTagKindBackfillSourceSchema,
+  targetKind: bulkTagKindBackfillTargetKindSchema,
+  parentTagId: z.number().nullable(),
+  updatedCount: z.number(),
+  updatedTagIds: z.array(z.number()).readonly(),
+  alreadyMatchingCount: z.number(),
+  skippedNonCustomCount: z.number(),
+  skippedArchivedCount: z.number(),
+  unpinnedTopGroupCount: z.number(),
+  mutationId: z.number().nullable(),
+}).readonly();
+export type ApplyBulkTagKindBackfillSuccess = z.infer<typeof applyBulkTagKindBackfillSuccessSchema>;
+
+export const applyBulkTagKindBackfillResultSchema = z.union([
+  applyBulkTagKindBackfillSuccessSchema,
+  mutationErrorSchema,
+]);
+export type ApplyBulkTagKindBackfillResult = z.infer<typeof applyBulkTagKindBackfillResultSchema>;
+
 export const tagRevisionInputSchema = z.object({
   tagId: z.number(),
   expectedRevision: z.number(),
@@ -1320,6 +1401,16 @@ export const MEDIA_LIBRARY_REMOTE_CONTRACT = {
     description: 'Atomically persist the display priority order of top-level tag groups.',
     param: { name: 'input', description: 'Ordered list of all active top-level group keys.', schema: reorderTopTagGroupsInputSchema, tsType: 'ReorderTopTagGroupsInput' },
     result: { schema: reorderTopTagGroupsResultSchema, tsType: 'ReorderTopTagGroupsResult' },
+  },
+  previewBulkTagKindBackfill: {
+    description: 'Read-only preview of bulk tags.kind backfill by performer_aliases or active descendants of a legacy parent tag.',
+    param: { name: 'input', description: 'Backfill source, optional legacy parentTagId, targetKind, and includeNonCustom flag.', schema: previewBulkTagKindBackfillInputSchema, tsType: 'PreviewBulkTagKindBackfillInput' },
+    result: { schema: bulkTagKindBackfillPreviewResultSchema, tsType: 'BulkTagKindBackfillPreviewResult' },
+  },
+  applyBulkTagKindBackfill: {
+    description: 'Atomically apply previewed bulk tags.kind backfill while preserving legacy parent tags and tag_parents edges.',
+    param: { name: 'input', description: 'Backfill source, targetKind, optional parentTagId, confirmedTagIds, and expectedPriorKinds.', schema: applyBulkTagKindBackfillInputSchema, tsType: 'ApplyBulkTagKindBackfillInput' },
+    result: { schema: applyBulkTagKindBackfillResultSchema, tsType: 'ApplyBulkTagKindBackfillResult' },
   },
   setMediaTags: {
     description: 'Atomically add and/or remove tags on up to 200 media items by mediaId and tagId.',
