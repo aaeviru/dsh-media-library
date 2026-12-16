@@ -213,9 +213,9 @@ export async function verifyTagsAndOps({ page }) {
   await page.waitForSelector('[data-testid="batch-tag-bar"]');
   await page.click('[data-testid="batch-tag-input"]');
   await page.fill('[data-testid="batch-tag-input"]', 'M5_Child');
-  await page.locator('[data-testid="batch-tag-dropdown"] button', { hasText: 'M5_Child' }).first().waitFor();
+  await page.locator('button[data-testid^="batch-tag-option-"]', { hasText: 'M5_Child' }).first().waitFor();
   await page.keyboard.press('Enter');
-  await page.waitForSelector('[data-testid="batch-result-banner"]');
+  await page.locator('button[data-testid^="batch-assigned-tag-"]', { hasText: 'M5_Child' }).first().waitFor();
   await page.click('[data-testid="batch-clear-btn"]');
 
   await page.fill('[data-testid="tag-search-input"]', 'M5_Parent');
