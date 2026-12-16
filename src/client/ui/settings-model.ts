@@ -1,11 +1,13 @@
+import { MAX_TAG_RULE_ENTRY_LENGTH, parseTagListConfig } from '../../domain/metadata-tag-rules.ts';
 import { normalizePath } from '../../domain/paths.ts';
 
 export type SettingsFieldGroup = 'pathsIngestion' | 'metadata' | 'backupProbe';
-export type SettingsFieldKind = 'uncRoot' | 'path' | 'targetSubdir' | 'url' | 'secret' | 'number' | 'boolean';
+export type SettingsFieldKind = 'uncRoot' | 'path' | 'targetSubdir' | 'url' | 'secret' | 'tagList' | 'number' | 'boolean';
 export type SettingsFieldKey =
   | 'uncRoot' | 'stagingDir' | 'ingestionTargetSubdir' | 'ingestionAutoDateSubdir'
   | 'allowCrossDeviceCopy' | 'nasBackupDir' | 'tagstudioCopyPath'
   | 'cmadbBaseUrl' | 'ppvdbBaseUrl' | 'avWikiBaseUrl' | 'cmadbCookie' | 'ppvdbCookie'
+  | 'fc2DefaultTags' | 'avWikiDefaultTags' | 'metadataTagBlacklist'
   | 'autoDailyBackup' | 'backupRetentionCount' | 'preMigrateRetentionCount' | 'probeTimeoutMs';
 
 export interface SettingsFieldDescriptor {
@@ -28,6 +30,7 @@ export type SettingsDraft = {
 export type SettingsValidationCode =
   | 'required' | 'invalidUncRoot' | 'invalidTargetSubdir'
   | 'invalidUrl' | 'invalidUrlProtocol' | 'invalidUrlCredentials'
+  | 'tagTooLong'
   | 'invalidInteger' | 'outOfRange';
 
 export type SettingsMutationOp =
@@ -54,6 +57,8 @@ const urlField = (key: SettingsFieldKey, group: SettingsFieldGroup, defaultValue
   ({ key, group, kind: 'url', defaultValue, unsetOnEmpty: allowEmptyUrl, allowEmptyUrl });
 const secretField = (key: SettingsFieldKey, group: SettingsFieldGroup): SettingsFieldDescriptor =>
   ({ key, group, kind: 'secret', defaultValue: '', unsetOnEmpty: true });
+const tagListField = (key: SettingsFieldKey, group: SettingsFieldGroup): SettingsFieldDescriptor =>
+  ({ key, group, kind: 'tagList', defaultValue: '', unsetOnEmpty: true });
 const intField = (key: SettingsFieldKey, group: SettingsFieldGroup, defaultValue: string, min: number, max?: number): SettingsFieldDescriptor =>
   (max === undefined
     ? { key, group, kind: 'number', defaultValue, unsetOnEmpty: false, min }
@@ -76,6 +81,9 @@ export const SETTINGS_FIELDS: readonly SettingsFieldDescriptor[] = [
   urlField('avWikiBaseUrl', 'metadata', 'https://av-wiki.net', true),
   secretField('cmadbCookie', 'metadata'),
   secretField('ppvdbCookie', 'metadata'),
+  tagListField('fc2DefaultTags', 'metadata'),
+  tagListField('avWikiDefaultTags', 'metadata'),
+  tagListField('metadataTagBlacklist', 'metadata'),
   boolField('autoDailyBackup', 'backupProbe', true),
   intField('backupRetentionCount', 'backupProbe', '14', 1, 100),
   intField('preMigrateRetentionCount', 'backupProbe', '5', 1, 50),
@@ -143,6 +151,18 @@ const FIELD_CODECS: Readonly<Record<SettingsFieldKind, SettingsFieldCodec>> = {
     parse(rawDraft, field) {
       const raw = String(rawDraft);
       return raw.trim() ? okSet(raw) : emptyResult(field);
+    },
+  },
+  tagList: {
+    read: readString,
+    parse(rawDraft, field) {
+      const raw = String(rawDraft);
+      const tags = parseTagListConfig(raw);
+      if (tags.length === 0) return emptyResult(field);
+      if (tags.some((tag) => tag.length > MAX_TAG_RULE_ENTRY_LENGTH)) {
+        return fail('tagTooLong');
+      }
+      return okSet(raw.includes('\n') ? tags.join('\n') : tags.join(', '));
     },
   },
   number: {

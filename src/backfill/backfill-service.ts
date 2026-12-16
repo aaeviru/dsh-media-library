@@ -6,6 +6,11 @@ import {
   resolveMetadataLookupRoute,
   type MetadataLookupRoute,
 } from '../domain/catalog-codes.ts';
+import {
+  applyMetadataTagRules,
+  isTagBlacklisted,
+  type MetadataTagRules,
+} from '../domain/metadata-tag-rules.ts';
 import { normalizePerformerName, parsePositiveMediaId } from '../domain/normalize.ts';
 import type { MetadataFetcher, ProviderLookupResult } from '../ingestion/metadata-fetcher.ts';
 import { resolveStructuredWriterKind } from '../ingestion/providers/shared.ts';
@@ -245,6 +250,7 @@ export function buildBackfillDraftFromMetadata(
   lookup: ProviderLookupResult,
   resolvedCode: string,
   expectedRevision?: number | undefined,
+  tagRules?: MetadataTagRules,
 ): FetchBackfillMetadataResult {
   const numericMediaId = parsePositiveMediaId(mediaId);
   const media =
@@ -295,17 +301,19 @@ export function buildBackfillDraftFromMetadata(
     candidateTags: [...meta.candidateTags],
   };
 
+  const appliedTagRules = applyMetadataTagRules(meta.candidateTags, meta.provider, tagRules);
   const actressNormSet = new Set(
     meta.actresses.map((name) => normalizePerformerName(name)).filter((norm) => norm.length > 0),
   );
-  const filteredCandidates = meta.candidateTags.filter((raw) => {
+  const filteredRemoteCandidates = appliedTagRules.filteredRemoteTags.filter((raw) => {
     if (typeof raw !== 'string') return false;
     const trimmed = raw.trim();
     if (!trimmed) return false;
     return !actressNormSet.has(normalizePerformerName(trimmed));
   });
 
-  const rawPreviews = previewTagNames(db, filteredCandidates);
+  const remotePreviews = previewTagNames(db, filteredRemoteCandidates);
+  const defaultPreviews = previewTagNames(db, appliedTagRules.defaultTags);
   const existingTagIds = new Set(media.tags.map((t) => t.id));
   const existingTagNorms = new Set(
     media.tags.map((t) => normalizeLabel(t.name)).filter((norm) => norm.length > 0),
@@ -316,15 +324,19 @@ export function buildBackfillDraftFromMetadata(
   const candidateTagPreviews: NormalTagPreviewEntry[] = [];
 
   const writerKind = resolveStructuredWriterKind(meta.provider);
-  const writerNorm = writerKind && remoteWriter ? normalizeLabel(remoteWriter) : '';
+  const writerNorm =
+    writerKind && remoteWriter && !isTagBlacklisted(remoteWriter, tagRules)
+      ? normalizeLabel(remoteWriter)
+      : '';
   const writerTagKinds: Record<string, 'seller' | 'studio'> = {};
   if (writerKind && writerNorm) {
     writerTagKinds[writerNorm] = writerKind;
   }
 
-  for (const entry of rawPreviews) {
+  for (const entry of remotePreviews) {
     const rawNorm = normalizeLabel(entry.rawName);
     if (!rawNorm) continue;
+    if (entry.matchedTagName !== null && isTagBlacklisted(entry.matchedTagName, tagRules)) continue;
     if (entry.matchedTagId !== null && existingTagIds.has(entry.matchedTagId)) continue;
     if (existingTagNorms.has(rawNorm)) continue;
     if (entry.matchedTagId !== null && seenMatchedTagIds.has(entry.matchedTagId)) continue;
@@ -339,6 +351,21 @@ export function buildBackfillDraftFromMetadata(
         ? { ...entry, kind: writerKind }
         : entry;
     candidateTagPreviews.push(enrichedEntry);
+  }
+
+  for (const entry of defaultPreviews) {
+    const rawNorm = normalizeLabel(entry.rawName);
+    if (!rawNorm) continue;
+    if (entry.matchedTagId !== null && existingTagIds.has(entry.matchedTagId)) continue;
+    if (existingTagNorms.has(rawNorm)) continue;
+    if (entry.matchedTagId !== null && seenMatchedTagIds.has(entry.matchedTagId)) continue;
+    if (seenRawNorms.has(rawNorm)) continue;
+
+    if (entry.matchedTagId !== null) {
+      seenMatchedTagIds.add(entry.matchedTagId);
+    }
+    seenRawNorms.add(rawNorm);
+    candidateTagPreviews.push(entry);
   }
 
   const performers = evaluatePerformerNamesReadOnly(db, meta.actresses, { mediaId: media.id });

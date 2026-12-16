@@ -29,6 +29,7 @@ export * from './types.ts';
 export * from './domain/paths.ts';
 export * from './domain/normalize.ts';
 export * from './domain/catalog-codes.ts';
+export * from './domain/metadata-tag-rules.ts';
 
 export const name = 'dsh-media-library';
 export const inject = ['typert'];

@@ -19,6 +19,9 @@ export interface Config {
   avWikiBaseUrl: Volatile<string>;
   cmadbCookie: Volatile<string>;
   ppvdbCookie: Volatile<string>;
+  fc2DefaultTags: Volatile<string>;
+  avWikiDefaultTags: Volatile<string>;
+  metadataTagBlacklist: Volatile<string>;
 }
 
 export const Config = Schema.object({
@@ -93,5 +96,17 @@ export const Config = Schema.object({
   ppvdbCookie: Schema.string()
     .default('')
     .description('Optional Cookie header for fallback metadata provider.')
+    .volatile(),
+  fc2DefaultTags: Schema.string()
+    .default('')
+    .description('Optional comma- or newline-separated default tags automatically added when fetching FC2 metadata.')
+    .volatile(),
+  avWikiDefaultTags: Schema.string()
+    .default('')
+    .description('Optional comma- or newline-separated default tags automatically added when fetching AV-Wiki metadata.')
+    .volatile(),
+  metadataTagBlacklist: Schema.string()
+    .default('')
+    .description('Optional comma- or newline-separated global blacklist of scraped remote tags to filter out during ingestion and backfill.')
     .volatile(),
 });

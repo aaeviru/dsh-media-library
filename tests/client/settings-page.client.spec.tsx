@@ -21,6 +21,9 @@ const DEFAULT_VALUES: Record<string, unknown> = {
   avWikiBaseUrl: 'https://av-wiki.net',
   cmadbCookie: '',
   ppvdbCookie: '',
+  fc2DefaultTags: '',
+  avWikiDefaultTags: '',
+  metadataTagBlacklist: '',
   autoDailyBackup: true,
   backupRetentionCount: 14,
   preMigrateRetentionCount: 5,
@@ -139,7 +142,7 @@ describe('SettingsPage component', () => {
     expect((screen.getByRole('button', { name: en.settingsSaveBtn }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('renders all 3 groups and 16 fields, omits dataDir, uses zero <select>, and toggles secret masking', () => {
+  it('renders all 3 groups and 19 fields, omits dataDir, uses zero <select>, renders tagList textareas, and toggles secret masking', () => {
     const { form } = makeForm({
       value: { ...DEFAULT_VALUES, cmadbCookie: 'secret=abc', ppvdbCookie: 'token=xyz' },
     });
@@ -153,9 +156,12 @@ describe('SettingsPage component', () => {
       const label = en[`settingsField_${field.key}_label` as MediaLibraryKey];
       expect(screen.getByLabelText(label, { exact: field.kind !== 'boolean' })).toBeTruthy();
     }
-    expect(SETTINGS_FIELDS).toHaveLength(16);
+    expect(SETTINGS_FIELDS).toHaveLength(19);
     expect(container.querySelector('[data-testid="settings-input-dataDir"]')).toBeNull();
     expect(container.querySelectorAll('select')).toHaveLength(0);
+    expect(screen.getByLabelText(en.settingsField_fc2DefaultTags_label).tagName).toBe('TEXTAREA');
+    expect(screen.getByLabelText(en.settingsField_avWikiDefaultTags_label).tagName).toBe('TEXTAREA');
+    expect(screen.getByLabelText(en.settingsField_metadataTagBlacklist_label).tagName).toBe('TEXTAREA');
 
     const cmadbCookie = screen.getByLabelText(en.settingsField_cmadbCookie_label) as HTMLInputElement;
     const ppvdbCookie = screen.getByLabelText(en.settingsField_ppvdbCookie_label) as HTMLInputElement;
@@ -206,6 +212,12 @@ describe('SettingsPage component', () => {
     fireEvent.change(urlInput, { target: { value: 'https://fc2cmadb.com' } });
     fireEvent.change(retentionInput, { target: { value: '101' } });
     expect(screen.getByRole('alert').textContent).toBe(en.settingsErr_outOfRange_backupRetentionCount);
+    expect(saveBtn.disabled).toBe(true);
+
+    fireEvent.change(retentionInput, { target: { value: '14' } });
+    const fc2TagsInput = screen.getByLabelText(en.settingsField_fc2DefaultTags_label);
+    fireEvent.change(fc2TagsInput, { target: { value: 'x'.repeat(201) } });
+    expect(screen.getByRole('alert').textContent).toBe(en.settingsErr_tagTooLong);
     expect(saveBtn.disabled).toBe(true);
   });
 
@@ -259,6 +271,47 @@ describe('SettingsPage component', () => {
         { op: 'unset', path: ['cmadbCookie'] },
       ],
       42,
+    );
+  });
+
+  it('persists tagList fields with single-line vs multiline formatting and unsets when cleared', async () => {
+    const initialValues = {
+      ...DEFAULT_VALUES,
+      metadataTagBlacklist: 'OldSpam',
+    };
+    const { form, mutate } = makeForm({
+      value: initialValues,
+      base: DEFAULT_VALUES,
+      user: { metadataTagBlacklist: 'OldSpam' },
+      revision: 51,
+    });
+    render(<SettingsPage view="page" form={form} t={t} />);
+
+    fireEvent.change(screen.getByLabelText(en.settingsField_fc2DefaultTags_label), {
+      target: { value: ' FC2 , fc2，Uncensored ' },
+    });
+    fireEvent.change(screen.getByLabelText(en.settingsField_avWikiDefaultTags_label), {
+      target: { value: 'AV-Wiki\nStandard\nav-wiki' },
+    });
+    fireEvent.change(screen.getByLabelText(en.settingsField_metadataTagBlacklist_label), {
+      target: { value: '   ' },
+    });
+
+    const saveBtn = screen.getByRole('button', { name: en.settingsSaveBtn }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(screen.getByRole('status').textContent).toBe(en.settingsSaved);
+    });
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(mutate).toHaveBeenCalledWith(
+      [
+        { op: 'set', path: ['fc2DefaultTags'], value: 'FC2, Uncensored' },
+        { op: 'set', path: ['avWikiDefaultTags'], value: 'AV-Wiki\nStandard' },
+        { op: 'unset', path: ['metadataTagBlacklist'] },
+      ],
+      51,
     );
   });
 

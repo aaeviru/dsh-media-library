@@ -107,10 +107,39 @@ export async function verifySettings({ page, mediaBtn, dshHome }) {
 
   await openMediaLibrarySettings(page);
   await page.fill('[data-testid="settings-input-cmadbCookie"]', '');
+  await page.fill('[data-testid="settings-input-fc2DefaultTags"]', 'FC2, Uncensored');
+  await page.fill('[data-testid="settings-input-avWikiDefaultTags"]', 'AV-Wiki\nStandard');
+  await page.fill('[data-testid="settings-input-metadataTagBlacklist"]', 'SpamTag, ノイズタグ1');
+  await page.click('[data-testid="settings-save-btn"]');
+  await page.locator('[data-testid="settings-status-banner"][role="status"]').waitFor({ timeout: 10000 });
+  const patchAfterTagRulesSave = fs.readFileSync(cordisPatchPath, 'utf8');
+  assert.equal(patchAfterTagRulesSave.includes('cmadbCookie'), false, `Expected cmadbCookie unset from patch:\n${patchAfterTagRulesSave}`);
+  assert.match(patchAfterTagRulesSave, /backupRetentionCount:\s*21\b/, `Expected backupRetentionCount: 21 preserved in patch:\n${patchAfterTagRulesSave}`);
+  assert.ok(
+    patchAfterTagRulesSave.includes('fc2DefaultTags:') && patchAfterTagRulesSave.includes('FC2, Uncensored'),
+    `Expected fc2DefaultTags in patch:\n${patchAfterTagRulesSave}`,
+  );
+  assert.ok(
+    patchAfterTagRulesSave.includes('avWikiDefaultTags:') &&
+      patchAfterTagRulesSave.includes('AV-Wiki') &&
+      patchAfterTagRulesSave.includes('Standard'),
+    `Expected avWikiDefaultTags in patch:\n${patchAfterTagRulesSave}`,
+  );
+  assert.ok(
+    patchAfterTagRulesSave.includes('metadataTagBlacklist:') &&
+      patchAfterTagRulesSave.includes('SpamTag, ノイズタグ1'),
+    `Expected metadataTagBlacklist in patch:\n${patchAfterTagRulesSave}`,
+  );
+
+  await page.fill('[data-testid="settings-input-fc2DefaultTags"]', '');
+  await page.fill('[data-testid="settings-input-avWikiDefaultTags"]', '');
+  await page.fill('[data-testid="settings-input-metadataTagBlacklist"]', '');
   await page.click('[data-testid="settings-save-btn"]');
   await page.locator('[data-testid="settings-status-banner"][role="status"]').waitFor({ timeout: 10000 });
   const patchAfterUnset = fs.readFileSync(cordisPatchPath, 'utf8');
-  assert.equal(patchAfterUnset.includes('cmadbCookie'), false, `Expected cmadbCookie unset from patch:\n${patchAfterUnset}`);
+  assert.equal(patchAfterUnset.includes('fc2DefaultTags'), false, `Expected fc2DefaultTags unset from patch:\n${patchAfterUnset}`);
+  assert.equal(patchAfterUnset.includes('avWikiDefaultTags'), false, `Expected avWikiDefaultTags unset from patch:\n${patchAfterUnset}`);
+  assert.equal(patchAfterUnset.includes('metadataTagBlacklist'), false, `Expected metadataTagBlacklist unset from patch:\n${patchAfterUnset}`);
   assert.match(patchAfterUnset, /backupRetentionCount:\s*21\b/, `Expected backupRetentionCount: 21 preserved in patch:\n${patchAfterUnset}`);
-  console.log('Issue #70 native SettingsPage E2E (validation, cancel, incremental patch, live hot-reload, unset): PASS');
+  console.log('Issue #70/#132 native SettingsPage E2E (validation, cancel, incremental patch, live hot-reload, tag rules, unset): PASS');
 }

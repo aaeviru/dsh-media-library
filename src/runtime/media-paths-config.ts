@@ -4,6 +4,7 @@ import {
   DEFAULT_DAILY_BACKUP_RETENTION,
   DEFAULT_PRE_MIGRATE_BACKUP_RETENTION,
 } from '../db/ops.ts';
+import { buildMetadataTagRules, type MetadataTagRules } from '../domain/metadata-tag-rules.ts';
 import { parsePositiveMediaId } from '../domain/normalize.ts';
 import { MetadataFetcher } from '../ingestion/index.ts';
 import { normalizePath } from '../domain/paths.ts';
@@ -107,6 +108,9 @@ export interface MediaPathsConfigOptions {
   readonly configuredAvWikiBaseUrl?: string | (() => string) | undefined;
   readonly configuredCmadbCookie?: string | (() => string) | undefined;
   readonly configuredPpvdbCookie?: string | (() => string) | undefined;
+  readonly configuredFc2DefaultTags?: string | (() => string) | undefined;
+  readonly configuredAvWikiDefaultTags?: string | (() => string) | undefined;
+  readonly configuredMetadataTagBlacklist?: string | (() => string) | undefined;
   readonly metadataFetcher?: MetadataFetcher | undefined;
   readonly allowCrossDeviceCopy?: boolean | (() => boolean) | undefined;
   readonly backupRetentionCount?: number | (() => number) | undefined;
@@ -150,6 +154,9 @@ export class MediaPathsConfig {
   private readonly configuredAvWikiBaseUrl: string | (() => string);
   private readonly configuredCmadbCookie: string | (() => string);
   private readonly configuredPpvdbCookie: string | (() => string);
+  private readonly configuredFc2DefaultTags: string | (() => string);
+  private readonly configuredAvWikiDefaultTags: string | (() => string);
+  private readonly configuredMetadataTagBlacklist: string | (() => string);
   private readonly explicitFetcher: MetadataFetcher | undefined;
   private readonly allowCrossDeviceCopy: boolean | (() => boolean);
   private readonly backupRetentionCount: number | (() => number);
@@ -172,6 +179,9 @@ export class MediaPathsConfig {
     this.configuredAvWikiBaseUrl = options.configuredAvWikiBaseUrl ?? 'https://av-wiki.net';
     this.configuredCmadbCookie = options.configuredCmadbCookie ?? '';
     this.configuredPpvdbCookie = options.configuredPpvdbCookie ?? '';
+    this.configuredFc2DefaultTags = options.configuredFc2DefaultTags ?? '';
+    this.configuredAvWikiDefaultTags = options.configuredAvWikiDefaultTags ?? '';
+    this.configuredMetadataTagBlacklist = options.configuredMetadataTagBlacklist ?? '';
     this.explicitFetcher = options.metadataFetcher;
     this.allowCrossDeviceCopy = options.allowCrossDeviceCopy ?? false;
     this.backupRetentionCount = options.backupRetentionCount ?? DEFAULT_DAILY_BACKUP_RETENTION;
@@ -250,6 +260,14 @@ export class MediaPathsConfig {
       avWikiBaseUrl: () => readStringSetting(this.configuredAvWikiBaseUrl),
       cmadbCookie: readStringSetting(this.configuredCmadbCookie),
       ppvdbCookie: readStringSetting(this.configuredPpvdbCookie),
+    });
+  }
+
+  getMetadataTagRules(): MetadataTagRules {
+    return buildMetadataTagRules({
+      fc2DefaultTags: readStringSetting(this.configuredFc2DefaultTags),
+      avWikiDefaultTags: readStringSetting(this.configuredAvWikiDefaultTags),
+      metadataTagBlacklist: readStringSetting(this.configuredMetadataTagBlacklist),
     });
   }
 

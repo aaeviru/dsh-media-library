@@ -1323,6 +1323,13 @@
   min-width: 0;
 }
 
+.settingsTextarea {
+  resize: vertical;
+  min-height: 68px;
+  font-family: inherit;
+  line-height: 18px;
+}
+
 .settingsActions {
   display: flex;
   align-items: center;
