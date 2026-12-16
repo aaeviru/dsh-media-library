@@ -673,6 +673,31 @@
   background: var(--dsw-alias-bg-module-platform);
 }
 
+.bulkBackfillDiffList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.bulkBackfillDiffRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+
+.bulkBackfillDiffRow:last-child {
+  border-bottom: none;
+}
+
 .suggestionsList {
   display: flex;
   gap: 6px;

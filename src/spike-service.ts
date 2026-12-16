@@ -13,9 +13,10 @@ import {
   softDeleteStagingFile, type IngestionFileOps,
 } from './ingestion/index.ts';
 import {
-  addAlias, addTagParent, archiveTag, createTag, listTopTagGroups, mergeTags, moveIndexedMediaFile,
-  previewMerge, removeAlias, removeTagParent, renameTag, reorderTopTagGroups, restoreTag,
-  setMediaTags, setTagTopGroup, softDeleteIndexedMediaFile, updateTagKind,
+  addAlias, addTagParent, applyBulkTagKindBackfill, archiveTag, createTag, listTopTagGroups,
+  mergeTags, moveIndexedMediaFile, previewBulkTagKindBackfill, previewMerge, removeAlias,
+  removeTagParent, renameTag, reorderTopTagGroups, restoreTag, setMediaTags, setTagTopGroup,
+  softDeleteIndexedMediaFile, updateTagKind,
 } from './mutations/index.ts';
 import { normalizeLabel } from './mutations/transaction.ts';
 import {
@@ -154,6 +155,12 @@ export class MediaLibrarySpikeService {
   listTopTagGroups(): Promise<T.TopTagGroup[]> { return this.lifecycle.withReadDb((db) => listTopTagGroups(db)); }
   setTagTopGroup(input: T.SetTagTopGroupInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => setTagTopGroup(db, input)); }
   reorderTopTagGroups(input: T.ReorderTopTagGroupsInput): Promise<T.ReorderTopTagGroupsResult> { return this.lifecycle.withWriteDb((db) => reorderTopTagGroups(db, input)); }
+  previewBulkTagKindBackfill(input: T.PreviewBulkTagKindBackfillInput): Promise<T.BulkTagKindBackfillPreviewResult> {
+    return this.lifecycle.withReadDb((db) => previewBulkTagKindBackfill(db, input));
+  }
+  applyBulkTagKindBackfill(input: T.ApplyBulkTagKindBackfillInput): Promise<T.ApplyBulkTagKindBackfillResult> {
+    return this.lifecycle.withWriteDb((db) => applyBulkTagKindBackfill(db, input, { now: this.now }));
+  }
   setMediaTags(input: T.SetMediaTagsInput): Promise<T.SetMediaTagsResult> { return this.lifecycle.withWriteDb((db) => setMediaTags(db, input)); }
   archiveTag(input: T.TagRevisionInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => archiveTag(db, input)); }
   restoreTag(input: T.TagRevisionInput): Promise<T.TagMutationResult> { return this.lifecycle.withWriteDb((db) => restoreTag(db, input)); }

@@ -213,7 +213,7 @@ export async function verifyTagsAndOps({ page }) {
   await page.waitForSelector('[data-testid="batch-tag-bar"]');
   await page.click('[data-testid="batch-tag-input"]');
   await page.fill('[data-testid="batch-tag-input"]', 'M5_Child');
-  await page.waitForSelector('[data-testid="batch-tag-dropdown"]');
+  await page.locator('[data-testid="batch-tag-dropdown"] button', { hasText: 'M5_Child' }).first().waitFor();
   await page.keyboard.press('Enter');
   await page.waitForSelector('[data-testid="batch-result-banner"]');
   await page.click('[data-testid="batch-clear-btn"]');
@@ -314,6 +314,74 @@ export async function verifyTagsAndOps({ page }) {
 
   await page.click('[data-testid="search-reset-btn"]');
   console.log('Issue #126 M5-B UI E2E (tags.kind seller, Variant A+ top-group pin/reorder/unpin, right-click dismissal): PASS');
+
+  // Issue #127 M5-C E2E: previewable bulk tags.kind backfill by legacy parent descendants, edge preservation, and idempotent re-preview
+  await page.click('[data-testid="toggle-tag-mgmt-btn"]');
+  await page.waitForSelector('[data-testid="tag-management-panel"]');
+  await page.fill('[data-testid="tagmgmt-filter-input"]', '');
+
+  await page.fill('[data-testid="tagmgmt-create-input"]', 'M5C_LegacyParent');
+  await page.click('[data-testid="tagmgmt-create-btn"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="tagmgmt-selected-name"]')?.textContent === 'M5C_LegacyParent');
+
+  await page.fill('[data-testid="tagmgmt-create-input"]', 'M5C_ChildSeller');
+  await page.click('[data-testid="tagmgmt-create-btn"]');
+  await page.waitForFunction(() => document.querySelector('[data-testid="tagmgmt-selected-name"]')?.textContent === 'M5C_ChildSeller');
+
+  await page.click('[data-testid="tagmgmt-parent-picker-input"]');
+  await page.fill('[data-testid="tagmgmt-parent-picker-input"]', 'M5C_LegacyParent');
+  await page.waitForSelector('[data-testid="tagmgmt-parent-picker-dropdown"]');
+  await page.locator('[data-testid="tagmgmt-parent-picker-dropdown"] button', { hasText: 'M5C_LegacyParent' }).first().click();
+  await page.click('[data-testid="tagmgmt-parent-add-btn"]');
+  await page.locator('[data-testid="tagmgmt-busy"]').waitFor({ state: 'detached' });
+  await page.waitForFunction(() => (document.querySelector('[data-testid="tagmgmt-parents-section"]')?.textContent ?? '').includes('M5C_LegacyParent'));
+
+  // Open Bulk Kind Backfill -> parent_descendants -> pick M5C_LegacyParent -> target seller -> Preview -> Confirm
+  await page.click('[data-testid="tagmgmt-bulk-backfill-toggle"]');
+  await page.waitForSelector('[data-testid="tagmgmt-bulk-backfill-panel"]');
+  await page.click('[data-testid="bulk-backfill-mode-parent_descendants"]');
+  await page.click('[data-testid="bulk-backfill-parent-input"]');
+  await page.fill('[data-testid="bulk-backfill-parent-input"]', 'M5C_LegacyParent');
+  await page.waitForSelector('[data-testid="bulk-backfill-parent-dropdown"]');
+  await page.locator('[data-testid="bulk-backfill-parent-dropdown"] button', { hasText: 'M5C_LegacyParent' }).first().click();
+  await page.click('[data-testid="bulk-backfill-target-seller"]');
+  await page.click('[data-testid="bulk-backfill-preview-btn"]');
+  await page.waitForSelector('[data-testid="bulk-backfill-preview"]');
+
+  assert.equal(await page.locator('[data-testid="bulk-backfill-pending-count"]').innerText(), '1');
+  assert.ok(
+    (await page.locator('[data-testid="bulk-backfill-preview-list"]').innerText()).includes('M5C_ChildSeller'),
+    'Expected M5C_ChildSeller in bulk backfill preview list',
+  );
+
+  await page.click('[data-testid="bulk-backfill-confirm-btn"]');
+  await page.locator('[data-testid="tagmgmt-busy"]').waitFor({ state: 'detached' });
+  await page.waitForSelector('[data-testid="tagmgmt-message"]');
+
+  // Verify M5C_ChildSeller is now seller AND still keeps its M5C_LegacyParent edge
+  await page.fill('[data-testid="tagmgmt-filter-input"]', 'M5C_ChildSeller');
+  await page.locator('button[data-testid^="tagmgmt-row-"]', { hasText: 'M5C_ChildSeller' }).first().click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="tagmgmt-selected-name"]')?.textContent === 'M5C_ChildSeller');
+  assert.equal(
+    await page.locator('[data-testid="tagmgmt-kind-btn-seller"]').getAttribute('aria-pressed'),
+    'true',
+    'Expected M5C_ChildSeller kind to be updated to seller',
+  );
+  assert.ok(
+    (await page.locator('[data-testid="tagmgmt-parents-section"]').innerText()).includes('M5C_LegacyParent'),
+    'Expected M5C_LegacyParent edge to remain intact after bulk kind backfill',
+  );
+
+  // Re-run preview to verify idempotency (0 pending changes)
+  await page.click('[data-testid="bulk-backfill-preview-btn"]');
+  await page.waitForSelector('[data-testid="bulk-backfill-empty-preview"]');
+  assert.equal(await page.locator('[data-testid="bulk-backfill-pending-count"]').innerText(), '0');
+  assert.equal(await page.locator('[data-testid="bulk-backfill-confirm-btn"]').isDisabled(), true);
+
+  await page.click('[data-testid="tagmgmt-bulk-backfill-toggle"]');
+  await page.fill('[data-testid="tagmgmt-filter-input"]', '');
+  await page.click('[data-testid="tab-library-btn"]');
+  console.log('Issue #127 M5-C UI E2E (bulk kind backfill preview/apply, parent edge preservation, idempotent re-preview): PASS');
 
   // Issue #6 M3 Ops E2E: open Backup & Ops panel, create verified backup, export JSON & CSV mapping reports
   await page.click('[data-testid="toggle-ops-panel-btn"]');

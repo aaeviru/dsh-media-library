@@ -5,8 +5,11 @@ import type { MediaLibraryRemoteServiceShape } from './contracts/remote.ts';
 import { MediaLibrarySpikeService } from './spike-service.ts';
 import type {
   AliasInput,
+  ApplyBulkTagKindBackfillInput,
+  ApplyBulkTagKindBackfillResult,
   ApplyMediaBackfillInput,
   ApplyMediaBackfillResult,
+  BulkTagKindBackfillPreviewResult,
   CommitIngestionInput,
   CommitIngestionResult,
   CreateBackupInput,
@@ -46,6 +49,7 @@ import type {
   OpsStatus,
   PerformerAliasRecord,
   PerformerReviewItem,
+  PreviewBulkTagKindBackfillInput,
   PreviewManifestPerformersInput,
   PreviewMergeInput,
   PreviewTagNamesInput,
@@ -273,6 +277,22 @@ export class MediaLibraryRemote extends TypertRemoteService {
   @Remote('reorderTopTagGroups')
   async reorderTopTagGroups(input: ReorderTopTagGroupsInput): Promise<ReorderTopTagGroupsResult> {
     return this.spikeService.reorderTopTagGroups(input);
+  }
+
+  /**
+   * Read-only preview of bulk tags.kind backfill by performer_aliases or active descendants of a legacy parent tag.
+   */
+  @Remote('previewBulkTagKindBackfill')
+  async previewBulkTagKindBackfill(input: PreviewBulkTagKindBackfillInput): Promise<BulkTagKindBackfillPreviewResult> {
+    return this.spikeService.previewBulkTagKindBackfill(input);
+  }
+
+  /**
+   * Atomically apply previewed bulk tags.kind backfill while preserving legacy parent tags and tag_parents edges.
+   */
+  @Remote('applyBulkTagKindBackfill')
+  async applyBulkTagKindBackfill(input: ApplyBulkTagKindBackfillInput): Promise<ApplyBulkTagKindBackfillResult> {
+    return this.spikeService.applyBulkTagKindBackfill(input);
   }
 
   /**

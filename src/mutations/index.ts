@@ -31,6 +31,10 @@ export {
   isNormalTagKind,
   VALID_TAG_KINDS,
 } from './tag-groups.ts'
+export {
+  previewBulkTagKindBackfill,
+  applyBulkTagKindBackfill,
+} from './tag-kind-backfill.ts'
 export { moveIndexedMediaFile, softDeleteIndexedMediaFile } from './media-file-ops.ts'
 export { MAX_BATCH_MEDIA, runMutation, MutationAbort } from './transaction.ts'
 export {
