@@ -219,45 +219,53 @@ export function TagQuickBrowser({
         : `+ ${t('batchCreateAndAdd')} “${trimmedQuery}”`
       : undefined;
 
+  const tagPickerEl = (
+    <TagPicker
+      query={effectiveQuery}
+      onQueryChange={handleQueryChange}
+      candidates={dropdownCandidates}
+      selectedTagId={selectedTagId}
+      onSelectTag={(tag) => {
+        if (query === undefined) {
+          setInternalQuery('');
+        }
+        (onSelectDropdownTag ?? onPickTag)(tag);
+      }}
+      getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
+      showCreateOption={Boolean(onCreateTag && trimmedQuery && !hasExactMatch)}
+      createOptionText={resolvedCreateText}
+      onCreateTag={
+        onCreateTag
+          ? () => {
+              const nextName = trimmedQuery;
+              if (query === undefined) {
+                setInternalQuery('');
+              }
+              onCreateTag(nextName);
+            }
+          : undefined
+      }
+      placeholder={placeholder}
+      noMatchText={noMatchText}
+      disabled={disabled}
+      inputTestId={inputTestId ?? `${testIdPrefix}-input`}
+      dropdownTestId={dropdownTestId ?? `${testIdPrefix}-dropdown`}
+      optionTestIdPrefix={optionTestIdPrefix ?? `${testIdPrefix}-option-`}
+      createOptionTestId={createOptionTestId ?? `${testIdPrefix}-create`}
+    />
+  );
+
   return (
     <div data-testid={testIdPrefix} className={css.stackSm}>
-      <div className={css.row}>
-        {pickerLeading}
-        <TagPicker
-          query={effectiveQuery}
-          onQueryChange={handleQueryChange}
-          candidates={dropdownCandidates}
-          selectedTagId={selectedTagId}
-          onSelectTag={(tag) => {
-            if (query === undefined) {
-              setInternalQuery('');
-            }
-            (onSelectDropdownTag ?? onPickTag)(tag);
-          }}
-          getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
-          showCreateOption={Boolean(onCreateTag && trimmedQuery && !hasExactMatch)}
-          createOptionText={resolvedCreateText}
-          onCreateTag={
-            onCreateTag
-              ? () => {
-                  const nextName = trimmedQuery;
-                  if (query === undefined) {
-                    setInternalQuery('');
-                  }
-                  onCreateTag(nextName);
-                }
-              : undefined
-          }
-          placeholder={placeholder}
-          noMatchText={noMatchText}
-          disabled={disabled}
-          inputTestId={inputTestId ?? `${testIdPrefix}-input`}
-          dropdownTestId={dropdownTestId ?? `${testIdPrefix}-dropdown`}
-          optionTestIdPrefix={optionTestIdPrefix ?? `${testIdPrefix}-option-`}
-          createOptionTestId={createOptionTestId ?? `${testIdPrefix}-create`}
-        />
-        {pickerTrailing}
-      </div>
+      {pickerLeading || pickerTrailing ? (
+        <div className={css.row}>
+          {pickerLeading}
+          {tagPickerEl}
+          {pickerTrailing}
+        </div>
+      ) : (
+        tagPickerEl
+      )}
 
       {effectiveTopGroups.length > 0 ? (
         <div
