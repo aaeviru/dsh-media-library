@@ -256,9 +256,7 @@ export function TagQuickBrowser({
         (onSelectDropdownTag ?? onPickTag)(tag);
       }}
       getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
-      showCreateOption={Boolean(
-        onCreateTag && trimmedQuery && dropdownQuerySettled && !hasExactMatch,
-      )}
+      showCreateOption={Boolean(onCreateTag && trimmedQuery && !hasExactMatch)}
       createOptionText={resolvedCreateText}
       onCreateTag={
         onCreateTag

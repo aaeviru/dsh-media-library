@@ -324,7 +324,7 @@ describe('TagQuickBrowser (Issue #134)', () => {
     expect(screen.queryByTestId('seq-quick-20')).toBeNull();
   });
 
-  it('filters stale dropdown candidates locally and withholds Create option while query RPC is in flight', async () => {
+  it('filters stale dropdown candidates locally while query RPC is in flight so Enter picks the typed match', async () => {
     const picked: TagSummary[] = [];
     const created: string[] = [];
     const pendingQueryResolvers: Array<{
@@ -375,18 +375,19 @@ describe('TagQuickBrowser (Issue #134)', () => {
     expect(picked.map((tag) => tag.id)).toEqual([11]);
     expect(created).toEqual([]);
 
-    // Typing a brand-new tag name withholds the Create option until the query RPC settles
+    // Typing a brand-new tag name hides stale candidates immediately and allows fast Enter create
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: 'BrandNewInflight' } });
-    expect(screen.queryByTestId('inflight-create')).toBeNull();
+    expect(screen.queryByTestId('inflight-option-1')).toBeNull();
+    const createBtn = screen.getByTestId('inflight-create');
+    expect(createBtn.getAttribute('data-active')).toBe('true');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(created).toEqual(['BrandNewInflight']);
 
+    // Settling the pending query later does not error or break state
     const brandNewReq = pendingQueryResolvers.find((r) => r.query === 'BrandNewInflight');
     expect(brandNewReq).toBeTruthy();
     brandNewReq!.resolve({ ok: true, value: { tags: [], ambiguousAliases: [] } });
-
-    const createBtn = await screen.findByTestId('inflight-create');
-    fireEvent.click(createBtn);
-    expect(created).toEqual(['BrandNewInflight']);
   });
 });
 
