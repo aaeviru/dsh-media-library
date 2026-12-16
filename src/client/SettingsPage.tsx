@@ -209,8 +209,26 @@ export function SettingsPage({ view, form, t, mediaLibrary }: SettingsPageProps)
     const stringValue = String(draft[field.key]);
     const describedBy = errorCode ? `${hintId} ${errorId}` : hintId;
     const isSecret = field.kind === 'secret';
+    const isTagList = field.kind === 'tagList';
     const revealed = isSecret && revealedSecrets.has(field.key);
-    const inputEl = (
+    const inputEl = isTagList ? (
+      <textarea
+        id={inputId}
+        rows={3}
+        className={cx(
+          css.control,
+          css.controlFull,
+          css.settingsTextarea,
+          Boolean(errorCode) && css.settingsInputError,
+        )}
+        data-testid={`settings-input-${field.key}`}
+        value={stringValue}
+        disabled={disabled}
+        aria-invalid={errorCode ? 'true' : undefined}
+        aria-describedby={describedBy}
+        onChange={(event) => updateField(field.key, event.target.value)}
+      />
+    ) : (
       <input
         id={inputId}
         type={isSecret && !revealed ? 'password' : 'text'}

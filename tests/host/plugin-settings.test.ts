@@ -37,12 +37,12 @@ function makeTempDir(prefix: string): string {
 }
 
 describe('Plugin Settings Config Schema (B1 / B4)', () => {
-  it('marks all 16 editable fields as volatile and keeps dataDir non-volatile', () => {
+  it('marks all 19 editable fields as volatile and keeps dataDir non-volatile', () => {
     const dict = Config.dict as Record<string, { meta?: { volatile?: boolean } }>;
     const allSchemaKeys = Object.keys(dict).sort();
     const expectedAllKeys = [...SETTINGS_FIELD_KEYS, 'dataDir'].sort();
     assert.deepEqual(allSchemaKeys, expectedAllKeys);
-    assert.equal(SETTINGS_FIELD_KEYS.length, 16);
+    assert.equal(SETTINGS_FIELD_KEYS.length, 19);
 
     for (const key of SETTINGS_FIELD_KEYS) {
       assert.equal(
@@ -60,9 +60,9 @@ describe('Plugin Settings Config Schema (B1 / B4)', () => {
 });
 
 describe('Pure Settings Model (B2 / B3 / B5)', () => {
-  it('excludes dataDir and covers all 16 volatile fields across 3 groups', () => {
+  it('excludes dataDir and covers all 19 volatile fields across 3 groups', () => {
     const keys = SETTINGS_FIELDS.map((field) => field.key);
-    assert.equal(keys.length, 16);
+    assert.equal(keys.length, 19);
     assert.equal(keys.includes('dataDir' as SettingsFieldKey), false);
     assert.deepEqual(
       SETTINGS_FIELDS.filter((f) => f.group === 'pathsIngestion').map((f) => f.key),
@@ -78,7 +78,16 @@ describe('Pure Settings Model (B2 / B3 / B5)', () => {
     );
     assert.deepEqual(
       SETTINGS_FIELDS.filter((f) => f.group === 'metadata').map((f) => f.key),
-      ['cmadbBaseUrl', 'ppvdbBaseUrl', 'avWikiBaseUrl', 'cmadbCookie', 'ppvdbCookie'],
+      [
+        'cmadbBaseUrl',
+        'ppvdbBaseUrl',
+        'avWikiBaseUrl',
+        'cmadbCookie',
+        'ppvdbCookie',
+        'fc2DefaultTags',
+        'avWikiDefaultTags',
+        'metadataTagBlacklist',
+      ],
     );
     assert.deepEqual(
       SETTINGS_FIELDS.filter((f) => f.group === 'backupProbe').map((f) => f.key),
@@ -100,6 +109,9 @@ describe('Pure Settings Model (B2 / B3 / B5)', () => {
       avWikiBaseUrl: 'https://av-wiki.net',
       cmadbCookie: '',
       ppvdbCookie: '',
+      fc2DefaultTags: '',
+      avWikiDefaultTags: '',
+      metadataTagBlacklist: '',
       autoDailyBackup: true,
       backupRetentionCount: 14,
       preMigrateRetentionCount: 5,
@@ -207,6 +219,28 @@ describe('Pure Settings Model (B2 / B3 / B5)', () => {
       { cmadbCookie: '' },
     );
     assert.deepEqual(clearOverrideOps, [{ op: 'unset', path: ['cmadbCookie'] }]);
+
+    const tagBaseline = readSettingsDraft({
+      fc2DefaultTags: 'FC2',
+      avWikiDefaultTags: 'AV-Wiki',
+      metadataTagBlacklist: 'Spam',
+    });
+    const tagSetOps = buildSettingsMutationOps(
+      {
+        ...tagBaseline,
+        fc2DefaultTags: ' FC2 , fc2，Uncensored ',
+        avWikiDefaultTags: 'AV-Wiki\nStandard\nav-wiki',
+        metadataTagBlacklist: '   , ; ',
+      },
+      tagBaseline,
+      new Set<SettingsFieldKey>(['fc2DefaultTags', 'avWikiDefaultTags', 'metadataTagBlacklist']),
+      { fc2DefaultTags: 'FC2', avWikiDefaultTags: 'AV-Wiki', metadataTagBlacklist: 'Spam' },
+    );
+    assert.deepEqual(tagSetOps, [
+      { op: 'set', path: ['fc2DefaultTags'], value: 'FC2, Uncensored' },
+      { op: 'set', path: ['avWikiDefaultTags'], value: 'AV-Wiki\nStandard' },
+      { op: 'unset', path: ['metadataTagBlacklist'] },
+    ]);
   });
 
   it('validates canonical uncRoot, relative targetSubdir, strict http(s):// URLs, and integer ranges', () => {
@@ -299,11 +333,31 @@ describe('Pure Settings Model (B2 / B3 / B5)', () => {
     assert.equal(outOfRangeHigh.backupRetentionCount, 'outOfRange');
     assert.equal(outOfRangeHigh.preMigrateRetentionCount, 'outOfRange');
     assert.equal(outOfRangeHigh.probeTimeoutMs, undefined);
+
+    const validMaxTag = 'a'.repeat(200);
+    const tooLongTag = 'a'.repeat(201);
+    assert.deepEqual(
+      validateSettingsDraft({
+        ...baseDraft,
+        fc2DefaultTags: validMaxTag,
+        avWikiDefaultTags: `${validMaxTag}\nShort`,
+        metadataTagBlacklist: validMaxTag,
+      }),
+      {},
+    );
+    const tagErrors = validateSettingsDraft({
+      ...baseDraft,
+      fc2DefaultTags: `OK, ${tooLongTag}`,
+      metadataTagBlacklist: tooLongTag,
+    });
+    assert.equal(tagErrors.fc2DefaultTags, 'tagTooLong');
+    assert.equal(tagErrors.metadataTagBlacklist, 'tagTooLong');
+    assert.equal(tagErrors.avWikiDefaultTags, undefined);
   });
 });
 
 describe('Host Volatile Hot-Reload & Cookie Confidentiality (B4 / B5)', () => {
-  it('wires all 16 volatile getters through MediaLibraryRemote and hot-reloads without reconstruction', async () => {
+  it('wires all 19 volatile getters through MediaLibraryRemote and hot-reloads without reconstruction', async () => {
     const tempDir = makeTempDir('dsh-settings-remote-');
     try {
       const uncRoot = makeVolatile('\\\\NAS\\MediaA');
@@ -322,6 +376,9 @@ describe('Host Volatile Hot-Reload & Cookie Confidentiality (B4 / B5)', () => {
       const avWikiBaseUrl = makeVolatile('https://avwiki-a.example');
       const cmadbCookie = makeVolatile('a=1');
       const ppvdbCookie = makeVolatile('b=1');
+      const fc2DefaultTags = makeVolatile('FC2');
+      const avWikiDefaultTags = makeVolatile('');
+      const metadataTagBlacklist = makeVolatile('NoiseA');
 
       const ctx = new Context();
       ctx.provide('typert', {
@@ -353,7 +410,21 @@ describe('Host Volatile Hot-Reload & Cookie Confidentiality (B4 / B5)', () => {
           avWikiBaseUrl: avWikiBaseUrl.ref,
           cmadbCookie: cmadbCookie.ref,
           ppvdbCookie: ppvdbCookie.ref,
+          fc2DefaultTags: fc2DefaultTags.ref,
+          avWikiDefaultTags: avWikiDefaultTags.ref,
+          metadataTagBlacklist: metadataTagBlacklist.ref,
         });
+
+        assert.deepEqual(remote.spikeService.config.getMetadataTagRules().defaultTagsBySite.fc2, ['FC2']);
+        assert.equal(remote.spikeService.config.getMetadataTagRules().blacklistNormalized.has('noisea'), true);
+
+        fc2DefaultTags.set('FC2, Uncensored');
+        avWikiDefaultTags.set('AV-Wiki');
+        metadataTagBlacklist.set('NoiseB');
+        assert.deepEqual(remote.spikeService.config.getMetadataTagRules().defaultTagsBySite.fc2, ['FC2', 'Uncensored']);
+        assert.deepEqual(remote.spikeService.config.getMetadataTagRules().defaultTagsBySite.avwiki, ['AV-Wiki']);
+        assert.equal(remote.spikeService.config.getMetadataTagRules().blacklistNormalized.has('noiseb'), true);
+        assert.equal(remote.spikeService.config.getMetadataTagRules().blacklistNormalized.has('noisea'), false);
 
         const ops1 = await remote.getOpsStatus();
         assert.equal(ops1.dailyRetentionCount, 10);

@@ -3,6 +3,11 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { defaultIngestionFileOps, type IngestionFileOps } from '../fs-safe-ops.ts';
 import { extractCatalogNumber, extractIsoDate, parseIsoYearMonth } from '../domain/catalog-codes.ts';
+import {
+  applyMetadataTagRules,
+  isTagBlacklisted,
+  type MetadataTagRules,
+} from '../domain/metadata-tag-rules.ts';
 import { normalizeLabel } from '../mutations/transaction.ts';
 import { VALID_TAG_KINDS } from '../mutations/tag-groups.ts';
 import { findActiveTagByNameOrAlias } from '../mutations/tag-write-helpers.ts';
@@ -384,6 +389,7 @@ export async function fetchMetadataForManifest(
   manifestId: number,
   fetcher: MetadataFetcher,
   now: () => Date = () => new Date(),
+  tagRules?: MetadataTagRules,
 ): Promise<FetchedMetadataCandidate> {
   const manifest = getIngestionManifestById(db, manifestId);
   if (!manifest) {
@@ -448,6 +454,7 @@ export async function fetchMetadataForManifest(
   }
 
   const meta = lookup.metadata;
+  const appliedTagRules = applyMetadataTagRules(meta.candidateTags, meta.provider, tagRules);
   const actressNormSet = new Set(meta.actresses.map((a) => normalizePerformerName(a)).filter(Boolean));
   const mergedActresses = [...new Set([...manifest.actresses, ...meta.actresses].map((a) => a.trim()).filter(Boolean))];
   const mergedTagNames = new Map<string, { tag: IngestionManifestTag; rank: number; order: number }>();
@@ -497,12 +504,13 @@ export async function fetchMetadataForManifest(
     if (mergedTagNames.has(canonicalNorm)) continue;
     mergedTagNames.set(canonicalNorm, { tag: resolved, rank: rankForTag(t.name), order: order++ });
   }
-  for (const name of meta.candidateTags) {
+  for (const name of appliedTagRules.filteredRemoteTags) {
     // Route fetched performers through `performer_aliases` + `performer_review_queue` instead of auto-creating normal tags.
     if (actressNormSet.has(normalizePerformerName(name))) continue;
     const norm = normalizeLabel(name);
     if (!norm || mergedTagNames.has(norm)) continue;
     const existingTag = findActiveTagByNameOrAlias(db, norm);
+    if (existingTag && isTagBlacklisted(existingTag.name, tagRules)) continue;
     if (existingTag && seenResolvedTagIds.has(existingTag.id)) continue;
     const structuredKind = !existingTag && writerKind && norm === writerNorm ? writerKind : undefined;
     const resolved: IngestionManifestTag = existingTag
@@ -510,6 +518,25 @@ export async function fetchMetadataForManifest(
       : structuredKind
         ? { name, kind: structuredKind }
         : { name };
+    const canonicalNorm = normalizeLabel(resolved.name);
+    if (mergedTagNames.has(canonicalNorm)) continue;
+    if (resolved.tagId !== undefined) {
+      seenResolvedTagIds.add(resolved.tagId);
+    }
+    mergedTagNames.set(canonicalNorm, {
+      tag: resolved,
+      rank: existingTag ? (normalizeLabel(existingTag.name) === norm ? 0 : 1) : 2,
+      order: order++,
+    });
+  }
+  for (const name of appliedTagRules.defaultTags) {
+    const norm = normalizeLabel(name);
+    if (!norm || mergedTagNames.has(norm)) continue;
+    const existingTag = findActiveTagByNameOrAlias(db, norm);
+    if (existingTag && seenResolvedTagIds.has(existingTag.id)) continue;
+    const resolved: IngestionManifestTag = existingTag
+      ? { tagId: existingTag.id, name: existingTag.name, kind: existingTag.kind }
+      : { name };
     const canonicalNorm = normalizeLabel(resolved.name);
     if (mergedTagNames.has(canonicalNorm)) continue;
     if (resolved.tagId !== undefined) {
@@ -560,7 +587,7 @@ export async function fetchMetadataForManifest(
     writer: meta.writer || null,
     actresses: meta.actresses,
     mediaDate: meta.mediaDate,
-    candidateTags: meta.candidateTags,
+    candidateTags: appliedTagRules.effectiveTags,
     manifest: getIngestionManifestById(db, manifest.id),
   };
 }

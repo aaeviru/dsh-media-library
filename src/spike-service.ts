@@ -4,6 +4,7 @@ import {
   applyMediaBackfill, buildBackfillDraftFromMetadata,
   createBackfillMetadataProvider, prepareBackfillLookup,
 } from './backfill/index.ts';
+import { isTagBlacklisted } from './domain/metadata-tag-rules.ts';
 import { parsePositiveMediaId } from './domain/normalize.ts';
 import { resolveStructuredWriterKind } from './ingestion/providers/shared.ts';
 import {
@@ -289,7 +290,7 @@ export class MediaLibrarySpikeService {
             status: res.ok ? 'succeeded' : 'failed',
             message: res.ok ? `Fetched from ${res.provider}: ${res.title ?? ''}` : `[${res.category}] ${res.reason}`,
           }),
-        }, () => fetchMetadataForManifest(db, manifestId, fetcher, this.now));
+        }, () => fetchMetadataForManifest(db, manifestId, fetcher, this.now, this.config.getMetadataTagRules()));
       }),
     );
     if (outcome.completed) await this.lifecycle.maybeTriggerDailyAutoBackup();
@@ -408,7 +409,11 @@ export class MediaLibrarySpikeService {
     const prep = this.lifecycle.withReadOnlyDb((db) => prepareBackfillLookup(db, trimmedId, input?.catalogCodeOverride), () => ({ ready: false as const, result: missing() }));
     if (!prep.ready) return prep.result;
     const lookup = await createBackfillMetadataProvider(this.config.createMetadataFetcher()).lookup(prep.lookupTarget);
-    const result = this.lifecycle.withReadOnlyDb((db) => buildBackfillDraftFromMetadata(db, prep.mediaId, lookup, prep.resolvedCode, prep.media.revision), missing);
+    const tagRules = this.config.getMetadataTagRules();
+    const result = this.lifecycle.withReadOnlyDb(
+      (db) => buildBackfillDraftFromMetadata(db, prep.mediaId, lookup, prep.resolvedCode, prep.media.revision, tagRules),
+      missing,
+    );
     if (result.ok && result.media && result.remote) {
       if (this.lastBackfillFetchByMediaId.size >= 64 && !this.lastBackfillFetchByMediaId.has(result.media.mediaId)) {
         const oldestKey = this.lastBackfillFetchByMediaId.keys().next().value;
@@ -416,7 +421,7 @@ export class MediaLibrarySpikeService {
       }
       const writerKind = resolveStructuredWriterKind(result.provider);
       const writerTagKinds: Record<string, 'seller' | 'studio'> = {};
-      if (writerKind && result.remote.writer) {
+      if (writerKind && result.remote.writer && !isTagBlacklisted(result.remote.writer, tagRules)) {
         const norm = normalizeLabel(result.remote.writer);
         if (norm) writerTagKinds[norm] = writerKind;
       }
