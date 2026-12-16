@@ -328,7 +328,7 @@ describe('TagQuickBrowser (Issue #134)', () => {
     const picked: TagSummary[] = [];
     const created: string[] = [];
     const pendingQueryResolvers: Array<{
-      query?: string;
+      query?: string | undefined;
       resolve: (res: { ok: true; value: ListTagsResult }) => void;
     }> = [];
 
