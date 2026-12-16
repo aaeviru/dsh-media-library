@@ -6,6 +6,7 @@ import type { MediaLibraryNamespace } from './namespace.ts';
 import { TagPicker } from './ui/TagPicker.tsx';
 import { cx } from './ui/primitives.ts';
 import css from './ui/styles.module.css';
+import { getTagBadgeMeta } from './ui/tag-visuals.ts';
 
 type Translate = (key: MediaLibraryKey) => string;
 
@@ -223,6 +224,7 @@ export function BatchTagBar({
               void applyTagId('add', tag.id);
             }
           }}
+          getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
           showCreateOption={Boolean(trimmedQuery && !hasExactMatch)}
           createOptionText={`+ ${t('batchCreateAndAdd')} “${trimmedQuery}”`}
           onCreateTag={() => void handleCreateAndAdd()}

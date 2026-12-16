@@ -5,6 +5,7 @@ import {
   normalizeTagName as normalizeLookupKey,
   parsePositiveMediaId,
 } from '../domain/normalize.ts'
+import { isNormalTagKind, listTopTagGroups } from '../mutations/tag-groups.ts'
 import type {
   AmbiguousAliasWarning,
   CatalogMatchMode,
@@ -18,8 +19,10 @@ import type {
   MediaTagChip,
   SearchMediaInput,
   SearchMediaResult,
+  TagKind,
   TagRelationRef,
   TagSummary,
+  TopTagGroup,
 } from '../types.ts'
 
 export interface KeysetCursorPayload {
@@ -361,8 +364,97 @@ function countActiveDescendants(rootId: number, activeChildrenMap: Map<number, n
   return visited.size - 1
 }
 
+interface TopGroupVisualContext {
+  readonly groups: readonly TopTagGroup[]
+  readonly categoryClosures: ReadonlyMap<string, ReadonlySet<number>>
+}
+
+function buildTopGroupVisualContext(db: DatabaseSync, hasArchivedAt: boolean): TopGroupVisualContext {
+  const groups = listTopTagGroups(db)
+  const categoryClosures = new Map<string, ReadonlySet<number>>()
+  const categoryGroups = groups.filter((g) => g.type === 'category' && g.tagId !== null)
+  if (categoryGroups.length > 0) {
+    const activeChildrenMap = loadActiveChildrenMap(db, hasArchivedAt)
+    for (const g of categoryGroups) {
+      const rootId = g.tagId!
+      const seen = new Set<number>([rootId])
+      const queue = [rootId]
+      while (queue.length > 0) {
+        const cur = queue.shift()!
+        for (const childId of activeChildrenMap.get(cur) ?? []) {
+          if (!seen.has(childId)) {
+            seen.add(childId)
+            queue.push(childId)
+          }
+        }
+      }
+      categoryClosures.set(g.groupKey, seen)
+    }
+  }
+  return { groups, categoryClosures }
+}
+
+function resolveTagTopGroupVisual(
+  ctx: TopGroupVisualContext,
+  tagId: number,
+  kind: TagKind,
+  archived: boolean,
+): {
+  readonly topGroupKey: string | null
+  readonly topGroupColorSlot: number | null
+  readonly topGroupRank: number | null
+  readonly topGroupNames: readonly string[]
+} {
+  const matchedCatNames: string[] = []
+  let primaryKey: string | null = null
+  let primarySlot: number | null = null
+  let primaryRank: number | null = null
+
+  for (let i = 0; i < ctx.groups.length; i += 1) {
+    const g = ctx.groups[i]!
+    if (g.type === 'kind' && g.kindGroup === 'performer' && kind === 'performer') {
+      if (primaryKey === null) {
+        primaryKey = g.groupKey
+        primarySlot = null
+        primaryRank = i
+      }
+      continue
+    }
+    if (
+      g.type === 'kind' &&
+      g.kindGroup === 'seller_studio' &&
+      (kind === 'seller' || kind === 'studio')
+    ) {
+      if (primaryKey === null) {
+        primaryKey = g.groupKey
+        primarySlot = null
+        primaryRank = i
+      }
+      continue
+    }
+    if (g.type === 'category' && !archived && isNormalTagKind(kind)) {
+      const closure = ctx.categoryClosures.get(g.groupKey)
+      if (closure?.has(tagId)) {
+        if (g.tagName) matchedCatNames.push(g.tagName)
+        if (primaryKey === null) {
+          primaryKey = g.groupKey
+          primarySlot = g.colorSlot
+          primaryRank = i
+        }
+      }
+    }
+  }
+
+  return {
+    topGroupKey: primaryKey,
+    topGroupColorSlot: primarySlot,
+    topGroupRank: primaryRank,
+    topGroupNames: matchedCatNames,
+  }
+}
+
 /**
- * List tags and their aliases, supporting search by tag name, shorthand, or alias (`B1`).
+ * List tags and their aliases, supporting search by tag name, shorthand, alias, kind group, or top-level group (`B1`, `B2`).
  */
 export function listTagsInDatabase(
   db: DatabaseSync,
@@ -381,13 +473,61 @@ export function listTagsInDatabase(
   const tagCols = getTableColumns(db, 'tags')
   const hasArchivedAt = tagCols.has('archived_at')
   const hasMergedIntoId = tagCols.has('merged_into_id')
+  const hasKind = tagCols.has('kind')
+  const hasIsCategory = tagCols.has('is_category')
   // Archived tags stay readable (existing associations, search) but are not offered by default (B5).
   const archivedFilter = hasArchivedAt && !input?.includeArchived ? 't.archived_at IS NULL' : ''
   const archivedSelect = hasArchivedAt ? 't.archived_at' : 'NULL AS archived_at'
   const mergedSelect = hasMergedIntoId ? 't.merged_into_id' : 'NULL AS merged_into_id'
+  const kindSelect = hasKind ? 't.kind' : "'custom' AS kind"
+  const isCategorySelect = hasIsCategory ? 't.is_category' : '0 AS is_category'
   const explicitIdFilter =
     explicitTagIds !== null ? `t.id IN (${explicitTagIds.map(() => '?').join(', ')})` : ''
   const explicitIdParams = explicitTagIds ?? []
+
+  const topGroupCtx = buildTopGroupVisualContext(db, hasArchivedAt)
+  const extraGroupClauses: string[] = []
+  const extraGroupParams: Array<string | number> = []
+
+  const topGroupKey = input?.topGroupKey?.trim() ?? ''
+  const kindGroup = input?.kindGroup ?? 'all'
+  if (hasKind) {
+    if (topGroupKey === 'kind:performer' || (topGroupKey === '' && kindGroup === 'performer')) {
+      extraGroupClauses.push("t.kind = 'performer'")
+    } else if (
+      topGroupKey === 'kind:seller_studio' ||
+      (topGroupKey === '' && kindGroup === 'seller_studio')
+    ) {
+      extraGroupClauses.push("t.kind IN ('seller', 'studio')")
+    } else if (topGroupKey === '' && kindGroup === 'normal') {
+      extraGroupClauses.push("t.kind NOT IN ('performer', 'seller', 'studio')")
+    } else if (topGroupKey.startsWith('cat:')) {
+      const rootId = Number(topGroupKey.slice(4))
+      if (!Number.isInteger(rootId) || rootId <= 0) {
+        return { tags: [], ambiguousAliases: [] }
+      }
+      const closure = topGroupCtx.categoryClosures.get(topGroupKey)
+        ? [...topGroupCtx.categoryClosures.get(topGroupKey)!]
+        : expandActiveTagDescendants(db, rootId, hasArchivedAt)
+      extraGroupClauses.push("t.kind NOT IN ('performer', 'seller', 'studio')")
+      if (closure.length === 0) {
+        return { tags: [], ambiguousAliases: [] }
+      }
+      extraGroupClauses.push(`t.id IN (${closure.map(() => '?').join(', ')})`)
+      extraGroupParams.push(...closure)
+    } else if (topGroupKey === 'other') {
+      extraGroupClauses.push("t.kind NOT IN ('performer', 'seller', 'studio')")
+      const coveredIds = new Set<number>()
+      for (const closure of topGroupCtx.categoryClosures.values()) {
+        for (const id of closure) coveredIds.add(id)
+      }
+      if (coveredIds.size > 0) {
+        const coveredArr = [...coveredIds]
+        extraGroupClauses.push(`t.id NOT IN (${coveredArr.map(() => '?').join(', ')})`)
+        extraGroupParams.push(...coveredArr)
+      }
+    }
+  }
 
   let tagRows: Array<{
     id: number
@@ -399,10 +539,12 @@ export function listTagsInDatabase(
     revision: number
     archived_at: string | null
     merged_into_id: number | null
+    kind: string
+    is_category: number
   }>
 
   if (!normQuery) {
-    const whereParts = [archivedFilter, explicitIdFilter].filter(Boolean)
+    const whereParts = [archivedFilter, explicitIdFilter, ...extraGroupClauses].filter(Boolean)
     tagRows = db
       .prepare(
         `SELECT
@@ -414,15 +556,21 @@ export function listTagsInDatabase(
            0 AS exact_match,
            t.revision,
            ${archivedSelect},
-           ${mergedSelect}
+           ${mergedSelect},
+           ${kindSelect},
+           ${isCategorySelect}
          FROM tags t
          ${whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : ''}
          ORDER BY media_count DESC, t.normalized_name ASC, t.id ASC
          LIMIT ?`,
       )
-      .all(...explicitIdParams, limit) as typeof tagRows
+      .all(...explicitIdParams, ...extraGroupParams, limit) as typeof tagRows
   } else {
     const likePattern = `%${escapeSqlLike(normQuery)}%`
+    const extraWhereSql = [archivedFilter, explicitIdFilter, ...extraGroupClauses]
+      .filter(Boolean)
+      .map((c) => `AND ${c}`)
+      .join(' ')
     tagRows = db
       .prepare(
         `SELECT
@@ -442,7 +590,9 @@ export function listTagsInDatabase(
            END AS exact_match,
            t.revision,
            ${archivedSelect},
-           ${mergedSelect}
+           ${mergedSelect},
+           ${kindSelect},
+           ${isCategorySelect}
          FROM tags t
          WHERE (t.normalized_name LIKE ? ESCAPE '\\'
             OR LOWER(COALESCE(t.shorthand, '')) LIKE ? ESCAPE '\\'
@@ -450,8 +600,7 @@ export function listTagsInDatabase(
               SELECT 1 FROM tag_aliases ta
               WHERE ta.tag_id = t.id AND ta.normalized_alias LIKE ? ESCAPE '\\'
             ))
-            ${archivedFilter ? `AND ${archivedFilter}` : ''}
-            ${explicitIdFilter ? `AND ${explicitIdFilter}` : ''}
+            ${extraWhereSql}
          ORDER BY exact_match DESC, media_count DESC, t.normalized_name ASC, t.id ASC
          LIMIT ?`,
       )
@@ -463,6 +612,7 @@ export function listTagsInDatabase(
         likePattern,
         likePattern,
         ...explicitIdParams,
+        ...extraGroupParams,
         limit,
       ) as typeof tagRows
   }
@@ -529,8 +679,10 @@ export function listTagsInDatabase(
   const tags: TagSummary[] = tagRows.map(r => {
     const id = Number(r.id)
     const archived = r.archived_at !== null
+    const kind = (String(r.kind || 'custom') as TagKind)
     const parents = parentsByTagId.get(id) ?? []
     const children = childrenByTagId.get(id) ?? []
+    const visual = resolveTagTopGroupVisual(topGroupCtx, id, kind, archived)
     return {
       id,
       name: String(r.name),
@@ -541,6 +693,12 @@ export function listTagsInDatabase(
       revision: Number(r.revision),
       archived,
       mergedIntoId: r.merged_into_id !== null ? Number(r.merged_into_id) : null,
+      kind,
+      isCategory: Number(r.is_category) === 1,
+      topGroupKey: visual.topGroupKey,
+      topGroupColorSlot: visual.topGroupColorSlot,
+      topGroupRank: visual.topGroupRank,
+      topGroupNames: visual.topGroupNames,
       parentIds: parents.map(p => p.id),
       childIds: children.map(c => c.id),
       parents,
@@ -662,10 +820,12 @@ function hydrateMediaTagsMap(
   if (mediaIds.length === 0) return result
 
   const placeholders = mediaIds.map(() => '?').join(', ')
+  const tagCols = getTableColumns(db, 'tags')
   const archivedSelect = hasArchivedAt ? 't.archived_at' : 'NULL AS archived_at'
+  const kindSelect = tagCols.has('kind') ? 't.kind' : "'custom' AS kind"
   const rows = db
     .prepare(
-      `SELECT mt.media_id, t.id, t.name, t.shorthand, ${archivedSelect}
+      `SELECT mt.media_id, t.id, t.name, t.shorthand, ${archivedSelect}, ${kindSelect}
        FROM media_tags mt
        JOIN tags t ON t.id = mt.tag_id
        WHERE mt.media_id IN (${placeholders})
@@ -677,6 +837,7 @@ function hydrateMediaTagsMap(
     name: string
     shorthand: string | null
     archived_at: string | null
+    kind: string
   }>
 
   const activePageTagIds = [
@@ -697,18 +858,37 @@ function hydrateMediaTagsMap(
     }
   }
 
+  const topGroupCtx = buildTopGroupVisualContext(db, hasArchivedAt)
+
   for (const r of rows) {
     const mid = Number(r.media_id)
     const tid = Number(r.id)
+    const kind = String(r.kind || 'custom') as TagKind
+    const archived = r.archived_at !== null
     const list = result.get(mid) ?? []
     const activeDescendantCount = descendantCountByTagId.get(tid) ?? 0
+    const visual = resolveTagTopGroupVisual(topGroupCtx, tid, kind, archived)
     list.push({
       id: tid,
       name: String(r.name),
       shorthand: r.shorthand ? String(r.shorthand) : null,
+      kind,
+      topGroupKey: visual.topGroupKey,
+      topGroupColorSlot: visual.topGroupColorSlot,
+      topGroupRank: visual.topGroupRank,
+      topGroupNames: visual.topGroupNames,
       activeDescendantCount,
     })
     result.set(mid, list)
+  }
+
+  // Sort each media item's tags by top-level group priority, preserving SQL alphabetical tie-break.
+  for (const list of result.values()) {
+    list.sort((a, b) => {
+      const ra = a.topGroupRank ?? Number.MAX_SAFE_INTEGER
+      const rb = b.topGroupRank ?? Number.MAX_SAFE_INTEGER
+      return ra - rb
+    })
   }
   return result
 }

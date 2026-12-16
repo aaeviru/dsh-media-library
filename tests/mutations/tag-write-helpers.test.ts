@@ -429,8 +429,8 @@ describe('tag-write-helpers direct unit tests', () => {
     s.alias(archivedId, 'Archived Only Alias');
     assert.ok(archiveTag(s.db, { tagId: archivedId, expectedRevision: 1 }).ok);
 
-    assert.deepEqual(findActiveTagByNameOrAlias(s.db, 'direct match'), { id: directId, name: 'Direct Match' });
-    assert.deepEqual(findActiveTagByNameOrAlias(s.db, 'shared alias'), { id: lowAliasOwner, name: 'Low Owner' });
+    assert.deepEqual(findActiveTagByNameOrAlias(s.db, 'direct match'), { id: directId, name: 'Direct Match', kind: 'custom' });
+    assert.deepEqual(findActiveTagByNameOrAlias(s.db, 'shared alias'), { id: lowAliasOwner, name: 'Low Owner', kind: 'custom' });
     assert.equal(findActiveTagByNameOrAlias(s.db, 'archived direct'), undefined);
     assert.equal(findActiveTagByNameOrAlias(s.db, 'archived only alias'), undefined);
   });

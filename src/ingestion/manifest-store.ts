@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { defaultIngestionFileOps, type IngestionFileOps } from '../fs-safe-ops.ts';
 import { extractCatalogNumber, extractIsoDate, parseIsoYearMonth } from '../domain/catalog-codes.ts';
 import { normalizeLabel } from '../mutations/transaction.ts';
+import { VALID_TAG_KINDS } from '../mutations/tag-groups.ts';
 import { findActiveTagByNameOrAlias } from '../mutations/tag-write-helpers.ts';
 import { normalizePath } from '../domain/paths.ts';
 import { evaluateManifestPerformers, normalizePerformerName } from '../performers/performer-service.ts';
@@ -16,7 +17,9 @@ import type {
   MediaRootConfig,
   ReviewIngestionInput,
   ReviewIngestionResult,
+  TagKind,
 } from '../types.ts';
+import { resolveStructuredWriterKind } from './providers/shared.ts';
 import { type MetadataFetcher, parseFc2Code, resolveMetadataLookupRoute } from './metadata-fetcher.ts';
 import { findManifestTask } from './task-queue.ts';
 
@@ -37,15 +40,16 @@ function deduplicateManifestTags(tags: readonly IngestionManifestTag[]): Ingesti
     const trimmed = tag.name.trim();
     const norm = normalizeLabel(trimmed);
     if (!norm) continue;
+    const validKind = tag.kind && VALID_TAG_KINDS.has(tag.kind) ? tag.kind : undefined;
     if (tag.tagId !== undefined) {
       if (seenTagIds.has(tag.tagId) || seenNames.has(norm)) continue;
       seenTagIds.add(tag.tagId);
       seenNames.add(norm);
-      result.push({ tagId: tag.tagId, name: trimmed });
+      result.push(validKind ? { tagId: tag.tagId, name: trimmed, kind: validKind } : { tagId: tag.tagId, name: trimmed });
     } else {
       if (seenNames.has(norm)) continue;
       seenNames.add(norm);
-      result.push({ name: trimmed });
+      result.push(validKind ? { name: trimmed, kind: validKind } : { name: trimmed });
     }
   }
   return result;
@@ -58,10 +62,17 @@ export function mapManifestRow(row: Record<string, unknown>): IngestionManifest 
     if (Array.isArray(parsed)) {
       const rawTags = parsed
         .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object' && typeof (t as { name?: unknown }).name === 'string'))
-        .map((t) => ({
-          tagId: typeof t.tagId === 'number' ? Number(t.tagId) : undefined,
-          name: String(t.name),
-        }));
+        .map((t) => {
+          const kind =
+            typeof t.kind === 'string' && VALID_TAG_KINDS.has(t.kind as TagKind)
+              ? (t.kind as TagKind)
+              : undefined;
+          return {
+            tagId: typeof t.tagId === 'number' ? Number(t.tagId) : undefined,
+            name: String(t.name),
+            ...(kind ? { kind } : {}),
+          };
+        });
       tags = deduplicateManifestTags(rawTags);
     }
   } catch {
@@ -460,17 +471,23 @@ export async function fetchMetadataForManifest(
       .get(norm);
     return viaAlias ? 1 : 2;
   };
+  const writerKind = resolveStructuredWriterKind(meta.provider);
+  const writerNorm = writerKind && meta.writer ? normalizeLabel(meta.writer) : '';
   for (const t of manifest.tags) {
     const norm = normalizeLabel(t.name);
     if (!norm) continue;
     const existingTag =
       t.tagId !== undefined
-        ? (db.prepare('SELECT id, name FROM tags WHERE id = ? AND archived_at IS NULL LIMIT 1').get(t.tagId) as
-            | { id: number; name: string }
+        ? (db.prepare('SELECT id, name, kind FROM tags WHERE id = ? AND archived_at IS NULL LIMIT 1').get(t.tagId) as
+            | { id: number; name: string; kind: string }
             | undefined)
         : findActiveTagByNameOrAlias(db, norm);
     const resolved: IngestionManifestTag = existingTag
-      ? { tagId: Number(existingTag.id), name: String(existingTag.name) }
+      ? {
+          tagId: Number(existingTag.id),
+          name: String(existingTag.name),
+          kind: String(existingTag.kind || 'custom') as TagKind,
+        }
       : t;
     if (resolved.tagId !== undefined) {
       if (seenResolvedTagIds.has(resolved.tagId)) continue;
@@ -487,7 +504,12 @@ export async function fetchMetadataForManifest(
     if (!norm || mergedTagNames.has(norm)) continue;
     const existingTag = findActiveTagByNameOrAlias(db, norm);
     if (existingTag && seenResolvedTagIds.has(existingTag.id)) continue;
-    const resolved: IngestionManifestTag = existingTag ? { tagId: existingTag.id, name: existingTag.name } : { name };
+    const structuredKind = !existingTag && writerKind && norm === writerNorm ? writerKind : undefined;
+    const resolved: IngestionManifestTag = existingTag
+      ? { tagId: existingTag.id, name: existingTag.name, kind: existingTag.kind }
+      : structuredKind
+        ? { name, kind: structuredKind }
+        : { name };
     const canonicalNorm = normalizeLabel(resolved.name);
     if (mergedTagNames.has(canonicalNorm)) continue;
     if (resolved.tagId !== undefined) {
@@ -564,12 +586,24 @@ export function reviewIngestionManifest(
     return { ok: true, manifest };
   }
 
+  const priorKindByNorm = new Map<string, TagKind>();
+  for (const existingManifestTag of manifest.tags) {
+    if (existingManifestTag.kind) {
+      const norm = normalizeLabel(existingManifestTag.name);
+      if (norm) priorKindByNorm.set(norm, existingManifestTag.kind);
+    }
+  }
+  for (const hint of input.newTagKinds ?? []) {
+    const norm = normalizeLabel(hint.name);
+    if (norm && VALID_TAG_KINDS.has(hint.kind)) priorKindByNorm.set(norm, hint.kind);
+  }
+
   const tagMap = new Map<string, IngestionManifestTag>();
   const seenTagIds = new Set<number>();
   for (const id of input.tagIds ?? []) {
     const row = db
-      .prepare('SELECT id, name, archived_at FROM tags WHERE id = ?')
-      .get(id) as { id: number; name: string; archived_at: string | null } | undefined;
+      .prepare('SELECT id, name, kind, archived_at FROM tags WHERE id = ?')
+      .get(id) as { id: number; name: string; kind: string; archived_at: string | null } | undefined;
     if (!row) {
       return { ok: false, code: 'TAG_NOT_FOUND', message: `Tag #${id} not found.` };
     }
@@ -579,7 +613,11 @@ export function reviewIngestionManifest(
     const tagId = Number(row.id);
     if (seenTagIds.has(tagId)) continue;
     seenTagIds.add(tagId);
-    tagMap.set(normalizeLabel(String(row.name)), { tagId, name: String(row.name) });
+    tagMap.set(normalizeLabel(String(row.name)), {
+      tagId,
+      name: String(row.name),
+      kind: String(row.kind || 'custom') as TagKind,
+    });
   }
 
   for (const rawName of input.newTagNames ?? []) {
@@ -588,13 +626,17 @@ export function reviewIngestionManifest(
     if (!norm) continue;
     if (tagMap.has(norm)) continue;
     const existing = db
-      .prepare('SELECT id, name, archived_at FROM tags WHERE normalized_name = ?')
-      .get(norm) as { id: number; name: string; archived_at: string | null } | undefined;
+      .prepare('SELECT id, name, kind, archived_at FROM tags WHERE normalized_name = ?')
+      .get(norm) as { id: number; name: string; kind: string; archived_at: string | null } | undefined;
     if (existing && existing.archived_at === null) {
       const tagId = Number(existing.id);
       if (seenTagIds.has(tagId)) continue;
       seenTagIds.add(tagId);
-      tagMap.set(normalizeLabel(String(existing.name)), { tagId, name: String(existing.name) });
+      tagMap.set(normalizeLabel(String(existing.name)), {
+        tagId,
+        name: String(existing.name),
+        kind: String(existing.kind || 'custom') as TagKind,
+      });
     } else if (existing && existing.archived_at !== null) {
       return { ok: false, code: 'TAG_ARCHIVED', message: `Tag "${existing.name}" is archived.` };
     } else {
@@ -602,9 +644,19 @@ export function reviewIngestionManifest(
       if (viaAlias) {
         if (seenTagIds.has(viaAlias.id)) continue;
         seenTagIds.add(viaAlias.id);
-        tagMap.set(normalizeLabel(viaAlias.name), { tagId: viaAlias.id, name: viaAlias.name });
+        tagMap.set(normalizeLabel(viaAlias.name), {
+          tagId: viaAlias.id,
+          name: viaAlias.name,
+          kind: viaAlias.kind,
+        });
       } else {
-        tagMap.set(norm, { name: trimmed });
+        const hintedKind = priorKindByNorm.get(norm);
+        tagMap.set(
+          norm,
+          hintedKind === 'seller' || hintedKind === 'studio'
+            ? { name: trimmed, kind: hintedKind }
+            : { name: trimmed },
+        );
       }
     }
   }

@@ -80,7 +80,7 @@ describe('Local SQLite Schema, Migration Runner & Backup/Restore (Issue #3 B1, B
       const res1 = await migrateDatabase(db, { dbPath })
       assert.equal(res1.previousVersion, 0)
       assert.equal(res1.currentVersion, CURRENT_SCHEMA_VERSION)
-      assert.deepEqual(res1.appliedVersions, [1, 2, 3, 4, 5, 6, 7, 8])
+      assert.deepEqual(res1.appliedVersions, [1, 2, 3, 4, 5, 6, 7, 8, 9])
       assert.equal(res1.preUpgradeBackupPath, null)
       assert.equal(res1.health.ok, true)
 
@@ -325,7 +325,11 @@ describe('Local SQLite Schema, Migration Runner & Backup/Restore (Issue #3 B1, B
         );
       `)
 
-      const upgrade = await migrateDatabase(db, { dbPath, backupDir })
+      const upgrade = await migrateDatabase(db, {
+        dbPath,
+        backupDir,
+        migrations: DEFAULT_MIGRATIONS.filter(m => m.version <= 8),
+      })
       assert.equal(upgrade.previousVersion, 7)
       assert.equal(upgrade.currentVersion, 8)
       assert.deepEqual(upgrade.appliedVersions, [8])

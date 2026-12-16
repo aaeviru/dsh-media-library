@@ -159,7 +159,12 @@ function indexManifestIntoDatabase(
           if (!activeTag) abort('TAG_ARCHIVED', 'reviewed tag is no longer active.');
           resolvedTagId = tagEntry.tagId;
         } else {
-          resolvedTagId = resolveOrCreateCustomTag(env, tagEntry.name, { strictLabel: false }).tagId;
+          const createKind =
+            tagEntry.kind === 'seller' || tagEntry.kind === 'studio' ? tagEntry.kind : 'custom';
+          resolvedTagId = resolveOrCreateCustomTag(env, tagEntry.name, {
+            strictLabel: false,
+            createKind,
+          }).tagId;
         }
         normalTagIds.push(resolvedTagId);
         conn

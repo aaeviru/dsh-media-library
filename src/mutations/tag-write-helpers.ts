@@ -1,14 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { PerformerAliasPolicy } from '../types.ts'
+import type { PerformerAliasPolicy, TagKind } from '../types.ts'
+import { VALID_TAG_KINDS } from './tag-groups.ts'
 import { abort, cleanLabel, normalizeLabel, type MutationEnv } from './transaction.ts'
 
 export interface ActiveTagMatch {
   readonly id: number
   readonly name: string
+  readonly kind: TagKind
 }
 
 export interface ResolveOrCreateCustomTagOptions {
   readonly strictLabel?: boolean | undefined
+  readonly createKind?: TagKind | undefined
 }
 
 export interface ResolvedCustomTag {
@@ -42,26 +45,40 @@ export interface UpsertPerformerAliasRowParams {
 export function findActiveTagByNameOrAlias(db: DatabaseSync, normalizedName: string): ActiveTagMatch | undefined {
   if (!normalizedName) return undefined
   const direct = db
-    .prepare('SELECT id, name FROM tags WHERE normalized_name = ? AND archived_at IS NULL LIMIT 1')
-    .get(normalizedName) as { id: number; name: string } | undefined
-  if (direct) return { id: Number(direct.id), name: String(direct.name) }
+    .prepare('SELECT id, name, kind FROM tags WHERE normalized_name = ? AND archived_at IS NULL LIMIT 1')
+    .get(normalizedName) as { id: number; name: string; kind: string } | undefined
+  if (direct) {
+    return {
+      id: Number(direct.id),
+      name: String(direct.name),
+      kind: String(direct.kind || 'custom') as TagKind,
+    }
+  }
 
   const viaAlias = db
     .prepare(
-      `SELECT tg.id, tg.name
+      `SELECT tg.id, tg.name, tg.kind
        FROM tag_aliases ta
        JOIN tags tg ON tg.id = ta.tag_id
        WHERE ta.normalized_alias = ? AND tg.archived_at IS NULL
        ORDER BY tg.id ASC
        LIMIT 1`,
     )
-    .get(normalizedName) as { id: number; name: string } | undefined
-  return viaAlias ? { id: Number(viaAlias.id), name: String(viaAlias.name) } : undefined
+    .get(normalizedName) as { id: number; name: string; kind: string } | undefined
+  return viaAlias
+    ? {
+        id: Number(viaAlias.id),
+        name: String(viaAlias.name),
+        kind: String(viaAlias.kind || 'custom') as TagKind,
+      }
+    : undefined
 }
 
 /**
- * Resolve an active tag by name/alias or create a new `kind = 'custom'` tag inside an active
- * mutation transaction. Aborts with `TAG_ARCHIVED` if the normalized name belongs to an archived tag.
+ * Resolve an active tag by name/alias or create a new tag (defaulting to `kind = 'custom'`,
+ * or `options.createKind` when creating a new structured tag such as `seller` or `studio`)
+ * inside an active mutation transaction. Reuses matched active tags without mutating their `kind`.
+ * Aborts with `TAG_ARCHIVED` if the normalized name belongs to an archived tag.
  */
 export function resolveOrCreateCustomTag(
   env: MutationEnv,
@@ -76,6 +93,11 @@ export function resolveOrCreateCustomTag(
   const tagNorm = normalizeLabel(tagName)
   if (!tagNorm) {
     abort('INVALID_INPUT', 'Tag name cannot be empty.')
+  }
+
+  const createKind: TagKind = options?.createKind ?? 'custom'
+  if (!VALID_TAG_KINDS.has(createKind)) {
+    abort('INVALID_INPUT', `Invalid tag kind: ${String(createKind)}`)
   }
 
   const existing = findActiveTagByNameOrAlias(env.db, tagNorm)
@@ -93,9 +115,9 @@ export function resolveOrCreateCustomTag(
   const res = env.db
     .prepare(
       `INSERT INTO tags (name, normalized_name, kind, created_at, updated_at, revision)
-       VALUES (?, ?, 'custom', ?, ?, 1)`,
+       VALUES (?, ?, ?, ?, ?, 1)`,
     )
-    .run(tagName, tagNorm, env.now, env.now)
+    .run(tagName, tagNorm, createKind, env.now, env.now)
   return { tagId: Number(res.lastInsertRowid), created: true }
 }
 

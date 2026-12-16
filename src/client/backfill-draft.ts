@@ -10,6 +10,7 @@ import type {
   PerformerAliasPolicy,
   PerformerCandidateTag,
   PerformerReviewReason,
+  TagNameKindHint,
 } from '../types.ts';
 import { buildResolvedTagPreviewMap } from './tag-draft-preview.ts';
 
@@ -379,6 +380,7 @@ export function buildApplyBackfillInput(
 
   const addTagIds: number[] = [];
   const addTagNames: string[] = [];
+  const addTagKinds: TagNameKindHint[] = [];
   const seenTagIds = new Set<number>();
   const seenTagNorms = new Set<string>();
 
@@ -388,7 +390,8 @@ export function buildApplyBackfillInput(
     if (!trimmed || !norm || seenTagNorms.has(norm)) continue;
     seenTagNorms.add(norm);
 
-    const matchedTagId = resolvedMap.get(norm)?.matchedTagId ?? null;
+    const resolvedEntry = resolvedMap.get(norm);
+    const matchedTagId = resolvedEntry?.matchedTagId ?? null;
     if (matchedTagId !== null) {
       if (!seenTagIds.has(matchedTagId)) {
         seenTagIds.add(matchedTagId);
@@ -396,6 +399,9 @@ export function buildApplyBackfillInput(
       }
     } else {
       addTagNames.push(trimmed);
+      if (resolvedEntry?.kind === 'seller' || resolvedEntry?.kind === 'studio') {
+        addTagKinds.push({ name: trimmed, kind: resolvedEntry.kind });
+      }
     }
   }
 
@@ -441,6 +447,7 @@ export function buildApplyBackfillInput(
     catalogNumber: draft.catalogNumber.trim() || null,
     ...(addTagIds.length > 0 ? { addTagIds } : {}),
     ...(addTagNames.length > 0 ? { addTagNames } : {}),
+    ...(addTagKinds.length > 0 ? { addTagKinds } : {}),
     ...(performerDecisions.length > 0 ? { performerDecisions } : {}),
   };
 }

@@ -6,6 +6,7 @@ import type {
   MergeTagsResult,
   PreviewMergeInput,
 } from '../types.ts'
+import { hasTopTagGroupsTable } from './tag-groups.ts'
 import { loadParentEdges, wouldFormCycle, type ParentEdge } from './tag-hierarchy.ts'
 import {
   abort,
@@ -249,6 +250,9 @@ export function mergeTags(db: DatabaseSync, input: MergeTagsInput, options?: Run
       }
 
       env.db.prepare('UPDATE tags SET archived_at = ?, merged_into_id = ? WHERE id = ?').run(env.now, A, B)
+      if (hasTopTagGroupsTable(env.db)) {
+        env.db.prepare('DELETE FROM top_tag_groups WHERE tag_id = ?').run(B)
+      }
       const sourceRevision = bumpTagRevision(env, B)
       const targetRevision = bumpTagRevision(env, A)
 

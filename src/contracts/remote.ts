@@ -133,6 +133,32 @@ export const ambiguousAliasWarningSchema = z.object({
 }).readonly();
 export type AmbiguousAliasWarning = z.infer<typeof ambiguousAliasWarningSchema>;
 
+export const tagKindSchema = z.enum(['builtin', 'custom', 'performer', 'seller', 'studio', 'series']);
+export type TagKind = z.infer<typeof tagKindSchema>;
+
+export const tagKindGroupSchema = z.enum(['all', 'performer', 'seller_studio', 'normal']);
+export type TagKindGroup = z.infer<typeof tagKindGroupSchema>;
+
+export const tagNameKindHintSchema = z.strictObject({
+  name: z.string(),
+  kind: tagKindSchema,
+}).readonly();
+export type TagNameKindHint = z.infer<typeof tagNameKindHintSchema>;
+
+export const topTagGroupSchema = z.object({
+  groupKey: z.string(),
+  type: z.enum(['kind', 'category']),
+  position: z.number(),
+  colorSlot: z.number(),
+  kindGroup: z.enum(['performer', 'seller_studio']).nullable(),
+  tagId: z.number().nullable(),
+  tagName: z.string().nullable(),
+  tagCount: z.number(),
+}).readonly();
+export type TopTagGroup = z.infer<typeof topTagGroupSchema>;
+
+export const topTagGroupListSchema = z.array(topTagGroupSchema);
+
 export const tagRelationRefSchema = z.object({
   id: z.number(),
   name: z.string(),
@@ -150,6 +176,12 @@ export const tagSummarySchema = z.object({
   revision: z.number(),
   archived: z.boolean(),
   mergedIntoId: z.number().nullable(),
+  kind: tagKindSchema.optional(),
+  isCategory: z.boolean().optional(),
+  topGroupKey: z.string().nullable().optional(),
+  topGroupColorSlot: z.number().nullable().optional(),
+  topGroupRank: z.number().nullable().optional(),
+  topGroupNames: z.array(z.string()).readonly().optional(),
   parentIds: z.array(z.number()).readonly().optional(),
   childIds: z.array(z.number()).readonly().optional(),
   parents: z.array(tagRelationRefSchema).readonly().optional(),
@@ -161,6 +193,8 @@ export type TagSummary = z.infer<typeof tagSummarySchema>;
 export const listTagsInputSchema = z.object({
   query: z.string().optional(),
   tagIds: z.array(z.number()).readonly().optional(),
+  kindGroup: tagKindGroupSchema.optional(),
+  topGroupKey: z.string().optional(),
   limit: z.number().optional(),
   includeArchived: z.boolean().optional(),
 }).readonly();
@@ -176,6 +210,11 @@ export const mediaTagChipSchema = z.object({
   id: z.number(),
   name: z.string(),
   shorthand: z.string().nullable(),
+  kind: tagKindSchema.optional(),
+  topGroupKey: z.string().nullable().optional(),
+  topGroupColorSlot: z.number().nullable().optional(),
+  topGroupRank: z.number().nullable().optional(),
+  topGroupNames: z.array(z.string()).readonly().optional(),
   activeDescendantCount: z.number().optional(),
 }).readonly();
 export type MediaTagChip = z.infer<typeof mediaTagChipSchema>;
@@ -337,6 +376,38 @@ export const tagParentInputSchema = z.object({
   expectedRevision: z.number(),
 }).readonly();
 export type TagParentInput = z.infer<typeof tagParentInputSchema>;
+
+export const updateTagKindInputSchema = z.object({
+  tagId: z.number(),
+  kind: tagKindSchema,
+  expectedRevision: z.number(),
+}).readonly();
+export type UpdateTagKindInput = z.infer<typeof updateTagKindInputSchema>;
+
+export const setTagTopGroupInputSchema = z.object({
+  tagId: z.number(),
+  pinned: z.boolean(),
+  expectedRevision: z.number(),
+}).readonly();
+export type SetTagTopGroupInput = z.infer<typeof setTagTopGroupInputSchema>;
+
+export const reorderTopTagGroupsInputSchema = z.object({
+  groupKeys: z.array(z.string()).readonly(),
+}).readonly();
+export type ReorderTopTagGroupsInput = z.infer<typeof reorderTopTagGroupsInputSchema>;
+
+export const reorderTopTagGroupsSuccessSchema = z.object({
+  ok: z.literal(true),
+  groups: z.array(topTagGroupSchema).readonly(),
+  mutationId: z.number(),
+}).readonly();
+export type ReorderTopTagGroupsSuccess = z.infer<typeof reorderTopTagGroupsSuccessSchema>;
+
+export const reorderTopTagGroupsResultSchema = z.union([
+  reorderTopTagGroupsSuccessSchema,
+  mutationErrorSchema,
+]);
+export type ReorderTopTagGroupsResult = z.infer<typeof reorderTopTagGroupsResultSchema>;
 
 export const tagRevisionInputSchema = z.object({
   tagId: z.number(),
@@ -540,6 +611,7 @@ export type StagingFileItem = z.infer<typeof stagingFileItemSchema>;
 export const ingestionTagSchema = z.object({
   tagId: z.number().optional(),
   name: z.string(),
+  kind: tagKindSchema.optional(),
 }).readonly();
 export type IngestionManifestTag = z.infer<typeof ingestionTagSchema>;
 
@@ -657,6 +729,7 @@ export const reviewIngestionInputSchema = z.object({
   mediaDate: z.string().optional(),
   tagIds: z.array(z.number()).readonly().optional(),
   newTagNames: z.array(z.string()).readonly().optional(),
+  newTagKinds: z.array(tagNameKindHintSchema).readonly().optional(),
 }).readonly();
 export type ReviewIngestionInput = z.infer<typeof reviewIngestionInputSchema>;
 
@@ -906,6 +979,7 @@ export const normalTagPreviewEntrySchema = z.object({
   matchedTagId: z.number().nullable(),
   matchedTagName: z.string().nullable(),
   matchedVia: z.enum(['name', 'alias', 'new']),
+  kind: tagKindSchema.optional(),
 }).readonly();
 export type NormalTagPreviewEntry = z.infer<typeof normalTagPreviewEntrySchema>;
 
@@ -1099,6 +1173,7 @@ export const applyMediaBackfillInputSchema = z.strictObject({
   catalogNumber: z.string().nullable().optional(),
   addTagIds: z.array(z.number()).readonly().optional(),
   addTagNames: z.array(z.string()).readonly().optional(),
+  addTagKinds: z.array(tagNameKindHintSchema).readonly().optional(),
   performerDecisions: z.array(backfillPerformerDecisionSchema).readonly().optional(),
 }).readonly();
 export type ApplyMediaBackfillInput = z.infer<typeof applyMediaBackfillInputSchema>;
@@ -1226,6 +1301,25 @@ export const MEDIA_LIBRARY_REMOTE_CONTRACT = {
     description: 'Remove a direct parent tag edge from tag_parents with optimistic revision checking.',
     param: { name: 'input', description: 'Child tag id, parent tag id, and expected child revision.', schema: tagParentInputSchema, tsType: 'TagParentInput' },
     result: { schema: tagMutationResultSchema, tsType: 'TagMutationResult' },
+  },
+  updateTagKind: {
+    description: 'Update a single tag kind (builtin/custom/performer/seller/studio/series) with optimistic revision checking.',
+    param: { name: 'input', description: 'Tag id, target kind, and expected revision.', schema: updateTagKindInputSchema, tsType: 'UpdateTagKindInput' },
+    result: { schema: tagMutationResultSchema, tsType: 'TagMutationResult' },
+  },
+  listTopTagGroups: {
+    description: 'List ordered top-level tag display groups (structural kind groups and user-pinned category parent tags).',
+    result: { schema: topTagGroupListSchema, tsType: 'TopTagGroup[]' },
+  },
+  setTagTopGroup: {
+    description: 'Pin or unpin a normal tag as a top-level display category group (updates tags.is_category and top_tag_groups).',
+    param: { name: 'input', description: 'Tag id, pinned boolean, and expected revision.', schema: setTagTopGroupInputSchema, tsType: 'SetTagTopGroupInput' },
+    result: { schema: tagMutationResultSchema, tsType: 'TagMutationResult' },
+  },
+  reorderTopTagGroups: {
+    description: 'Atomically persist the display priority order of top-level tag groups.',
+    param: { name: 'input', description: 'Ordered list of all active top-level group keys.', schema: reorderTopTagGroupsInputSchema, tsType: 'ReorderTopTagGroupsInput' },
+    result: { schema: reorderTopTagGroupsResultSchema, tsType: 'ReorderTopTagGroupsResult' },
   },
   setMediaTags: {
     description: 'Atomically add and/or remove tags on up to 200 media items by mediaId and tagId.',
