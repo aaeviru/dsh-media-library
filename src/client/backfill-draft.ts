@@ -142,6 +142,42 @@ export function createIdleBackfillDraft(
   };
 }
 
+export function createManualBackfillDraft(
+  media: Pick<
+    MediaSearchItem,
+    'mediaId' | 'revision' | 'title' | 'mediaDate' | 'catalogNumber' | 'filename' | 'relativePath'
+  >,
+  codeInput?: string,
+): ReadyBackfillDraft {
+  const fallbackCode =
+    codeInput !== undefined
+      ? codeInput
+      : (extractBackfillRouteFromMedia({
+          catalogNumber: media.catalogNumber,
+          filename: media.filename,
+          relativePath: media.relativePath,
+          title: media.title,
+        })?.parsed.code ?? '');
+  return {
+    phase: 'ready',
+    mediaId: media.mediaId,
+    codeInput: fallbackCode,
+    expectedRevision: media.revision,
+    provider: null,
+    sourceUrl: '',
+    resolvedCode: null,
+    title: media.title ?? '',
+    mediaDate: media.mediaDate ?? '',
+    catalogNumber: media.catalogNumber ?? '',
+    remoteTitle: null,
+    remoteMediaDate: null,
+    candidateTagNames: [],
+    initialTagPreviews: [],
+    pickedTagEntries: [],
+    performers: [],
+  };
+}
+
 export function createReadyBackfillDraft(
   codeInput: string,
   res: FetchBackfillMetadataResult,
@@ -348,6 +384,22 @@ export function appendCandidateTagToDraft(
     candidateTagNames: [...draft.candidateTagNames, trimmed],
     pickedTagEntries: nextPicked,
   };
+}
+
+export function appendCandidateTagsBatchToDraft(
+  draft: ReadyBackfillDraft,
+  rawCommaText: string,
+  existingMediaTags: readonly MediaTagChip[],
+): ReadyBackfillDraft {
+  const parts = rawCommaText
+    .split(/[\r\n,，、]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  let next = draft;
+  for (const part of parts) {
+    next = appendCandidateTagToDraft(next, part, existingMediaTags);
+  }
+  return next;
 }
 
 export function removeCandidateTagFromDraft(

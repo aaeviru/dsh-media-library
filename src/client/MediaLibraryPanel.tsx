@@ -204,6 +204,7 @@ export function MediaLibraryPanel({
     useState<TagManagementFocusRequest | null>(null);
   const tagMgmtFocusSeqRef = useRef(0);
   const [tagMgmtRefreshToken, setTagMgmtRefreshToken] = useState(0);
+  const [tagCatalogRefreshToken, setTagCatalogRefreshToken] = useState(0);
   const loadTagsSeqRef = useRef(0);
 
   // Action, Context Menu & File-Op Modal state
@@ -337,6 +338,7 @@ export function MediaLibraryPanel({
   }, []);
 
   const handleTagsChanged = useCallback(async () => {
+    setTagCatalogRefreshToken((n) => n + 1);
     const draft = coordinator.getDraft();
     const tasks: Promise<unknown>[] = [loadTopGroups(), loadTags(draft.tagSearchInput), executeSearch()];
     if (draft.selectedTagIds.length > 0) {
@@ -996,6 +998,8 @@ export function MediaLibraryPanel({
             t={t}
             mediaLibrary={mediaLibrary}
             degraded={Boolean(opsStatus?.degradedState.degraded)}
+            topGroups={topGroups}
+            refreshToken={tagCatalogRefreshToken}
             onCommitted={handleExternalTagsChanged}
           />
         </div>
@@ -1009,6 +1013,8 @@ export function MediaLibraryPanel({
             mediaLibrary={mediaLibrary}
             degraded={isDegraded}
             focusRequest={backfillFocusRequest}
+            topGroups={topGroups}
+            refreshToken={tagCatalogRefreshToken}
             onApplied={handleBackfillApplied}
           />
         </div>
@@ -1377,6 +1383,8 @@ export function MediaLibraryPanel({
               t={t}
               mediaLibrary={mediaLibrary}
               selectedItems={items.filter((item) => selectedMediaIds.has(item.mediaId))}
+              topGroups={topGroups}
+              refreshToken={tagCatalogRefreshToken}
               onClearSelection={() => setSelectedMediaIds(new Set())}
               onApplied={handleExternalTagsChanged}
             />
@@ -1526,28 +1534,31 @@ export function MediaLibraryPanel({
                         </td>
                         <td className={cx(css.td, css.tdNowrap)}>{renderStatusBadge(item.status)}</td>
                         <td className={cx(css.td, css.tdActions)}>
-                          <div className={css.rowTight}>
+                          <div className={css.rowActionGroup}>
                             <button
                               type="button"
                               data-testid={`open-media-btn-${item.mediaId}`}
+                              title={t('openBtn')}
                               disabled={isOpening || isRevealing}
                               onClick={() => void handleAction('open', item.mediaId)}
                               className={cx(css.btn, css.btnSm)}
                             >
-                              {t('openBtn')}
+                              {t('openShortBtn')}
                             </button>
                             <button
                               type="button"
                               data-testid={`reveal-media-btn-${item.mediaId}`}
+                              title={t('revealBtn')}
                               disabled={isOpening || isRevealing}
                               onClick={() => void handleAction('reveal', item.mediaId)}
                               className={cx(css.btn, css.btnSm)}
                             >
-                              {t('revealBtn')}
+                              {t('revealShortBtn')}
                             </button>
                             <button
                               type="button"
                               data-testid={`backfill-media-btn-${item.mediaId}`}
+                              title={t('toggleBackfillPanel')}
                               disabled={isOpening || isRevealing}
                               onClick={() => openBackfillForMedia(item.mediaId)}
                               className={cx(css.btn, css.btnSm)}
@@ -1557,6 +1568,7 @@ export function MediaLibraryPanel({
                             <button
                               type="button"
                               data-testid={`move-media-btn-${item.mediaId}`}
+                              title={t('moveBtn')}
                               disabled={isDegraded || isOpening || isRevealing || fileOpBusy}
                               onClick={() => openMoveDialog(item)}
                               className={cx(css.btn, css.btnSm)}
@@ -1566,6 +1578,7 @@ export function MediaLibraryPanel({
                             <button
                               type="button"
                               data-testid={`delete-media-btn-${item.mediaId}`}
+                              title={t('deleteBtn')}
                               disabled={isDegraded || isOpening || isRevealing || fileOpBusy}
                               onClick={() => openDeleteDialog(item)}
                               className={cx(css.btn, css.btnSm, css.btnDanger)}

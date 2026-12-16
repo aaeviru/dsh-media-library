@@ -119,6 +119,41 @@ export async function verifyBackfill({ page, mediaBtn, dshHome }) {
       { timeout: 10000 },
     );
 
+    // Verify compact single-line row action buttons with descriptive tooltips in Media Library table
+    const rowActionIds = [
+      `open-media-btn-${untaggedMediaId}`,
+      `reveal-media-btn-${untaggedMediaId}`,
+      `backfill-media-btn-${untaggedMediaId}`,
+      `move-media-btn-${untaggedMediaId}`,
+      `delete-media-btn-${untaggedMediaId}`,
+    ];
+    const rowActionExpected = [
+      /^(Open|打开)$/,
+      /^(Reveal|定位)$/,
+      /^(Backfill|补全)$/,
+      /^(Move|移动)$/,
+      /^(Delete|删除)$/,
+    ];
+    const rowActionBoxes = [];
+    for (let i = 0; i < rowActionIds.length; i++) {
+      const btnLoc = page.locator(`[data-testid="${rowActionIds[i]}"]`);
+      await btnLoc.waitFor({ timeout: 5000 });
+      const text = (await btnLoc.innerText()).trim();
+      assert.match(text, rowActionExpected[i], `Expected compact action label for ${rowActionIds[i]}, got: ${text}`);
+      const titleAttr = (await btnLoc.getAttribute('title')) ?? '';
+      assert.ok(titleAttr.trim().length > 0, `Expected non-empty title tooltip on ${rowActionIds[i]}`);
+      const box = await btnLoc.boundingBox();
+      assert.ok(box && box.height <= 36, `Expected single-line button height for ${rowActionIds[i]}, got ${JSON.stringify(box)}`);
+      rowActionBoxes.push(box);
+    }
+    const firstActionY = rowActionBoxes[0].y;
+    for (let i = 1; i < rowActionBoxes.length; i++) {
+      assert.ok(
+        Math.abs(rowActionBoxes[i].y - firstActionY) <= 2,
+        `Expected all row action buttons on one horizontal line, got ${JSON.stringify(rowActionBoxes)}`,
+      );
+    }
+
     // B2: Right-click context menu quick-jump into standalone Metadata Backfill tab
     const untaggedRowLoc = page.locator(`[data-testid="media-row-${untaggedMediaId}"]`);
     await untaggedRowLoc.click({ button: 'right' });
@@ -328,6 +363,25 @@ export async function verifyBackfill({ page, mediaBtn, dshHome }) {
     await page.locator('[data-testid="backfill-fetch-error"]').waitFor({ timeout: 10000 });
     const fetchErrText = await page.locator('[data-testid="backfill-fetch-error"]').innerText();
     assert.ok(fetchErrText.includes('not_found'), `Expected not_found category in error card, got: ${fetchErrText}`);
+
+    // Verify direct manual edit from 404 error state + TagQuickBrowser group tabs & 1-click quick pick
+    await page.locator('[data-testid="backfill-manual-edit-btn"]').waitFor({ timeout: 5000 });
+    await page.click('[data-testid="backfill-manual-edit-btn"]');
+    await page.locator('[data-testid="backfill-tag-browser-group-bar"]').waitFor({ timeout: 10000 });
+    await page.locator('[data-testid="backfill-tag-browser-group-kind:performer"]').waitFor({ timeout: 5000 });
+    await page.click('[data-testid="backfill-tag-browser-group-all"]');
+    const manualQuickPill = page
+      .locator('[data-testid^="backfill-tag-browser-quick-"]:not([disabled])')
+      .first();
+    await manualQuickPill.waitFor({ timeout: 10000 });
+    await manualQuickPill.click();
+    assert.equal(
+      await manualQuickPill.getAttribute('aria-pressed'),
+      'true',
+      'Expected 1-click quick tag pick to mark pill active in manual Backfill mode',
+    );
+    await page.click('[data-testid="backfill-cancel-btn"]');
+    await page.locator('[data-testid="backfill-manual-edit-btn"]').waitFor({ timeout: 5000 });
 
     // Issue #89 AV-WIKI Metadata Backfill E2E: auto-prefill ABP-576, AVWIKI badge/source, read-only preview, Human Review Gate, atomic commit
     const dbQueueBefore89 = new DatabaseSync(dbPath);
