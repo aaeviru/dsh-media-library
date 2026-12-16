@@ -323,6 +323,71 @@ describe('TagQuickBrowser (Issue #134)', () => {
     expect(screen.getByTestId('seq-quick-1')).toBeTruthy();
     expect(screen.queryByTestId('seq-quick-20')).toBeNull();
   });
+
+  it('filters stale dropdown candidates locally and withholds Create option while query RPC is in flight', async () => {
+    const picked: TagSummary[] = [];
+    const created: string[] = [];
+    const pendingQueryResolvers: Array<{
+      query?: string;
+      resolve: (res: { ok: true; value: ListTagsResult }) => void;
+    }> = [];
+
+    const listTags = vi.fn((input?: ListTagsInput) => {
+      if (!input?.query) {
+        return Promise.resolve({
+          ok: true as const,
+          value: { tags: SAMPLE_TAGS, ambiguousAliases: [] },
+        });
+      }
+      return new Promise<{ ok: true; value: ListTagsResult }>((resolve) => {
+        pendingQueryResolvers.push({ query: input.query, resolve });
+      });
+    });
+
+    render(
+      <TagQuickBrowser
+        t={tEn}
+        mediaLibrary={{ listTags }}
+        topGroups={SAMPLE_TOP_GROUPS}
+        onPickTag={(tag) => picked.push(tag)}
+        onCreateTag={(name) => created.push(name)}
+        placeholder="Search tag..."
+        noMatchText="No matches"
+        testIdPrefix="inflight"
+      />,
+    );
+
+    // Wait for initial unfiltered candidates to load
+    await screen.findByTestId('inflight-quick-1');
+
+    const input = screen.getByTestId('inflight-input');
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'Action' } });
+
+    // While listTags({ query: 'Action' }) is still pending:
+    // stale non-matching tag #1 MUST NOT remain at index 0, and Action (#11) is immediately active.
+    expect(screen.queryByTestId('inflight-option-1')).toBeNull();
+    expect(screen.getByTestId('inflight-option-11').getAttribute('data-active')).toBe('true');
+    expect(screen.queryByTestId('inflight-create')).toBeNull();
+
+    // Pressing Enter immediately selects Action (#11), never stale tag #1
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(picked.map((tag) => tag.id)).toEqual([11]);
+    expect(created).toEqual([]);
+
+    // Typing a brand-new tag name withholds the Create option until the query RPC settles
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'BrandNewInflight' } });
+    expect(screen.queryByTestId('inflight-create')).toBeNull();
+
+    const brandNewReq = pendingQueryResolvers.find((r) => r.query === 'BrandNewInflight');
+    expect(brandNewReq).toBeTruthy();
+    brandNewReq!.resolve({ ok: true, value: { tags: [], ambiguousAliases: [] } });
+
+    const createBtn = await screen.findByTestId('inflight-create');
+    fireEvent.click(createBtn);
+    expect(created).toEqual(['BrandNewInflight']);
+  });
 });
 
 describe('MetadataBackfillPanel manual edit & TagQuickBrowser (Issue #134)', () => {

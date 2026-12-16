@@ -85,7 +85,10 @@ export function TagQuickBrowser({
   const [internalQuery, setInternalQuery] = useState('');
   const [internalTopGroups, setInternalTopGroups] = useState<readonly TopTagGroup[]>([]);
   const [activeGroupKey, setActiveGroupKey] = useState<string>('all');
-  const [dropdownCandidates, setDropdownCandidates] = useState<readonly TagSummary[]>([]);
+  const [dropdownState, setDropdownState] = useState<{
+    query: string;
+    tags: readonly TagSummary[];
+  }>({ query: '', tags: [] });
   const [quickTags, setQuickTags] = useState<readonly TagSummary[]>([]);
 
   const topGroupsReqSeqRef = useRef(0);
@@ -147,14 +150,24 @@ export function TagQuickBrowser({
         if (!active || reqSeq !== dropdownReqSeqRef.current) return;
         if (res.ok) {
           const activeTags = res.value.tags.filter((tag) => !tag.archived);
-          setDropdownCandidates(activeTags);
+          setDropdownState({ query: trimmedQuery, tags: activeTags });
           if (shareQuick && quickSeq === quickReqSeqRef.current) {
             setQuickTags(activeTags);
           }
+        } else {
+          setDropdownState((prev) => ({
+            query: trimmedQuery,
+            tags: prev.query === trimmedQuery ? prev.tags : [],
+          }));
         }
       })
       .catch(() => {
+        if (!active || reqSeq !== dropdownReqSeqRef.current) return;
         // Non-fatal dropdown candidate load failure
+        setDropdownState((prev) => ({
+          query: trimmedQuery,
+          tags: prev.query === trimmedQuery ? prev.tags : [],
+        }));
       });
 
     return () => {
@@ -186,6 +199,17 @@ export function TagQuickBrowser({
       active = false;
     };
   }, [mediaLibrary, activeGroupKey, refreshToken]);
+
+  const dropdownQuerySettled = dropdownState.query === trimmedQuery;
+  const dropdownCandidates = useMemo(() => {
+    if (dropdownQuerySettled || !trimmedQuery) return dropdownState.tags;
+    const norm = normalizeTagName(trimmedQuery);
+    return dropdownState.tags.filter(
+      (tag) =>
+        normalizeTagName(tag.name).includes(norm) ||
+        tag.aliases.some((alias) => normalizeTagName(alias).includes(norm)),
+    );
+  }, [dropdownQuerySettled, dropdownState.tags, trimmedQuery]);
 
   const hasExactMatch = useMemo(() => {
     if (!trimmedQuery) return true;
@@ -232,7 +256,9 @@ export function TagQuickBrowser({
         (onSelectDropdownTag ?? onPickTag)(tag);
       }}
       getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
-      showCreateOption={Boolean(onCreateTag && trimmedQuery && !hasExactMatch)}
+      showCreateOption={Boolean(
+        onCreateTag && trimmedQuery && dropdownQuerySettled && !hasExactMatch,
+      )}
       createOptionText={resolvedCreateText}
       onCreateTag={
         onCreateTag
