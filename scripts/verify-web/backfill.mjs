@@ -371,7 +371,7 @@ export async function verifyBackfill({ page, mediaBtn, dshHome }) {
     await page.locator('[data-testid="backfill-tag-browser-group-kind:performer"]').waitFor({ timeout: 5000 });
     await page.click('[data-testid="backfill-tag-browser-group-all"]');
     const manualQuickPill = page
-      .locator('[data-testid^="backfill-tag-browser-quick-"]:not([disabled])')
+      .locator('button[data-testid^="backfill-tag-browser-quick-"]:not([disabled])')
       .first();
     await manualQuickPill.waitFor({ timeout: 10000 });
     await manualQuickPill.click();
