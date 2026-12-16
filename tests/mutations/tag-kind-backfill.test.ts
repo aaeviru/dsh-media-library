@@ -280,5 +280,63 @@ describe('M5-C (#127) previewable bulk tags.kind backfill', () => {
     if (!archivedParentRes.ok) {
       assert.equal(archivedParentRes.code, 'TAG_ARCHIVED')
     }
+
+    // Applying with includeNonCustom: true updates explicitly previewed non-custom descendants
+    const nonCustomPreview = previewBulkTagKindBackfill(s.db, {
+      source: 'parent_descendants',
+      parentTagId: legacyParent,
+      targetKind: 'seller',
+      includeNonCustom: true,
+    })
+    assert.equal(nonCustomPreview.ok, true)
+    if (!nonCustomPreview.ok) return
+    assert.deepEqual(
+      nonCustomPreview.changes.map((c) => c.tagId).sort((a, b) => a - b),
+      [existingPerformer, grandChild].sort((a, b) => a - b),
+    )
+
+    // Archiving one previewed tag before apply aborts with TAG_ARCHIVED and rolls back atomically
+    const grandRev = (s.db.prepare('SELECT revision FROM tags WHERE id = ?').get(grandChild) as { revision: number }).revision
+    assert.equal(archiveTag(s.db, { tagId: grandChild, expectedRevision: grandRev }).ok, true)
+    const archivedApply = applyBulkTagKindBackfill(s.db, {
+      source: 'parent_descendants',
+      parentTagId: legacyParent,
+      targetKind: 'seller',
+      includeNonCustom: true,
+      confirmedTagIds: nonCustomPreview.changes.map((c) => c.tagId),
+      expectedPriorKinds: nonCustomPreview.changes.map((c) => ({ tagId: c.tagId, currentKind: c.currentKind })),
+    })
+    assert.equal(archivedApply.ok, false)
+    if (!archivedApply.ok) {
+      assert.equal(archivedApply.code, 'TAG_ARCHIVED')
+    }
+    assert.equal(
+      (s.db.prepare('SELECT kind FROM tags WHERE id = ?').get(existingPerformer) as { kind: string }).kind,
+      'performer',
+    )
+
+    // Re-preview after archive leaves only existingPerformer; applying updates it to seller
+    const nonCustomFresh = previewBulkTagKindBackfill(s.db, {
+      source: 'parent_descendants',
+      parentTagId: legacyParent,
+      targetKind: 'seller',
+      includeNonCustom: true,
+    })
+    assert.equal(nonCustomFresh.ok, true)
+    if (!nonCustomFresh.ok) return
+    assert.deepEqual(nonCustomFresh.changes.map((c) => c.tagId), [existingPerformer])
+    const nonCustomApply = applyBulkTagKindBackfill(s.db, {
+      source: 'parent_descendants',
+      parentTagId: legacyParent,
+      targetKind: 'seller',
+      includeNonCustom: true,
+      confirmedTagIds: [existingPerformer],
+      expectedPriorKinds: [{ tagId: existingPerformer, currentKind: 'performer' }],
+    })
+    assert.equal(nonCustomApply.ok, true)
+    assert.equal(
+      (s.db.prepare('SELECT kind FROM tags WHERE id = ?').get(existingPerformer) as { kind: string }).kind,
+      'seller',
+    )
   })
 })

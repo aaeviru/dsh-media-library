@@ -198,4 +198,74 @@ describe('TagManagementPanel Bulk tags.kind Backfill UI (M5-C #127 B3)', () => {
     expect(confirmBtn.disabled).toBe(true);
     expect(applyBulkTagKindBackfill).not.toHaveBeenCalled();
   });
+
+  it('resets selected parent on text edit, displays previewed parent name, and clears stale preview on refreshToken change', async () => {
+    const legacyParent = makeTag({ id: 50, name: 'LegacySellers', activeDescendantCount: 1 });
+    const listTags = vi.fn(async () => ({
+      ok: true as const,
+      value: { tags: [legacyParent], ambiguousAliases: [] },
+    }));
+    const listTopTagGroups = vi.fn(async () => ({ ok: true as const, value: DEFAULT_GROUPS }));
+    const previewBulkTagKindBackfill = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        ok: true as const,
+        source: 'parent_descendants' as const,
+        targetKind: 'seller' as const,
+        parentTagId: 50,
+        parentTagName: 'LegacySellers',
+        includeNonCustom: false,
+        changes: [
+          {
+            tagId: 51,
+            name: 'SellerA',
+            currentKind: 'custom' as const,
+            targetKind: 'seller' as const,
+            revision: 1,
+            isPinnedTopGroup: false,
+          },
+        ],
+        alreadyMatchingCount: 0,
+        skippedNonCustomCount: 0,
+        skippedArchivedCount: 0,
+      },
+    }));
+
+    const mediaLibrary = {
+      listTags,
+      listTopTagGroups,
+      previewBulkTagKindBackfill,
+    } as unknown as MediaLibraryNamespace;
+
+    const { rerender } = render(
+      <TagManagementPanel t={t} mediaLibrary={mediaLibrary} onChanged={vi.fn()} refreshToken={0} />,
+    );
+
+    fireEvent.click(await screen.findByTestId('tagmgmt-bulk-backfill-toggle'));
+    fireEvent.click(screen.getByTestId('bulk-backfill-mode-parent_descendants'));
+    const parentInput = await screen.findByTestId('bulk-backfill-parent-input');
+    fireEvent.focus(parentInput);
+    fireEvent.click(await screen.findByTestId('bulk-backfill-parent-option-50'));
+
+    const previewBtn = screen.getByTestId('bulk-backfill-preview-btn') as HTMLButtonElement;
+    expect(previewBtn.disabled).toBe(false);
+
+    // Editing text without selecting an option clears bulkParentId and disables Preview
+    fireEvent.change(parentInput, { target: { value: 'DifferentParent' } });
+    expect(previewBtn.disabled).toBe(true);
+
+    // Re-select LegacySellers and run preview -> parentTagName is displayed
+    fireEvent.change(parentInput, { target: { value: 'LegacySellers' } });
+    fireEvent.click(await screen.findByTestId('bulk-backfill-parent-option-50'));
+    fireEvent.click(previewBtn);
+    expect((await screen.findByTestId('bulk-backfill-preview-parent')).textContent).toContain('LegacySellers');
+
+    // External refreshToken increment invalidates stale preview
+    rerender(
+      <TagManagementPanel t={t} mediaLibrary={mediaLibrary} onChanged={vi.fn()} refreshToken={1} />,
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId('bulk-backfill-preview')).toBeNull();
+    });
+  });
 });

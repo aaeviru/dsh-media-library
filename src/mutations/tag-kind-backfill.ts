@@ -131,16 +131,10 @@ function normalizeAndValidateSourceInput(input: PreviewBulkTagKindBackfillInput)
   }
 }
 
-interface ComputedBackfillPlan {
-  readonly preview: BulkTagKindBackfillPreviewSuccess
-  readonly candidateKindById: Map<number, TagKind>
-  readonly candidateArchivedIds: Set<number>
-}
-
 function computeBulkTagKindBackfillPlan(
   db: DatabaseSync,
   input: PreviewBulkTagKindBackfillInput,
-): ComputedBackfillPlan {
+): BulkTagKindBackfillPreviewSuccess {
   const { source, targetKind, includeNonCustom } = normalizeAndValidateSourceInput(input)
   const hasArchivedAt = hasArchivedAtColumn(db)
 
@@ -182,19 +176,15 @@ function computeBulkTagKindBackfillPlan(
   let skippedNonCustomCount = 0
   let skippedArchivedCount = extraArchivedDescendants
   const changes: BulkTagKindBackfillChangeItem[] = []
-  const candidateKindById = new Map<number, TagKind>()
-  const candidateArchivedIds = new Set<number>()
 
   for (const row of tagRows) {
     const id = Number(row.id)
     const currentKind = (
       VALID_TAG_KINDS.has(String(row.kind) as TagKind) ? String(row.kind) : 'custom'
     ) as TagKind
-    candidateKindById.set(id, currentKind)
 
     if (row.archived_at !== null) {
       skippedArchivedCount += 1
-      candidateArchivedIds.add(id)
       continue
     }
     if (currentKind === targetKind) {
@@ -223,20 +213,16 @@ function computeBulkTagKindBackfillPlan(
   )
 
   return {
-    preview: {
-      ok: true,
-      source,
-      targetKind,
-      parentTagId,
-      parentTagName,
-      includeNonCustom,
-      changes,
-      alreadyMatchingCount,
-      skippedNonCustomCount,
-      skippedArchivedCount,
-    },
-    candidateKindById,
-    candidateArchivedIds,
+    ok: true,
+    source,
+    targetKind,
+    parentTagId,
+    parentTagName,
+    includeNonCustom,
+    changes,
+    alreadyMatchingCount,
+    skippedNonCustomCount,
+    skippedArchivedCount,
   }
 }
 
@@ -249,7 +235,7 @@ export function previewBulkTagKindBackfill(
   input: PreviewBulkTagKindBackfillInput,
 ): BulkTagKindBackfillPreviewResult {
   try {
-    return computeBulkTagKindBackfillPlan(db, input).preview
+    return computeBulkTagKindBackfillPlan(db, input)
   } catch (error) {
     return toMutationError(error)
   }
@@ -335,24 +321,24 @@ export function applyBulkTagKindBackfill(
   try {
     const { confirmedSet, expectedPriorKindById } = parseApplyGuards(input)
     const precheck = computeBulkTagKindBackfillPlan(db, input)
-    assertExpectedPriorKinds(db, expectedPriorKindById, precheck.preview.targetKind)
+    assertExpectedPriorKinds(db, expectedPriorKindById, precheck.targetKind)
 
     const precheckScoped = confirmedSet
-      ? precheck.preview.changes.filter((c) => confirmedSet.has(c.tagId))
-      : precheck.preview.changes
+      ? precheck.changes.filter((c) => confirmedSet.has(c.tagId))
+      : precheck.changes
 
     // B4 idempotency: when 0 tags need updating, avoid opening a write transaction or writing a no-op log.
     if (precheckScoped.length === 0) {
       return {
         ok: true,
-        source: precheck.preview.source,
-        targetKind: precheck.preview.targetKind,
-        parentTagId: precheck.preview.parentTagId,
+        source: precheck.source,
+        targetKind: precheck.targetKind,
+        parentTagId: precheck.parentTagId,
         updatedCount: 0,
         updatedTagIds: [],
-        alreadyMatchingCount: precheck.preview.alreadyMatchingCount,
-        skippedNonCustomCount: precheck.preview.skippedNonCustomCount,
-        skippedArchivedCount: precheck.preview.skippedArchivedCount,
+        alreadyMatchingCount: precheck.alreadyMatchingCount,
+        skippedNonCustomCount: precheck.skippedNonCustomCount,
+        skippedArchivedCount: precheck.skippedArchivedCount,
         unpinnedTopGroupCount: 0,
         mutationId: null,
       }
@@ -363,11 +349,11 @@ export function applyBulkTagKindBackfill(
       'tag.bulk_backfill_kind',
       (env) => {
         const livePlan = computeBulkTagKindBackfillPlan(env.db, input)
-        assertExpectedPriorKinds(env.db, expectedPriorKindById, livePlan.preview.targetKind)
+        assertExpectedPriorKinds(env.db, expectedPriorKindById, livePlan.targetKind)
 
         const scopedChanges = confirmedSet
-          ? livePlan.preview.changes.filter((c) => confirmedSet.has(c.tagId))
-          : livePlan.preview.changes
+          ? livePlan.changes.filter((c) => confirmedSet.has(c.tagId))
+          : livePlan.changes
 
         const hasTopGroups = hasTopTagGroupsTable(env.db)
         const updateKindStmt = env.db.prepare('UPDATE tags SET kind = ?, is_category = 0 WHERE id = ?')
@@ -387,7 +373,7 @@ export function applyBulkTagKindBackfill(
         }> = []
 
         for (const change of scopedChanges) {
-          updateKindStmt.run(livePlan.preview.targetKind, change.tagId)
+          updateKindStmt.run(livePlan.targetKind, change.tagId)
           let unpinned = false
           if (deleteTopGroupStmt && change.isPinnedTopGroup) {
             const del = deleteTopGroupStmt.run(change.tagId)
@@ -402,7 +388,7 @@ export function applyBulkTagKindBackfill(
             tagId: change.tagId,
             name: change.name,
             fromKind: change.currentKind,
-            toKind: livePlan.preview.targetKind,
+            toKind: livePlan.targetKind,
             revision,
             unpinnedTopGroup: unpinned,
           })
@@ -410,24 +396,24 @@ export function applyBulkTagKindBackfill(
 
         return {
           payload: {
-            source: livePlan.preview.source,
-            parentTagId: livePlan.preview.parentTagId,
-            parentTagName: livePlan.preview.parentTagName,
-            targetKind: livePlan.preview.targetKind,
-            includeNonCustom: livePlan.preview.includeNonCustom,
+            source: livePlan.source,
+            parentTagId: livePlan.parentTagId,
+            parentTagName: livePlan.parentTagName,
+            targetKind: livePlan.targetKind,
+            includeNonCustom: livePlan.includeNonCustom,
             updatedCount: updatedTagIds.length,
             unpinnedTopGroupCount,
             changes: auditChanges,
           },
           result: {
-            source: livePlan.preview.source,
-            targetKind: livePlan.preview.targetKind,
-            parentTagId: livePlan.preview.parentTagId,
+            source: livePlan.source,
+            targetKind: livePlan.targetKind,
+            parentTagId: livePlan.parentTagId,
             updatedCount: updatedTagIds.length,
             updatedTagIds,
-            alreadyMatchingCount: livePlan.preview.alreadyMatchingCount,
-            skippedNonCustomCount: livePlan.preview.skippedNonCustomCount,
-            skippedArchivedCount: livePlan.preview.skippedArchivedCount,
+            alreadyMatchingCount: livePlan.alreadyMatchingCount,
+            skippedNonCustomCount: livePlan.skippedNonCustomCount,
+            skippedArchivedCount: livePlan.skippedArchivedCount,
             unpinnedTopGroupCount,
           },
         }

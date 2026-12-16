@@ -186,7 +186,7 @@ export const en = {
   tagMgmtBulkPreserveNotice:
     'Legacy parent tag and all tag_parents edges stay intact. Applying updates tags.kind only.',
   tagMgmtBulkPinnedUnpinBadge: 'will unpin from top bar',
-  tagMgmtBulkEmptyPreview: 'No pending changes. All matching tags already have the target kind.',
+  tagMgmtBulkEmptyPreview: 'No pending tag updates for the current selection.',
   tagMgmtBulkDone: 'Updated {count} tag(s) to {kind}.',
   tagMgmtBulkNoopDone: 'No tags needed updating (already matching).',
   errRevisionConflict: 'Changed elsewhere; the list was reloaded, please retry.',
@@ -590,7 +590,7 @@ export const zh: Record<keyof typeof en, string> = {
   tagMgmtBulkPreserveNotice:
     '原父标签与所有 tag_parents 父子关系边保持不变，仅更新受影响标签的 tags.kind。',
   tagMgmtBulkPinnedUnpinBadge: '将取消顶层置顶',
-  tagMgmtBulkEmptyPreview: '没有待更新的标签，当前范围内标签均已符合目标分类。',
+  tagMgmtBulkEmptyPreview: '当前条件下没有待更新的标签。',
   tagMgmtBulkDone: '已将 {count} 个标签更新为 {kind}。',
   tagMgmtBulkNoopDone: '没有需要更新的标签（均已符合目标分类）。',
   errRevisionConflict: '数据已在别处变更，列表已刷新，请重试。',

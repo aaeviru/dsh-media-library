@@ -108,6 +108,12 @@ export function TagManagementPanel({
   const [bulkTargetKind, setBulkTargetKind] = useState<BulkTagKindBackfillTargetKind>('performer');
   const [bulkIncludeNonCustom, setBulkIncludeNonCustom] = useState(false);
   const [bulkPreview, setBulkPreview] = useState<BulkTagKindBackfillPreviewSuccess | null>(null);
+  const bulkPreviewSeqRef = useRef(0);
+
+  const invalidateBulkPreview = useCallback(() => {
+    bulkPreviewSeqRef.current += 1;
+    setBulkPreview(null);
+  }, []);
 
   const selectedInPage = tags.find((tag) => tag.id === selectedId) ?? null;
   const selected = selectedInPage ?? (detachedSelected?.id === selectedId ? detachedSelected : null);
@@ -168,8 +174,9 @@ export function TagManagementPanel({
   useEffect(() => {
     if (prevRefreshTokenRef.current === refreshToken) return;
     prevRefreshTokenRef.current = refreshToken;
+    invalidateBulkPreview();
     void reload();
-  }, [refreshToken, reload]);
+  }, [refreshToken, reload, invalidateBulkPreview]);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -303,7 +310,7 @@ export function TagManagementPanel({
     return () => {
       cancelled = true;
     };
-  }, [mediaLibrary, bulkOpen, bulkSource, bulkParentQuery, bulkParentId]);
+  }, [mediaLibrary, bulkOpen, bulkSource, bulkParentQuery, bulkParentId, refreshToken, tags]);
 
   /** Run one Host write; surfaces structured errors and refreshes on conflict. */
   const run = useCallback(
@@ -326,6 +333,7 @@ export function TagManagementPanel({
         }
         const value = res.value;
         if (value.ok) {
+          invalidateBulkPreview();
           setMessage(successMessage);
           after?.(value as unknown as Record<string, unknown>);
           await Promise.resolve(onChanged());
@@ -339,7 +347,7 @@ export function TagManagementPanel({
         setBusy(false);
       }
     },
-    [onChanged, reload, t],
+    [onChanged, reload, t, invalidateBulkPreview],
   );
 
   const handleCreate = () =>
@@ -509,6 +517,7 @@ export function TagManagementPanel({
 
   const handleBulkBackfillPreview = async () => {
     if (bulkSource === 'parent_descendants' && bulkParentId === null) return;
+    const reqSeq = ++bulkPreviewSeqRef.current;
     setBusy(true);
     setMessage(null);
     setError(null);
@@ -520,10 +529,12 @@ export function TagManagementPanel({
         targetKind: bulkSource === 'performer_aliases' ? 'performer' : bulkTargetKind,
         includeNonCustom: bulkIncludeNonCustom,
       });
+      if (reqSeq !== bulkPreviewSeqRef.current) return;
       if (!res.ok) setError(res.error.message || t('rpcError'));
       else if (res.value.ok) setBulkPreview(res.value);
       else setError(describeMutationError(t, res.value));
     } catch (err) {
+      if (reqSeq !== bulkPreviewSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
@@ -551,13 +562,17 @@ export function TagManagementPanel({
         setError(res.error.message || t('rpcError'));
       } else if (!res.value.ok) {
         setError(describeMutationError(t, res.value));
-        if (res.value.code === 'REVISION_CONFLICT') {
-          setBulkPreview(null);
+        if (
+          res.value.code === 'REVISION_CONFLICT' ||
+          res.value.code === 'TAG_ARCHIVED' ||
+          res.value.code === 'TAG_NOT_FOUND'
+        ) {
+          invalidateBulkPreview();
           await reload();
         }
       } else {
         const applied = res.value;
-        setBulkPreview(null);
+        invalidateBulkPreview();
         setMessage(
           applied.updatedCount > 0
             ? t('tagMgmtBulkDone')
@@ -611,9 +626,10 @@ export function TagManagementPanel({
           type="button"
           data-testid="tagmgmt-bulk-backfill-toggle"
           aria-expanded={bulkOpen}
+          disabled={busy}
           onClick={() => {
             setBulkOpen((prev) => !prev);
-            setBulkPreview(null);
+            invalidateBulkPreview();
           }}
           className={cx(css.btn, css.btnSm, bulkOpen && css.btnPrimary)}
         >
@@ -631,10 +647,11 @@ export function TagManagementPanel({
               type="button"
               data-testid="bulk-backfill-mode-performer_aliases"
               aria-pressed={bulkSource === 'performer_aliases'}
+              disabled={busy}
               onClick={() => {
                 setBulkSource('performer_aliases');
                 setBulkTargetKind('performer');
-                setBulkPreview(null);
+                invalidateBulkPreview();
               }}
               className={cx(css.sortSegBtn, bulkSource === 'performer_aliases' && css.sortSegBtnActive)}
             >
@@ -644,9 +661,10 @@ export function TagManagementPanel({
               type="button"
               data-testid="bulk-backfill-mode-parent_descendants"
               aria-pressed={bulkSource === 'parent_descendants'}
+              disabled={busy}
               onClick={() => {
                 setBulkSource('parent_descendants');
-                setBulkPreview(null);
+                invalidateBulkPreview();
               }}
               className={cx(css.sortSegBtn, bulkSource === 'parent_descendants' && css.sortSegBtnActive)}
             >
@@ -661,17 +679,15 @@ export function TagManagementPanel({
                   query={bulkParentQuery}
                   onQueryChange={(next) => {
                     setBulkParentQuery(next);
-                    setBulkPreview(null);
-                    if (!next.trim()) {
-                      setBulkParentId(null);
-                    }
+                    setBulkParentId(null);
+                    invalidateBulkPreview();
                   }}
                   candidates={bulkParentCandidates}
                   selectedTagId={bulkParentId}
                   onSelectTag={(tag) => {
                     setBulkParentId(tag.id);
                     setBulkParentQuery(tag.name);
-                    setBulkPreview(null);
+                    invalidateBulkPreview();
                   }}
                   getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
                   placeholder={t('tagMgmtBulkParentPlaceholder')}
@@ -695,7 +711,7 @@ export function TagManagementPanel({
                       disabled={busy}
                       onClick={() => {
                         setBulkTargetKind(kind);
-                        setBulkPreview(null);
+                        invalidateBulkPreview();
                       }}
                       className={cx(css.sortSegBtn, bulkTargetKind === kind && css.sortSegBtnActive)}
                     >
@@ -716,7 +732,7 @@ export function TagManagementPanel({
                 disabled={busy}
                 onChange={(e) => {
                   setBulkIncludeNonCustom(e.target.checked);
-                  setBulkPreview(null);
+                  invalidateBulkPreview();
                 }}
               />
               {t('tagMgmtBulkIncludeNonCustom')}
@@ -734,6 +750,11 @@ export function TagManagementPanel({
 
           {bulkPreview ? (
             <div data-testid="bulk-backfill-preview" className={cx(css.stackSm, css.dividerTop)}>
+              {bulkPreview.parentTagName ? (
+                <div data-testid="bulk-backfill-preview-parent" className={css.mutedSm}>
+                  {t('tagMgmtBulkParentLabel')}: <strong>{bulkPreview.parentTagName}</strong>
+                </div>
+              ) : null}
               <div className={css.rowTight}>
                 <span>
                   {t('tagMgmtBulkPendingSummary')}:{' '}
@@ -803,7 +824,7 @@ export function TagManagementPanel({
                   type="button"
                   data-testid="bulk-backfill-cancel-btn"
                   disabled={busy}
-                  onClick={() => setBulkPreview(null)}
+                  onClick={() => invalidateBulkPreview()}
                   className={css.btn}
                 >
                   {t('tagMgmtBulkCancelBtn')}
