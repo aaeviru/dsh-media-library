@@ -1,5 +1,5 @@
 import { extractBackfillRouteFromMedia } from '../domain/catalog-codes.ts';
-import { normalizeTagName } from '../domain/normalize.ts';
+import { normalizePerformerName, normalizeTagName } from '../domain/normalize.ts';
 import type {
   ApplyMediaBackfillInput,
   BackfillPerformerDecision,
@@ -101,6 +101,7 @@ export type BackfillDraftState =
       readonly initialTagPreviews: readonly NormalTagPreviewEntry[];
       readonly pickedTagEntries: readonly NormalTagPreviewEntry[];
       readonly performers: readonly BackfillPerformerDraft[];
+      readonly discardedRemoteActresses?: readonly string[] | undefined;
     };
 
 export type ReadyBackfillDraft = Extract<BackfillDraftState, { readonly phase: 'ready' }>;
@@ -148,6 +149,7 @@ export function createManualBackfillDraft(
     'mediaId' | 'revision' | 'title' | 'mediaDate' | 'catalogNumber' | 'filename' | 'relativePath'
   >,
   codeInput?: string,
+  discardedRemoteActresses?: readonly string[],
 ): ReadyBackfillDraft {
   const fallbackCode =
     codeInput !== undefined
@@ -175,6 +177,9 @@ export function createManualBackfillDraft(
     initialTagPreviews: [],
     pickedTagEntries: [],
     performers: [],
+    ...(discardedRemoteActresses && discardedRemoteActresses.length > 0
+      ? { discardedRemoteActresses: [...discardedRemoteActresses] }
+      : {}),
   };
 }
 
@@ -484,6 +489,20 @@ export function buildApplyBackfillInput(
     } else if (performer.status === 'skipped') {
       performerDecisions.push({
         rawName: performer.rawName,
+        mode: 'skip',
+      });
+    }
+  }
+
+  if (performerDecisions.length === 0 && draft.discardedRemoteActresses && draft.discardedRemoteActresses.length > 0) {
+    const seenSkipped = new Set<string>();
+    for (const rawName of draft.discardedRemoteActresses) {
+      const trimmed = rawName.trim();
+      const norm = normalizePerformerName(trimmed);
+      if (!trimmed || !norm || seenSkipped.has(norm)) continue;
+      seenSkipped.add(norm);
+      performerDecisions.push({
+        rawName: trimmed,
         mode: 'skip',
       });
     }

@@ -695,6 +695,156 @@ describe('BatchTagBar & MediaLibraryPanel compact row actions (Issue #134)', () 
         addTagIds: [1],
       }),
     );
+
+    // Clicking a quick pill must NOT pollute batch-tag-input or collapse sibling quick pills
+    expect((screen.getByTestId('batch-tag-input') as HTMLInputElement).value).toBe('');
+    const secondQuick = await screen.findByTestId('batch-quick-tag-11');
+    expect(secondQuick).toBeTruthy();
+    fireEvent.click(secondQuick);
+    await waitFor(() => expect(setMediaTags).toHaveBeenCalledTimes(2));
+    expect(setMediaTags).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        mediaIds: ['901'],
+        addTagIds: [11],
+      }),
+    );
+  });
+
+  it('MetadataBackfillPanel clears batchTagsInput/tagPickerQuery on focusRequest switch and emits skip decisions for cancelled remote performers on manual edit', async () => {
+    const mediaTwo: MediaSearchItem = {
+      ...SAMPLE_MEDIA_ITEM,
+      mediaId: '902',
+      filename: 'FC2-PPV-8888888.mp4',
+      title: 'Second Media',
+      catalogNumber: 'FC2-PPV-8888888',
+      revision: 3,
+      tags: [],
+    };
+    const applyMediaBackfill = vi.fn(async (input: ApplyMediaBackfillInput) => ({
+      ok: true as const,
+      value: {
+        ok: true as const,
+        mutationId: 5,
+        mediaId: input.mediaId,
+        revision: input.expectedRevision + 1,
+        addedTagCount: (input.addTagIds?.length ?? 0) + (input.addTagNames?.length ?? 0),
+        createdTagCount: 0,
+        savedRuleCount: 0,
+        media: { ...mediaTwo, revision: input.expectedRevision + 1 },
+      },
+    }));
+    const fetchBackfillMetadata = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        ok: true as const,
+        media: mediaTwo,
+        provider: 'FC2CMADB' as const,
+        sourceUrl: 'https://fc2cmadb.com/articles/8888888',
+        resolvedCode: 'FC2-PPV-8888888',
+        category: 'ok' as const,
+        reason: '',
+        remote: {
+          title: 'Wrong Remote Match',
+          writer: 'WrongSeller',
+          mediaDate: '2026-01-01',
+          actresses: ['WrongActress'],
+          candidateTags: [],
+        },
+        suggested: {
+          title: 'Wrong Remote Match',
+          catalogNumber: 'FC2-PPV-8888888',
+          mediaDate: '2026-01-01',
+        },
+        candidateTagPreviews: [],
+        performers: {
+          autoMatched: [],
+          pending: [
+            {
+              rawName: 'WrongActress',
+              normalizedName: 'wrongactress',
+              reason: 'no_match' as const,
+              candidateTags: [],
+            },
+          ],
+        },
+      },
+    }));
+    const ns = {
+      searchMedia: vi.fn(async () => ({
+        ok: true as const,
+        value: { items: [SAMPLE_MEDIA_ITEM, mediaTwo], nextCursor: null, totalMatching: 2, elapsedMs: 1 },
+      })),
+      getMedia: vi.fn(async (input: { mediaId: string }) => ({
+        ok: true as const,
+        value: input.mediaId === '902' ? mediaTwo : SAMPLE_MEDIA_ITEM,
+      })),
+      listTopTagGroups: vi.fn(async () => ({ ok: true as const, value: SAMPLE_TOP_GROUPS })),
+      listTags: vi.fn(async (input?: ListTagsInput) => ({
+        ok: true as const,
+        value: { tags: filterTagsByInput(input), ambiguousAliases: [] },
+      })),
+      previewTagNames: vi.fn(async () => ({ ok: true as const, value: [] })),
+      fetchBackfillMetadata,
+      applyMediaBackfill,
+    } as unknown as MediaLibraryNamespace;
+
+    const { rerender } = render(
+      <MetadataBackfillPanel
+        t={tEn}
+        mediaLibrary={ns}
+        degraded={false}
+        topGroups={SAMPLE_TOP_GROUPS}
+        focusRequest={{ mediaId: '901', seq: 1 }}
+        onApplied={vi.fn()}
+      />,
+    );
+
+    // Enter unsaved batch text & picker query on Media 901
+    fireEvent.click(await screen.findByTestId('backfill-manual-edit-btn'));
+    fireEvent.change(await screen.findByTestId('backfill-tags-batch-input'), {
+      target: { value: 'UnsentTagA, UnsentTagB' },
+    });
+    fireEvent.change(screen.getByTestId('backfill-tag-picker-input'), {
+      target: { value: 'Alice' },
+    });
+
+    // Switch via focusRequest to Media 902 -> both inputs must reset to empty
+    rerender(
+      <MetadataBackfillPanel
+        t={tEn}
+        mediaLibrary={ns}
+        degraded={false}
+        topGroups={SAMPLE_TOP_GROUPS}
+        focusRequest={{ mediaId: '902', seq: 2 }}
+        onApplied={vi.fn()}
+      />,
+    );
+
+    // Fetch remote metadata with pending actress -> Cancel -> Edit Manually -> Apply
+    await waitFor(() => {
+      expect((screen.getByTestId('backfill-code-input') as HTMLInputElement).value).toBe('FC2-PPV-8888888');
+    });
+    fireEvent.click(screen.getByTestId('backfill-fetch-btn'));
+    await screen.findByTestId('backfill-cancel-btn');
+    fireEvent.click(screen.getByTestId('backfill-cancel-btn'));
+
+    fireEvent.click(await screen.findByTestId('backfill-manual-edit-btn'));
+    expect((await screen.findByTestId('backfill-tags-batch-input') as HTMLInputElement).value).toBe('');
+    expect((screen.getByTestId('backfill-tag-picker-input') as HTMLInputElement).value).toBe('');
+
+    fireEvent.click(await screen.findByTestId('backfill-tag-browser-quick-11'));
+    fireEvent.click(screen.getByTestId('backfill-apply-btn'));
+
+    await waitFor(() => expect(applyMediaBackfill).toHaveBeenCalledTimes(1));
+    expect(applyMediaBackfill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mediaId: '902',
+        expectedRevision: 3,
+        provider: null,
+        addTagIds: [11],
+        performerDecisions: [{ rawName: 'WrongActress', mode: 'skip' }],
+      }),
+    );
   });
 
   it('MediaLibraryPanel renders compact row action labels with full descriptive tooltips in EN and ZH', async () => {

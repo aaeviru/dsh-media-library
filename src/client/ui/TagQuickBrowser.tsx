@@ -27,6 +27,7 @@ export interface TagQuickBrowserProps {
   readonly lockedTagIds?: ReadonlySet<number> | undefined;
   readonly selectedTagId?: number | null | undefined;
   readonly onPickTag: (tag: TagSummary) => void;
+  readonly onSelectDropdownTag?: ((tag: TagSummary) => void) | undefined;
   readonly onUnpickTag?: ((tag: TagSummary) => void) | undefined;
   readonly query?: string | undefined;
   readonly onQueryChange?: ((next: string) => void) | undefined;
@@ -61,6 +62,7 @@ export function TagQuickBrowser({
   lockedTagIds,
   selectedTagId = null,
   onPickTag,
+  onSelectDropdownTag,
   onUnpickTag,
   query,
   onQueryChange,
@@ -87,7 +89,8 @@ export function TagQuickBrowser({
   const [quickTags, setQuickTags] = useState<readonly TagSummary[]>([]);
 
   const topGroupsReqSeqRef = useRef(0);
-  const tagsReqSeqRef = useRef(0);
+  const dropdownReqSeqRef = useRef(0);
+  const quickReqSeqRef = useRef(0);
 
   const effectiveQuery = query !== undefined ? query : internalQuery;
   const effectiveTopGroups = topGroups !== undefined ? topGroups : internalTopGroups;
@@ -130,53 +133,59 @@ export function TagQuickBrowser({
   const trimmedQuery = effectiveQuery.trim();
 
   useEffect(() => {
-    const reqSeq = ++tagsReqSeqRef.current;
+    const reqSeq = ++dropdownReqSeqRef.current;
+    const shareQuick = activeGroupKey === 'all' && !trimmedQuery;
+    const quickSeq = shareQuick ? ++quickReqSeqRef.current : 0;
     let active = true;
 
-    const load = async () => {
-      try {
-        if (activeGroupKey === 'all') {
-          const res = await mediaLibrary.listTags({
-            query: trimmedQuery || undefined,
-            limit: 40,
-          });
-          if (!active || reqSeq !== tagsReqSeqRef.current) return;
-          if (res.ok) {
-            const activeTags = res.value.tags.filter((tag) => !tag.archived);
-            setDropdownCandidates(activeTags);
+    void mediaLibrary
+      .listTags({
+        query: trimmedQuery || undefined,
+        limit: 40,
+      })
+      .then((res) => {
+        if (!active || reqSeq !== dropdownReqSeqRef.current) return;
+        if (res.ok) {
+          const activeTags = res.value.tags.filter((tag) => !tag.archived);
+          setDropdownCandidates(activeTags);
+          if (shareQuick && quickSeq === quickReqSeqRef.current) {
             setQuickTags(activeTags);
           }
-          return;
         }
+      })
+      .catch(() => {
+        // Non-fatal dropdown candidate load failure
+      });
 
-        const [dropRes, quickRes] = await Promise.all([
-          mediaLibrary.listTags({
-            query: trimmedQuery || undefined,
-            limit: 40,
-          }),
-          mediaLibrary.listTags({
-            query: trimmedQuery || undefined,
-            topGroupKey: activeGroupKey,
-            limit: 40,
-          }),
-        ]);
-        if (!active || reqSeq !== tagsReqSeqRef.current) return;
-        if (dropRes.ok) {
-          setDropdownCandidates(dropRes.value.tags.filter((tag) => !tag.archived));
-        }
-        if (quickRes.ok) {
-          setQuickTags(quickRes.value.tags.filter((tag) => !tag.archived));
-        }
-      } catch {
-        // Non-fatal tag browser load failure
-      }
-    };
-
-    void load();
     return () => {
       active = false;
     };
   }, [mediaLibrary, trimmedQuery, activeGroupKey, refreshToken]);
+
+  useEffect(() => {
+    if (activeGroupKey === 'all' && !trimmedQuery) return;
+    const reqSeq = ++quickReqSeqRef.current;
+    let active = true;
+
+    void mediaLibrary
+      .listTags({
+        topGroupKey: activeGroupKey === 'all' ? undefined : activeGroupKey,
+        limit: 40,
+      })
+      .then((res) => {
+        if (!active || reqSeq !== quickReqSeqRef.current) return;
+        if (res.ok) {
+          setQuickTags(res.value.tags.filter((tag) => !tag.archived));
+        }
+      })
+      .catch(() => {
+        // Non-fatal quick-tag browse load failure
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [mediaLibrary, activeGroupKey, refreshToken]);
 
   const hasExactMatch = useMemo(() => {
     if (!trimmedQuery) return true;
@@ -219,11 +228,26 @@ export function TagQuickBrowser({
           onQueryChange={handleQueryChange}
           candidates={dropdownCandidates}
           selectedTagId={selectedTagId}
-          onSelectTag={onPickTag}
+          onSelectTag={(tag) => {
+            if (query === undefined) {
+              setInternalQuery('');
+            }
+            (onSelectDropdownTag ?? onPickTag)(tag);
+          }}
           getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
           showCreateOption={Boolean(onCreateTag && trimmedQuery && !hasExactMatch)}
           createOptionText={resolvedCreateText}
-          onCreateTag={onCreateTag ? () => onCreateTag(trimmedQuery) : undefined}
+          onCreateTag={
+            onCreateTag
+              ? () => {
+                  const nextName = trimmedQuery;
+                  if (query === undefined) {
+                    setInternalQuery('');
+                  }
+                  onCreateTag(nextName);
+                }
+              : undefined
+          }
           placeholder={placeholder}
           noMatchText={noMatchText}
           disabled={disabled}

@@ -22,7 +22,7 @@ export function BatchTagBar({
   mediaLibrary,
   selectedItems,
   topGroups,
-  refreshToken = 0,
+  refreshToken,
   onClearSelection,
   onApplied,
 }: {
@@ -37,6 +37,11 @@ export function BatchTagBar({
   const [query, setQuery] = useState('');
   const [tagId, setTagId] = useState<number | null>(null);
   const [localRefreshToken, setLocalRefreshToken] = useState(0);
+  const bumpLocalRefresh = () => {
+    if (refreshToken === undefined) {
+      setLocalRefreshToken((n) => n + 1);
+    }
+  };
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -86,7 +91,7 @@ export function BatchTagBar({
           `${t('batchDone')}: +${res.value.added} / −${res.value.removed} / =${res.value.unchanged}`,
         );
         // Issue #47 B1: preserve selected rows and await fresh revisions before unlocking busy.
-        setLocalRefreshToken((n) => n + 1);
+        bumpLocalRefresh();
         await Promise.resolve(onApplied());
       } else {
         const failure = res.value;
@@ -121,7 +126,7 @@ export function BatchTagBar({
       }
       const newTagId = created.value.tagId;
       setQuery('');
-      setTagId(newTagId);
+      setTagId(null);
       if (count > 0 && !tooMany) {
         const res = await mediaLibrary.setMediaTags({
           mediaIds: selectedItems.map((item) => item.mediaId),
@@ -134,13 +139,13 @@ export function BatchTagBar({
           setMessage(
             `${t('batchDone')}: +${res.value.added} / −${res.value.removed} / =${res.value.unchanged}`,
           );
-          setLocalRefreshToken((n) => n + 1);
+          bumpLocalRefresh();
           await Promise.resolve(onApplied());
         } else {
           setError(describeMutationError(t, res.value));
         }
       } else {
-        setLocalRefreshToken((n) => n + 1);
+        bumpLocalRefresh();
         await Promise.resolve(onApplied());
       }
     } catch (err) {
@@ -179,7 +184,7 @@ export function BatchTagBar({
         t={t}
         mediaLibrary={mediaLibrary}
         topGroups={topGroups}
-        refreshToken={refreshToken + localRefreshToken}
+        refreshToken={(refreshToken ?? 0) + localRefreshToken}
         activeTagIds={activeTagIds}
         selectedTagId={tagId}
         query={query}
@@ -187,9 +192,14 @@ export function BatchTagBar({
           setQuery(next);
           setTagId(null);
         }}
-        onPickTag={(tag) => {
+        onSelectDropdownTag={(tag) => {
           setTagId(tag.id);
           setQuery(tag.name);
+          if (canApply) {
+            void applyTagId('add', tag.id);
+          }
+        }}
+        onPickTag={(tag) => {
           if (canApply) {
             void applyTagId('add', tag.id);
           }

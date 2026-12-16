@@ -369,6 +369,9 @@ export function MetadataBackfillPanel({
   const [editingPerformerKey, setEditingPerformerKey] = useState<string | null>(null);
   const [tagPickerQuery, setTagPickerQuery] = useState('');
   const [batchTagsInput, setBatchTagsInput] = useState('');
+  const fetchedActressesByMediaIdRef = useRef<
+    Record<string, { readonly revision: number; readonly actresses: readonly string[] }>
+  >({});
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -453,6 +456,8 @@ export function MetadataBackfillPanel({
     const targetId = focusRequest.mediaId;
     setSelectedMediaId(targetId);
     setEditingPerformerKey(null);
+    setTagPickerQuery('');
+    setBatchTagsInput('');
     setError(null);
 
     let cancelled = false;
@@ -614,6 +619,12 @@ export function MetadataBackfillPanel({
       if (payload.media) {
         const freshMedia = payload.media;
         setMediaDetailsById((prev) => ({ ...prev, [freshMedia.mediaId]: freshMedia }));
+        if (payload.ok && payload.remote && payload.remote.actresses.length > 0) {
+          fetchedActressesByMediaIdRef.current[freshMedia.mediaId] = {
+            revision: freshMedia.revision,
+            actresses: [...payload.remote.actresses],
+          };
+        }
       }
 
       const nextDraft = createReadyBackfillDraft(activeDraft.codeInput, payload);
@@ -686,6 +697,7 @@ export function MetadataBackfillPanel({
       }
 
       const updatedMedia = res.value.media;
+      delete fetchedActressesByMediaIdRef.current[updatedMedia.mediaId];
       setMediaDetailsById((prev) => ({ ...prev, [updatedMedia.mediaId]: updatedMedia }));
       setItems((prev) =>
         prev.map((item) => (item.mediaId === updatedMedia.mediaId ? updatedMedia : item)),
@@ -985,11 +997,17 @@ export function MetadataBackfillPanel({
                         onClick={() => {
                           setEditingPerformerKey(null);
                           setError(null);
+                          const cached = fetchedActressesByMediaIdRef.current[selectedMedia.mediaId];
+                          const discardedActresses =
+                            cached && cached.revision === selectedMedia.revision
+                              ? cached.actresses
+                              : undefined;
                           setDraftsByMediaId((prev) => ({
                             ...prev,
                             [selectedMedia.mediaId]: createManualBackfillDraft(
                               selectedMedia,
                               activeDraft.codeInput,
+                              discardedActresses,
                             ),
                           }));
                         }}
@@ -1249,7 +1267,7 @@ export function MetadataBackfillPanel({
                                       : t('tagPreviewPending');
                             const pillToneClass =
                               matchedVia === 'name' || matchedVia === 'alias'
-                                ? css.pillChipSuccess
+                                ? (getTagSemanticChipClass({ kind }) ?? css.pillChipSuccess)
                                 : matchedVia === 'new'
                                   ? css.pillChipWarnDashed
                                   : undefined;
