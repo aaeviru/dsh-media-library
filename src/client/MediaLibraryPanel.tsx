@@ -205,6 +205,10 @@ export function MediaLibraryPanel({
   const tagMgmtFocusSeqRef = useRef(0);
   const [tagMgmtRefreshToken, setTagMgmtRefreshToken] = useState(0);
   const [tagCatalogRefreshToken, setTagCatalogRefreshToken] = useState(0);
+  const [blacklistRefreshToken, setBlacklistRefreshToken] = useState(0);
+  const handleBlacklistChanged = useCallback(() => {
+    setBlacklistRefreshToken((n) => n + 1);
+  }, []);
   const loadTagsSeqRef = useRef(0);
 
   // Action, Context Menu & File-Op Modal state
@@ -1001,6 +1005,7 @@ export function MediaLibraryPanel({
             topGroups={topGroups}
             refreshToken={tagCatalogRefreshToken}
             onCommitted={handleExternalTagsChanged}
+            onBlacklistChanged={handleBlacklistChanged}
           />
         </div>
       ) : null}
@@ -1016,6 +1021,7 @@ export function MediaLibraryPanel({
             topGroups={topGroups}
             refreshToken={tagCatalogRefreshToken}
             onApplied={handleBackfillApplied}
+            onBlacklistChanged={handleBlacklistChanged}
           />
         </div>
       ) : null}
@@ -1029,6 +1035,9 @@ export function MediaLibraryPanel({
             onChanged={handleTagsChanged}
             focusRequest={tagMgmtFocusRequest}
             refreshToken={tagMgmtRefreshToken}
+            blacklistRefreshToken={blacklistRefreshToken}
+            degraded={isDegraded}
+            onBlacklistChanged={handleBlacklistChanged}
           />
         </div>
       ) : null}

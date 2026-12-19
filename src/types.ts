@@ -3,6 +3,8 @@
 // ---------------------------------------------------------------------------
 
 export type {
+  AddTagBlacklistInput,
+  AddTagBlacklistResult,
   AliasInput,
   AmbiguousAliasWarning,
   ApplyBulkTagKindBackfillInput,
@@ -11,6 +13,9 @@ export type {
   ApplyMediaBackfillInput,
   ApplyMediaBackfillResult,
   ApplyMediaBackfillSuccess,
+  ArchiveAndBlacklistTagInput,
+  ArchiveAndBlacklistTagResult,
+  ArchiveAndBlacklistTagSuccess,
   BackfillPerformerAutoMatch,
   BackfillPerformerDecision,
   BackfillPerformerEvaluation,
@@ -25,6 +30,7 @@ export type {
   BulkTagKindBackfillTargetKind,
   BulkTagKindExpectedPriorKind,
   CatalogMatchMode,
+  ClearTagBlacklistResult,
   CommitIngestionInput,
   CommitIngestionResult,
   CreateBackupInput,
@@ -104,6 +110,8 @@ export type {
   PromotePerformerTagInput,
   PromotePerformerTagResult,
   ReconcileIngestionResult,
+  RemoveTagBlacklistInput,
+  RemoveTagBlacklistResult,
   RenameTagInput,
   ReorderTopTagGroupsInput,
   ReorderTopTagGroupsResult,
@@ -121,6 +129,7 @@ export type {
   SetTagTopGroupInput,
   SpikeStatus,
   StagingFileItem,
+  TagBlacklistEntry,
   TagKind,
   TagKindGroup,
   TagMutationResult,

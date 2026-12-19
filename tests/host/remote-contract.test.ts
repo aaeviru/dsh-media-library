@@ -46,7 +46,7 @@ describe('Single-source Zod v4 RPC contract (Issue #108)', () => {
     );
   });
 
-  it('matches all 49 @Remote methods in src/remote.ts 1:1 with dynamic source locations', async () => {
+  it('matches all 54 @Remote methods in src/remote.ts 1:1 with dynamic source locations', async () => {
     const remoteSource = fs.readFileSync(path.join(REPO_ROOT, 'src/remote.ts'), 'utf8');
     const lines = remoteSource.split(/\r?\n/);
     const expectedLineByMethod = new Map<string, number>();
@@ -60,7 +60,7 @@ describe('Single-source Zod v4 RPC contract (Issue #108)', () => {
 
     const contractMethods = Object.keys(MEDIA_LIBRARY_REMOTE_CONTRACT).sort();
     const remoteMethods = [...expectedLineByMethod.keys()].sort();
-    assert.equal(remoteMethods.length, 49);
+    assert.equal(remoteMethods.length, 54);
     assert.deepEqual(contractMethods, remoteMethods);
 
     const { TYPERT } = (await import(
@@ -128,7 +128,7 @@ describe('Single-source Zod v4 RPC contract (Issue #108)', () => {
     const validated = validateTypertManifest(MEDIA_LIBRARY_PACKAGE, TYPERT);
     assert.equal(validated.package, MEDIA_LIBRARY_PACKAGE);
     assert.equal(validated.face, 'host');
-    assert.equal(validated.invocations.length, 49);
+    assert.equal(validated.invocations.length, 54);
 
     for (const inv of validated.invocations) {
       assert.ok(inv.result.create(), `${inv.id} result.create() must return a Zod schema`);

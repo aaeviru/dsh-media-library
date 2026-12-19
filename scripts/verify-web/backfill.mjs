@@ -380,6 +380,84 @@ export async function verifyBackfill({ page, mediaBtn, dshHome }) {
       'true',
       'Expected 1-click quick tag pick to mark pill active in manual Backfill mode',
     );
+
+    // Issue #136 E2E: two-way synced backfill-tags-input, Clear New Tags, Clear All, and 1-click ⊘ blacklist + Undo + TagMgmt sync
+    const bfTagsInput = page.locator('[data-testid="backfill-tags-input"]');
+    await bfTagsInput.fill('E2ENoiseA, E2ENoiseB');
+    await page.locator('[data-testid="backfill-candidate-tags"] [data-tag-name="E2ENoiseA"]').waitFor({ timeout: 5000 });
+    await page.locator('[data-testid="backfill-candidate-tags"] [data-tag-name="E2ENoiseB"]').waitFor({ timeout: 5000 });
+
+    // 1-click ⊘ blacklist on E2ENoiseA -> Undo restores -> blacklist again
+    const e2eNoiseAChip = page.locator('[data-testid="backfill-candidate-tags"] [data-tag-name="E2ENoiseA"]');
+    await e2eNoiseAChip.locator('button[data-testid^="backfill-blacklist-tag-"]').click();
+    await page.locator('[data-testid="backfill-blacklist-undo-bar"]').waitFor({ timeout: 5000 });
+    assert.equal(await e2eNoiseAChip.count(), 0, 'Expected E2ENoiseA removed from candidate tags after blacklisting');
+
+    await page.click('[data-testid="backfill-blacklist-undo-btn"]');
+    await page.locator('[data-testid="backfill-candidate-tags"] [data-tag-name="E2ENoiseA"]').waitFor({ timeout: 5000 });
+
+    await page
+      .locator('[data-testid="backfill-candidate-tags"] [data-tag-name="E2ENoiseA"] button[data-testid^="backfill-blacklist-tag-"]')
+      .click();
+    await page.locator('[data-testid="backfill-blacklist-undo-bar"]').waitFor({ timeout: 5000 });
+
+    // Clear New Tags and Clear All buttons
+    await page.locator('[data-testid="backfill-clear-new-tags-btn"]').click();
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="backfill-candidate-tags"] [data-match-state="new"]').length === 0,
+      undefined,
+      { timeout: 5000 },
+    );
+    await bfTagsInput.fill('E2EClearAllProbe');
+    await page.locator('[data-testid="backfill-clear-all-tags-btn"]').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="backfill-tags-input"]')?.value === '',
+      undefined,
+      { timeout: 5000 },
+    );
+
+    // Verify E2ENoiseA synced into TagManagementPanel Scraped Blacklist sub-tab, then remove it
+    await page.click('[data-testid="toggle-tag-mgmt-btn"]');
+    const blTabBtn = page.locator('[data-testid="tagmgmt-subtab-blacklist"]');
+    await blTabBtn.waitFor({ timeout: 5000 });
+    await blTabBtn.click();
+    await page.locator('[data-testid="tagmgmt-blacklist-list"] [data-normalized-name="e2enoisea"]').waitFor({ timeout: 10000 });
+    await page
+      .locator('[data-testid="tagmgmt-blacklist-list"] [data-normalized-name="e2enoisea"] button[data-testid^="tagmgmt-blacklist-remove-"]')
+      .click();
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="tagmgmt-blacklist-count"]')?.textContent ?? '').trim() === '0',
+      undefined,
+      { timeout: 10000 },
+    );
+    await page.click('[data-testid="tagmgmt-subtab-tags"]');
+
+    // Verify TagManagementPanel "Archive & Blacklist" atomically archives + blacklists a tag
+    await page.fill('[data-testid="tagmgmt-create-input"]', 'E2EArchiveBlacklistTag');
+    await page.click('[data-testid="tagmgmt-create-btn"]');
+    await page.locator('[data-testid="tagmgmt-busy"]').waitFor({ state: 'detached' });
+    await page.fill('[data-testid="tagmgmt-filter-input"]', 'E2EArchiveBlacklistTag');
+    const e2eArchBlRow = page.locator('button[data-testid^="tagmgmt-row-"]', { hasText: 'E2EArchiveBlacklistTag' }).first();
+    await e2eArchBlRow.waitFor({ timeout: 10000 });
+    await e2eArchBlRow.click();
+    await page.locator('[data-testid="tagmgmt-archive-blacklist-btn"]').click();
+    await page.locator('[data-testid="tagmgmt-archive-blacklist-confirm-btn"]').click();
+    await page.locator('[data-testid="tagmgmt-busy"]').waitFor({ state: 'detached' });
+    await page.fill('[data-testid="tagmgmt-filter-input"]', '');
+    await page.click('[data-testid="tagmgmt-subtab-blacklist"]');
+    await page.locator('[data-testid="tagmgmt-blacklist-list"] [data-normalized-name="e2earchiveblacklisttag"]').waitFor({ timeout: 10000 });
+    await page
+      .locator('[data-testid="tagmgmt-blacklist-list"] [data-normalized-name="e2earchiveblacklisttag"] button[data-testid^="tagmgmt-blacklist-remove-"]')
+      .click();
+    await page.waitForFunction(
+      () => (document.querySelector('[data-testid="tagmgmt-blacklist-count"]')?.textContent ?? '').trim() === '0',
+      undefined,
+      { timeout: 10000 },
+    );
+    await page.click('[data-testid="tagmgmt-subtab-tags"]');
+    await page.click('[data-testid="toggle-backfill-panel-btn"]');
+    console.log('Issue #136 E2E (two-way backfill-tags-input, Clear New/All, ⊘ blacklist + Undo + TagMgmt sub-tab & Archive+Blacklist): PASS');
+
     await page.click('[data-testid="backfill-cancel-btn"]');
     await page.locator('[data-testid="backfill-manual-edit-btn"]').waitFor({ timeout: 5000 });
 

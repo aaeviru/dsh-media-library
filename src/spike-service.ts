@@ -4,7 +4,13 @@ import {
   applyMediaBackfill, buildBackfillDraftFromMetadata,
   createBackfillMetadataProvider, prepareBackfillLookup,
 } from './backfill/index.ts';
-import { isTagBlacklisted } from './domain/metadata-tag-rules.ts';
+import {
+  buildMetadataTagRules,
+  isTagBlacklisted,
+  normalizeTagRuleKey,
+  parseTagListConfig,
+  type MetadataTagRules,
+} from './domain/metadata-tag-rules.ts';
 import { parsePositiveMediaId } from './domain/normalize.ts';
 import { resolveStructuredWriterKind } from './ingestion/providers/shared.ts';
 import {
@@ -14,10 +20,13 @@ import {
   softDeleteStagingFile, type IngestionFileOps,
 } from './ingestion/index.ts';
 import {
-  addAlias, addTagParent, applyBulkTagKindBackfill, archiveTag, createTag, listTopTagGroups,
+  LEGACY_BLACKLIST_META_KEY,
+  addAlias, addTagBlacklistEntries, addTagParent, applyBulkTagKindBackfill, archiveAndBlacklistTag,
+  archiveTag, clearTagBlacklist, createTag, listTagBlacklist, listTopTagGroups,
   mergeTags, moveIndexedMediaFile, previewBulkTagKindBackfill, previewMerge, removeAlias,
-  removeTagParent, renameTag, reorderTopTagGroups, restoreTag, setMediaTags, setTagTopGroup,
-  softDeleteIndexedMediaFile, updateTagKind,
+  removeTagBlacklistEntry, removeTagParent, renameTag, reorderTopTagGroups, restoreTag,
+  setMediaTags, setTagTopGroup, softDeleteIndexedMediaFile, syncLegacyConfigBlacklist,
+  updateTagKind,
 } from './mutations/index.ts';
 import { normalizeLabel } from './mutations/transaction.ts';
 import {
@@ -290,7 +299,7 @@ export class MediaLibrarySpikeService {
             status: res.ok ? 'succeeded' : 'failed',
             message: res.ok ? `Fetched from ${res.provider}: ${res.title ?? ''}` : `[${res.category}] ${res.reason}`,
           }),
-        }, () => fetchMetadataForManifest(db, manifestId, fetcher, this.now, this.config.getMetadataTagRules()));
+        }, () => fetchMetadataForManifest(db, manifestId, fetcher, this.now, this.resolveEffectiveMetadataTagRules(db, false)));
       }),
     );
     if (outcome.completed) await this.lifecycle.maybeTriggerDailyAutoBackup();
@@ -367,6 +376,143 @@ export class MediaLibrarySpikeService {
     );
   }
 
+  private hasBlacklistTables(db: DatabaseSync): boolean {
+    const rows = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('metadata_tag_blacklist', 'app_meta')")
+      .all() as Array<{ name: string }>;
+    return rows.length === 2;
+  }
+
+  private readUnsyncedLegacyBlacklistEntries(db: DatabaseSync, legacyRaw: string | undefined): string[] {
+    const parsed = parseTagListConfig(legacyRaw);
+    if (parsed.length === 0) return [];
+    const canonicalKeys = [...new Set(parsed.map((name) => normalizeTagRuleKey(name)).filter(Boolean))].sort();
+    if (canonicalKeys.length === 0) return [];
+    const fingerprint = canonicalKeys.join('\n');
+    try {
+      const existing = db
+        .prepare('SELECT value FROM app_meta WHERE key = ?')
+        .get(LEGACY_BLACKLIST_META_KEY) as { value: string } | undefined;
+      if (existing && existing.value === fingerprint) {
+        return [];
+      }
+    } catch {
+      return parsed;
+    }
+    return parsed;
+  }
+
+  private resolveEffectiveMetadataTagRules(db: DatabaseSync, readOnly = false): MetadataTagRules {
+    const rawConfig = this.config.getRawMetadataTagRulesConfig();
+    if (!this.hasBlacklistTables(db)) {
+      return buildMetadataTagRules(rawConfig);
+    }
+    if (!readOnly) {
+      syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
+    }
+    const dbNames = listTagBlacklist(db).map((entry) => entry.rawName);
+    const unsyncedLegacy = readOnly
+      ? this.readUnsyncedLegacyBlacklistEntries(db, rawConfig.metadataTagBlacklist)
+      : [];
+    const combinedBlacklist = [...dbNames, ...unsyncedLegacy].join('\n');
+    return buildMetadataTagRules({
+      fc2DefaultTags: rawConfig.fc2DefaultTags,
+      avWikiDefaultTags: rawConfig.avWikiDefaultTags,
+      metadataTagBlacklist: combinedBlacklist,
+    });
+  }
+
+  // --- Scraped-Tag Blacklist (SQLite single source of truth) ---
+  async listTagBlacklist(): Promise<T.TagBlacklistEntry[]> {
+    await this.lifecycle.initialize();
+    if (this.lifecycle.isDegraded()) {
+      return this.lifecycle.withDegradedReadOnlyDb((db) => {
+        const rawConfig = this.config.getRawMetadataTagRulesConfig();
+        if (!this.hasBlacklistTables(db)) {
+          const legacy = parseTagListConfig(rawConfig.metadataTagBlacklist);
+          return legacy.map((rawName, idx) => ({
+            id: -(idx + 1),
+            rawName,
+            normalizedName: normalizeTagRuleKey(rawName),
+            createdAt: '',
+          }));
+        }
+        const entries = listTagBlacklist(db);
+        const existingKeys = new Set(entries.map((entry) => entry.normalizedName));
+        const unsynced = this.readUnsyncedLegacyBlacklistEntries(db, rawConfig.metadataTagBlacklist);
+        const extras: T.TagBlacklistEntry[] = [];
+        for (const rawName of unsynced) {
+          const norm = normalizeTagRuleKey(rawName);
+          if (!norm || existingKeys.has(norm)) continue;
+          existingKeys.add(norm);
+          extras.push({ id: -(extras.length + 1), rawName, normalizedName: norm, createdAt: '' });
+        }
+        return [...entries, ...extras];
+      });
+    }
+    const rawConfig = this.config.getRawMetadataTagRulesConfig();
+    return this.lifecycle.withReadDb((db) => {
+      syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
+      return listTagBlacklist(db);
+    });
+  }
+
+  async addTagBlacklistEntries(input: T.AddTagBlacklistInput): Promise<T.AddTagBlacklistResult> {
+    await this.lifecycle.initialize();
+    if (this.lifecycle.isDegraded()) {
+      return { ok: false, code: 'READ_ONLY_DEGRADED', message: this.lifecycle.degradedReason() || 'Database is read-only.' };
+    }
+    const rawConfig = this.config.getRawMetadataTagRulesConfig();
+    const res = await this.lifecycle.withReadDb((db) => {
+      syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
+      return addTagBlacklistEntries(db, input?.names ?? [], { now: this.now });
+    });
+    if (res.ok && res.addedCount > 0) await this.lifecycle.maybeTriggerDailyAutoBackup();
+    return res;
+  }
+
+  async removeTagBlacklistEntry(input: T.RemoveTagBlacklistInput): Promise<T.RemoveTagBlacklistResult> {
+    await this.lifecycle.initialize();
+    if (this.lifecycle.isDegraded()) {
+      return { ok: false, code: 'READ_ONLY_DEGRADED', message: this.lifecycle.degradedReason() || 'Database is read-only.' };
+    }
+    const rawConfig = this.config.getRawMetadataTagRulesConfig();
+    const res = await this.lifecycle.withReadDb((db) => {
+      syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
+      return removeTagBlacklistEntry(db, input ?? {}, { now: this.now });
+    });
+    if (res.ok && res.removedCount > 0) await this.lifecycle.maybeTriggerDailyAutoBackup();
+    return res;
+  }
+
+  async clearTagBlacklist(): Promise<T.ClearTagBlacklistResult> {
+    await this.lifecycle.initialize();
+    if (this.lifecycle.isDegraded()) {
+      return { ok: false, code: 'READ_ONLY_DEGRADED', message: this.lifecycle.degradedReason() || 'Database is read-only.' };
+    }
+    const rawConfig = this.config.getRawMetadataTagRulesConfig();
+    const res = await this.lifecycle.withReadDb((db) => {
+      syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
+      return clearTagBlacklist(db, { now: this.now });
+    });
+    if (res.ok && res.removedCount > 0) await this.lifecycle.maybeTriggerDailyAutoBackup();
+    return res;
+  }
+
+  async archiveAndBlacklistTag(input: T.ArchiveAndBlacklistTagInput): Promise<T.ArchiveAndBlacklistTagResult> {
+    await this.lifecycle.initialize();
+    if (this.lifecycle.isDegraded()) {
+      return this.lifecycle.makeDegradedMutationError();
+    }
+    const rawConfig = this.config.getRawMetadataTagRulesConfig();
+    const res = await this.lifecycle.withReadDb((db) => {
+      syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
+      return archiveAndBlacklistTag(db, input, { now: this.now });
+    });
+    if (res.ok) await this.lifecycle.maybeTriggerDailyAutoBackup();
+    return res;
+  }
+
   // --- Performers & Tag Preview ---
   listPerformerAliases(): Promise<T.PerformerAliasRecord[]> { return this.lifecycle.withReadDb((db) => listPerformerAliases(db)); }
   listPerformerReviewQueue(input?: T.ListPerformerReviewInput): Promise<T.PerformerReviewItem[]> { return this.lifecycle.withReadDb((db) => listPerformerReviewQueue(db, input)); }
@@ -409,9 +555,12 @@ export class MediaLibrarySpikeService {
     const prep = this.lifecycle.withReadOnlyDb((db) => prepareBackfillLookup(db, trimmedId, input?.catalogCodeOverride), () => ({ ready: false as const, result: missing() }));
     if (!prep.ready) return prep.result;
     const lookup = await createBackfillMetadataProvider(this.config.createMetadataFetcher()).lookup(prep.lookupTarget);
-    const tagRules = this.config.getMetadataTagRules();
+    let tagRules = this.config.getMetadataTagRules();
     const result = this.lifecycle.withReadOnlyDb(
-      (db) => buildBackfillDraftFromMetadata(db, prep.mediaId, lookup, prep.resolvedCode, prep.media.revision, tagRules),
+      (db) => {
+        tagRules = this.resolveEffectiveMetadataTagRules(db, true);
+        return buildBackfillDraftFromMetadata(db, prep.mediaId, lookup, prep.resolvedCode, prep.media.revision, tagRules);
+      },
       missing,
     );
     if (result.ok && result.media && result.remote) {

@@ -4,7 +4,7 @@ import {
   DEFAULT_DAILY_BACKUP_RETENTION,
   DEFAULT_PRE_MIGRATE_BACKUP_RETENTION,
 } from '../db/ops.ts';
-import { buildMetadataTagRules, type MetadataTagRules } from '../domain/metadata-tag-rules.ts';
+import { buildMetadataTagRules, type MetadataTagRules, type RawMetadataTagRulesConfig } from '../domain/metadata-tag-rules.ts';
 import { parsePositiveMediaId } from '../domain/normalize.ts';
 import { MetadataFetcher } from '../ingestion/index.ts';
 import { normalizePath } from '../domain/paths.ts';
@@ -263,12 +263,16 @@ export class MediaPathsConfig {
     });
   }
 
-  getMetadataTagRules(): MetadataTagRules {
-    return buildMetadataTagRules({
+  getRawMetadataTagRulesConfig(): RawMetadataTagRulesConfig {
+    return {
       fc2DefaultTags: readStringSetting(this.configuredFc2DefaultTags),
       avWikiDefaultTags: readStringSetting(this.configuredAvWikiDefaultTags),
       metadataTagBlacklist: readStringSetting(this.configuredMetadataTagBlacklist),
-    });
+    };
+  }
+
+  getMetadataTagRules(): MetadataTagRules {
+    return buildMetadataTagRules(this.getRawMetadataTagRulesConfig());
   }
 
   getEffectiveRootsAndItems(): EffectiveRootsSnapshot {
