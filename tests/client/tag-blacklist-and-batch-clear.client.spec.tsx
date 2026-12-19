@@ -304,7 +304,7 @@ describe('IngestionPanel batch clear and ⊘ blacklist (#136)', () => {
           humanResolved: [],
           skipped: [],
           skippedEntries: [],
-          pending: [],
+          pendingReview: [],
           normalTags: [],
           canCommit: true,
         },
