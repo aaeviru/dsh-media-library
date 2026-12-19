@@ -107,7 +107,7 @@ export function TagManagementPanel({
   const [parentOptionPool, setParentOptionPool] = useState<readonly TagSummary[] | null>(null);
   const [preview, setPreview] = useState<MergePreviewSuccess | null>(null);
   const [confirmingArchive, setConfirmingArchive] = useState(false);
-  const [confirmingArchiveBlacklist, setConfirmingArchiveBlacklist] = useState(false);
+  const [confirmingArchiveBlacklistTagId, setConfirmingArchiveBlacklistTagId] = useState<number | null>(null);
   const [detachOnArchiveBlacklist, setDetachOnArchiveBlacklist] = useState(true);
 
   // M5-C (Issue 127): Previewable bulk tags.kind backfill state
@@ -279,7 +279,7 @@ export function TagManagementPanel({
     setParentCandidateId(null);
     setParentQuery('');
     setConfirmingArchive(false);
-    setConfirmingArchiveBlacklist(false);
+    setConfirmingArchiveBlacklistTagId((cur) => (cur === selectedId ? cur : null));
     setDetachOnArchiveBlacklist(true);
   }, [selectedId]);
 
@@ -493,7 +493,7 @@ export function TagManagementPanel({
   const handleArchive = () => {
     if (!selected) return;
     setConfirmingArchive(false);
-    setConfirmingArchiveBlacklist(false);
+    setConfirmingArchiveBlacklistTagId((cur) => (cur === selectedId ? cur : null));
     setDetachOnArchiveBlacklist(true);
     return run(
       () => mediaLibrary.archiveTag({ tagId: selected.id, expectedRevision: selected.revision }),
@@ -515,7 +515,7 @@ export function TagManagementPanel({
       if (!res.ok) {
         setError(res.error.message || t('rpcError'));
       } else if (res.value.ok) {
-        setConfirmingArchiveBlacklist(false);
+        setConfirmingArchiveBlacklistTagId(null);
         setBlacklistCount(res.value.entries.length);
         onBlacklistChanged?.();
         setMessage(`${t('tagMgmtArchiveBlacklistDone')}: ${selected.name}`);
@@ -1191,14 +1191,14 @@ export function TagManagementPanel({
                   {t('tagMgmtArchiveCancelBtn')}
                 </button>
               </span>
-            ) : confirmingArchiveBlacklist ? null : (
+            ) : confirmingArchiveBlacklistTagId === selected.id ? null : (
               <span className={css.rowTight}>
                 <button
                   type="button"
                   data-testid="tagmgmt-archive-btn"
                   disabled={busy}
                   onClick={() => {
-                    setConfirmingArchiveBlacklist(false);
+                    setConfirmingArchiveBlacklistTagId(null);
                     setConfirmingArchive(true);
                   }}
                   className={cx(css.btn, css.btnDanger)}
@@ -1213,7 +1213,7 @@ export function TagManagementPanel({
                     onClick={() => {
                       setConfirmingArchive(false);
                       setDetachOnArchiveBlacklist(true);
-                      setConfirmingArchiveBlacklist(true);
+                      setConfirmingArchiveBlacklistTagId(selected.id);
                     }}
                     className={cx(css.btn, css.btnDanger)}
                   >
@@ -1224,7 +1224,7 @@ export function TagManagementPanel({
             )}
           </div>
 
-          {confirmingArchiveBlacklist && !selected.archived ? (
+          {confirmingArchiveBlacklistTagId === selected.id && !selected.archived ? (
             <div
               role="alert"
               data-testid="tagmgmt-archive-blacklist-confirm"
@@ -1268,7 +1268,7 @@ export function TagManagementPanel({
                   type="button"
                   data-testid="tagmgmt-archive-blacklist-cancel-btn"
                   disabled={busy}
-                  onClick={() => setConfirmingArchiveBlacklist(false)}
+                  onClick={() => setConfirmingArchiveBlacklistTagId(null)}
                   className={css.btn}
                 >
                   {t('tagMgmtArchiveCancelBtn')}
@@ -1656,7 +1656,7 @@ export function TagManagementPanel({
                     setSelectedId(ctxTag.id);
                     setConfirmingArchive(false);
                     setDetachOnArchiveBlacklist(true);
-                    setConfirmingArchiveBlacklist(true);
+                    setConfirmingArchiveBlacklistTagId(ctxTag.id);
                   }}
                   className={cx(css.contextMenuItem, css.contextMenuItemDanger)}
                 >

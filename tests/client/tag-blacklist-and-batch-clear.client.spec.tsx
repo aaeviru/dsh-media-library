@@ -253,26 +253,60 @@ describe('IngestionPanel batch clear and ⊘ blacklist (#136)', () => {
       actresses: [],
       mediaDate: '2026-12-01',
       metadataSource: null,
-      state: 'fetched' as const,
+      checksumSha256: '',
+      state: 'planned' as const,
       reviewDecision: 'pending' as const,
       lastError: null,
       indexedMediaId: null,
       createdAt: '2026-12-01T00:00:00.000Z',
       updatedAt: '2026-12-01T00:00:00.000Z',
       tags: [
-        { tagName: 'ExistingIng', source: 'manual' },
-        { tagName: 'ScrapedNewIng', source: 'metadata' },
+        { name: 'ExistingIng', source: 'manual' as const },
+        { name: 'ScrapedNewIng', source: 'metadata' as const },
       ],
+    };
+    const file = {
+      filename: manifest.filename,
+      relativePath: manifest.relativePath,
+      tempPath: manifest.tempPath,
+      targetRelativePath: manifest.targetRelativePath,
+      fileSize: manifest.fileSize,
+      mtimeIso: '2026-12-01T00:00:00.000Z',
+      catalogNumber: manifest.catalogNumber,
+      manifestId: manifest.id,
+      state: manifest.state,
+      reviewDecision: manifest.reviewDecision,
     };
 
     const mediaLibrary = {
+      scanStagingFiles: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          ok: true,
+          stagingDir: '/tmp/staging',
+          targetRootId: 'nas-main',
+          targetSubdir: 'ingested',
+          autoDateSubdir: true,
+          elapsedMs: 1,
+          files: [file],
+          manifests: [manifest],
+        },
+      })),
       listIngestionManifests: vi.fn(async () => ({ ok: true as const, value: [manifest] })),
       listIngestionTasks: vi.fn(async () => ({ ok: true as const, value: [] })),
       listPerformerAliases: vi.fn(async () => ({ ok: true as const, value: [] })),
       listPerformerReviewQueue: vi.fn(async () => ({ ok: true as const, value: [] })),
       previewManifestPerformers: vi.fn(async () => ({
         ok: true as const,
-        value: { manifestId: 11, autoMatched: [], pending: [], canCommit: true },
+        value: {
+          manifestId: 11,
+          autoMatched: [],
+          humanResolved: [],
+          skipped: [],
+          skippedEntries: [],
+          pending: [],
+          canCommit: true,
+        },
       })),
       getOpsStatus: vi.fn(async () => ({
         ok: true as const,
@@ -305,6 +339,7 @@ describe('IngestionPanel batch clear and ⊘ blacklist (#136)', () => {
       />,
     );
 
+    fireEvent.click(await screen.findByTestId('ingestion-scan-btn'));
     fireEvent.click(await screen.findByTestId('ingestion-row-11'));
     await waitFor(() => {
       expect(screen.getByTestId('ingestion-tag-preview').querySelector('[data-tag-name="ScrapedNewIng"]')).toBeTruthy();
