@@ -305,6 +305,7 @@ describe('IngestionPanel batch clear and ⊘ blacklist (#136)', () => {
           skipped: [],
           skippedEntries: [],
           pending: [],
+          normalTags: [],
           canCommit: true,
         },
       })),
@@ -558,7 +559,7 @@ describe('TagManagementPanel Scraped Blacklist sub-tab (#136)', () => {
     });
 
     // 3. Already-archived tag shows "Add to Blacklist" button
-    fireEvent.click(screen.getByTestId('tagmgmt-show-archived-toggle'));
+    fireEvent.click(screen.getByTestId('tagmgmt-show-archived'));
     fireEvent.click(await screen.findByTestId('tagmgmt-row-103'));
     fireEvent.click(await screen.findByTestId('tagmgmt-blacklist-archived-btn'));
     await waitFor(() => {
