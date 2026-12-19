@@ -11,6 +11,7 @@ import type {
   PerformerReviewItem,
   StagingFileItem,
   TagSummary,
+  TopTagGroup,
 } from '../types.ts';
 import { PerformerDrawer, PerformerInlineCard } from './PerformerReviewSection.tsx';
 import type { MediaLibraryKey } from './locales.ts';
@@ -27,10 +28,10 @@ import {
   upsertTagPreviewEntry,
 } from './tag-draft-preview.ts';
 import { useLiveTagPreview } from './useLiveTagPreview.ts';
-import { TagPicker } from './ui/TagPicker.tsx';
+import { TagQuickBrowser } from './ui/TagQuickBrowser.tsx';
 import { cx } from './ui/primitives.ts';
 import css from './ui/styles.module.css';
-import { getTagBadgeMeta, getTagKindBadgeMeta } from './ui/tag-visuals.ts';
+import { getTagKindBadgeMeta, getTagSemanticChipClass } from './ui/tag-visuals.ts';
 
 type Translate = (key: MediaLibraryKey) => string;
 
@@ -91,11 +92,15 @@ export function IngestionPanel({
   t,
   mediaLibrary,
   degraded,
+  topGroups,
+  refreshToken = 0,
   onCommitted,
 }: {
   t: Translate;
   mediaLibrary: MediaLibraryNamespace;
   degraded: boolean;
+  topGroups?: readonly TopTagGroup[] | undefined;
+  refreshToken?: number | undefined;
   onCommitted: () => void;
 }) {
   const [stagedFiles, setStagedFiles] = useState<readonly StagingFileItem[]>(() => sessionCache.stagedFiles);
@@ -116,7 +121,6 @@ export function IngestionPanel({
   const [error, setError] = useState<string | null>(null);
   const [fetchErrorSourceUrl, setFetchErrorSourceUrl] = useState<string | null>(null);
   const [tagPickerQuery, setTagPickerQuery] = useState('');
-  const [tagCandidates, setTagCandidates] = useState<readonly TagSummary[]>([]);
   const [pickedTagEntries, setPickedTagEntries] = useState<readonly NormalTagPreviewEntry[]>([]);
   const [tagDraftModified, setTagDraftModified] = useState<boolean>(() =>
     Boolean(sessionCache.selectedKey && sessionCache.dirtyDrafts[sessionCache.selectedKey]),
@@ -250,21 +254,6 @@ export function IngestionPanel({
       setFetchErrorSourceUrl(null);
     }
   }, [mediaLibrary, t]);
-
-  useEffect(() => {
-    let active = true;
-    const trimmed = tagPickerQuery.trim();
-    void mediaLibrary
-      .listTags({ query: trimmed || undefined, limit: 30 })
-      .then((res) => {
-        if (!active || !res.ok) return;
-        setTagCandidates(res.value.tags);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [mediaLibrary, tagPickerQuery, manifests]);
 
   const runScan = useCallback(
     async (silent: boolean) => {
@@ -575,16 +564,55 @@ export function IngestionPanel({
     [draftTagList, selected, serverFallback, updateDraft, dropLiveTagPreviewEntry, resetLiveTagPreview],
   );
 
-  const trimmedPickerQuery = tagPickerQuery.trim();
-  const hasExactPickerMatch = useMemo(() => {
-    if (!trimmedPickerQuery) return true;
-    const norm = normalizeTagName(trimmedPickerQuery);
-    return tagCandidates.some(
-      (tag) =>
-        normalizeTagName(tag.name) === norm ||
-        tag.aliases.some((alias) => normalizeTagName(alias) === norm),
-    );
-  }, [tagCandidates, trimmedPickerQuery]);
+  const activeDraftTagIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const pill of sortedTagPills) {
+      if (pill.matchedTagId !== null) ids.add(pill.matchedTagId);
+    }
+    return ids;
+  }, [sortedTagPills]);
+
+  const activeDraftTagNamesNormalized = useMemo(() => {
+    const names = new Set<string>();
+    for (const raw of draftTagList) {
+      const norm = normalizeTagName(raw);
+      if (norm) names.add(norm);
+    }
+    for (const pill of sortedTagPills) {
+      if (pill.matchedTagName) {
+        const norm = normalizeTagName(pill.matchedTagName);
+        if (norm) names.add(norm);
+      }
+    }
+    return names;
+  }, [draftTagList, sortedTagPills]);
+
+  const unpickPickerTag = useCallback(
+    (tag: TagSummary) => {
+      if (!selected) return;
+      const targetNorm = normalizeTagName(tag.name);
+      const pillByIdx = new Map(sortedTagPills.map((pill) => [pill.idx, pill]));
+      const removedNames: string[] = [];
+      const nextList = draftTagList.filter((raw, idx) => {
+        const pill = pillByIdx.get(idx);
+        const matches =
+          normalizeTagName(raw) === targetNorm ||
+          pill?.matchedTagId === tag.id ||
+          (pill?.matchedTagName ? normalizeTagName(pill.matchedTagName) === targetNorm : false);
+        if (matches) {
+          removedNames.push(raw);
+          return false;
+        }
+        return true;
+      });
+      if (removedNames.length === 0) return;
+      setPickedTagEntries((prev) =>
+        removedNames.reduce((acc, name) => removeTagPreviewEntriesByName(acc, name), prev),
+      );
+      updateDraft(selected.key, { tagsText: nextList.join(', ') }, serverFallback);
+    },
+    [draftTagList, selected, serverFallback, sortedTagPills, updateDraft],
+  );
 
   const handlePerformerChanged = useCallback(
     (msg: string) => {
@@ -1038,7 +1066,7 @@ export function IngestionPanel({
                                   : t('tagPreviewPending');
                         const pillToneClass =
                           matchedVia === 'name' || matchedVia === 'alias'
-                            ? css.pillChipSuccess
+                            ? (getTagSemanticChipClass({ kind }) ?? css.pillChipSuccess)
                             : matchedVia === 'new'
                               ? css.pillChipWarnDashed
                               : undefined;
@@ -1077,19 +1105,23 @@ export function IngestionPanel({
                     </div>
                   ) : null}
 
-                  <TagPicker
+                  <TagQuickBrowser
+                    t={t}
+                    mediaLibrary={mediaLibrary}
+                    topGroups={topGroups}
+                    refreshToken={refreshToken}
+                    activeTagIds={activeDraftTagIds}
+                    activeTagNamesNormalized={activeDraftTagNamesNormalized}
+                    selectedTagId={null}
+                    onPickTag={selectPickerTag}
+                    onUnpickTag={unpickPickerTag}
                     query={tagPickerQuery}
                     onQueryChange={setTagPickerQuery}
-                    candidates={tagCandidates}
-                    selectedTagId={null}
-                    onSelectTag={selectPickerTag}
-                    getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
-                    showCreateOption={Boolean(trimmedPickerQuery && !hasExactPickerMatch)}
-                    createOptionText={`+ ${t('batchCreateAndAdd')} “${trimmedPickerQuery}”`}
-                    onCreateTag={() => appendDraftTag(trimmedPickerQuery)}
+                    onCreateTag={(name) => appendDraftTag(name)}
                     placeholder={t('ingestionTagPickerPlaceholder')}
                     noMatchText={t('batchNoMatch')}
                     disabled={selectedFrozen || degraded || selected.manifest?.state === 'indexed'}
+                    testIdPrefix="ingestion-tag-browser"
                     inputTestId="ingestion-tag-picker-input"
                     dropdownTestId="ingestion-tag-picker-dropdown"
                     optionTestIdPrefix="ingestion-tag-picker-option-"

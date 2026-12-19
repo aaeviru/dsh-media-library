@@ -121,14 +121,14 @@ export async function verifyLibrarySearch({ page, fixtureDb, dshHome, errors }) 
     return text?.includes('open(') && text.includes('FILE_NOT_FOUND');
   });
   await filteredRows.first().scrollIntoViewIfNeeded();
-  await filteredRows.first().click({ button: 'right' });
+  await filteredRows.first().locator('td').nth(1).click({ button: 'right' });
   await page.locator('[data-testid="media-row-context-menu"]').waitFor();
   await page.keyboard.press('Escape');
   await page.locator('[data-testid="media-row-context-menu"]').waitFor({ state: 'detached' });
   console.log('Browser keyboard actions verified: R reveal, Enter open, Escape dismiss; actual Host RPC returns FILE_NOT_FOUND on Linux.');
 
   // Test context menu -> Open Default Player on missing NAS file
-  await filteredRows.first().click({ button: 'right' });
+  await filteredRows.first().locator('td').nth(1).click({ button: 'right' });
   await page.waitForSelector('[data-testid="media-row-context-menu"]', { timeout: 3000 });
   await page.click('[data-testid="context-menu-open-btn"]');
   await page.waitForSelector('[data-testid="last-action-banner"]', { timeout: 5000 });

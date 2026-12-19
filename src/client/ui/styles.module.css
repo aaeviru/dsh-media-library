@@ -163,6 +163,8 @@
 
 .sortSegBtn {
   padding: 4px 9px;
+  min-block-size: 24px;
+  box-sizing: border-box;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
@@ -175,8 +177,18 @@
   transition: background-color 120ms ease, color 120ms ease;
 }
 
+.sortSegBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+
+.sortSegBtn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
 @media (hover: hover) {
-  .sortSegBtn:hover {
+  .sortSegBtn:hover:not(:disabled) {
     color: var(--dsw-alias-label-primary);
     background: var(--dsw-alias-interactive-bg-hover);
   }
@@ -302,6 +314,11 @@
   }
 }
 
+.btn:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+
 .btn:disabled {
   opacity: 0.52;
   cursor: not-allowed;
@@ -321,6 +338,8 @@
 
 .btnSm {
   padding: 4px 8px;
+  min-block-size: 24px;
+  box-sizing: border-box;
   border-radius: 6px;
   font-size: 11px;
   line-height: 14px;
@@ -407,6 +426,8 @@
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
+  min-block-size: 24px;
+  box-sizing: border-box;
   border-radius: 999px;
   corner-shape: round;
   border: 1px solid var(--dsw-alias-border-l3);
@@ -415,6 +436,11 @@
   font-size: 11px;
   line-height: 16px;
   cursor: pointer;
+}
+
+.pillChip:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
 }
 
 @media (hover: hover) {
@@ -426,6 +452,11 @@
 .pillChip:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.pillChipLocked:disabled {
+  opacity: 0.85;
+  cursor: default;
 }
 
 .pillChipActive {
@@ -702,6 +733,7 @@
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+  align-items: center;
   max-height: 84px;
   overflow-y: auto;
 }
@@ -832,8 +864,15 @@
 }
 
 .tdActions {
-  min-width: 190px;
   white-space: nowrap;
+  width: 1%;
+}
+
+.rowActionGroup {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
 }
 
 .muted {

@@ -10,13 +10,16 @@ import type {
   PerformerCandidateTag,
   PerformerReviewReason,
   TagSummary,
+  TopTagGroup,
 } from '../types.ts';
 import {
+  appendCandidateTagsBatchToDraft,
   appendCandidateTagToDraft,
   buildApplyBackfillInput,
   canApplyBackfillDraft,
   countPendingPerformers,
   createIdleBackfillDraft,
+  createManualBackfillDraft,
   createReadyBackfillDraft,
   removeCandidateTagFromDraft,
   resolvePerformerDraftItem,
@@ -37,9 +40,15 @@ import {
 import { useLiveTagPreview } from './useLiveTagPreview.ts';
 import { MediaSortControls } from './ui/MediaSortControls.tsx';
 import { TagPicker } from './ui/TagPicker.tsx';
+import { TagQuickBrowser } from './ui/TagQuickBrowser.tsx';
 import { cx } from './ui/primitives.ts';
 import css from './ui/styles.module.css';
-import { getTagBadgeMeta, getTagKindBadgeMeta } from './ui/tag-visuals.ts';
+import {
+  buildTagVisualTooltip,
+  getTagBadgeMeta,
+  getTagKindBadgeMeta,
+  getTagSemanticChipClass,
+} from './ui/tag-visuals.ts';
 
 export type TranslateFn = (key: MediaLibraryKey) => string;
 
@@ -53,6 +62,8 @@ export interface MetadataBackfillPanelProps {
   readonly mediaLibrary: MediaLibraryNamespace;
   readonly degraded: boolean;
   readonly focusRequest: MetadataBackfillFocusRequest | null;
+  readonly topGroups?: readonly TopTagGroup[] | undefined;
+  readonly refreshToken?: number | undefined;
   readonly onApplied: () => void;
 }
 
@@ -337,6 +348,8 @@ export function MetadataBackfillPanel({
   mediaLibrary,
   degraded,
   focusRequest,
+  topGroups,
+  refreshToken = 0,
   onApplied,
 }: MetadataBackfillPanelProps) {
   const [searchInput, setSearchInput] = useState('');
@@ -355,7 +368,10 @@ export function MetadataBackfillPanel({
   const [draftsByMediaId, setDraftsByMediaId] = useState<Record<string, BackfillDraftState>>({});
   const [editingPerformerKey, setEditingPerformerKey] = useState<string | null>(null);
   const [tagPickerQuery, setTagPickerQuery] = useState('');
-  const [tagCandidates, setTagCandidates] = useState<readonly TagSummary[]>([]);
+  const [batchTagsInput, setBatchTagsInput] = useState('');
+  const fetchedActressesByMediaIdRef = useRef<
+    Record<string, { readonly revision: number; readonly actresses: readonly string[] }>
+  >({});
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -440,6 +456,8 @@ export function MetadataBackfillPanel({
     const targetId = focusRequest.mediaId;
     setSelectedMediaId(targetId);
     setEditingPerformerKey(null);
+    setTagPickerQuery('');
+    setBatchTagsInput('');
     setError(null);
 
     let cancelled = false;
@@ -491,21 +509,6 @@ export function MetadataBackfillPanel({
     },
     [selectedMedia],
   );
-  useEffect(() => {
-    if (!readyDraft) return;
-    let active = true;
-    const trimmed = tagPickerQuery.trim();
-    void mediaLibrary
-      .listTags({ query: trimmed || undefined, limit: 30 })
-      .then((res) => {
-        if (!active || !res.ok) return;
-        setTagCandidates(res.value.tags.filter((tag) => !tag.archived));
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [mediaLibrary, tagPickerQuery, readyDraft !== null]);
   const candidateTagNames = readyDraft?.candidateTagNames ?? EMPTY_TAG_NAMES;
   const { liveState: liveTagPreviewState, requestKey: candidateRequestKey } = useLiveTagPreview({
     mediaLibrary,
@@ -528,22 +531,44 @@ export function MetadataBackfillPanel({
     });
   }, [readyDraft, liveTagPreviewState, candidateRequestKey]);
 
-  const trimmedTagQuery = tagPickerQuery.trim();
-  const hasExactCandidateTagMatch = useMemo(() => {
-    if (!trimmedTagQuery) return true;
-    const norm = normalizeTagName(trimmedTagQuery);
-    return tagCandidates.some(
-      (tag) =>
-        normalizeTagName(tag.name) === norm ||
-        tag.aliases.some((alias) => normalizeTagName(alias) === norm),
-    );
-  }, [tagCandidates, trimmedTagQuery]);
+  const lockedTagIds = useMemo(
+    () => new Set((selectedMedia?.tags ?? []).map((tag) => tag.id)),
+    [selectedMedia],
+  );
+
+  const activeCandidateTagIds = useMemo(() => {
+    const ids = new Set<number>(lockedTagIds);
+    for (const pill of sortedCandidateTagPills) {
+      if (pill.matchedTagId !== null) ids.add(pill.matchedTagId);
+    }
+    return ids;
+  }, [lockedTagIds, sortedCandidateTagPills]);
+
+  const activeCandidateTagNamesNormalized = useMemo(() => {
+    const names = new Set<string>();
+    for (const tag of selectedMedia?.tags ?? []) {
+      const norm = normalizeTagName(tag.name);
+      if (norm) names.add(norm);
+    }
+    for (const raw of readyDraft?.candidateTagNames ?? EMPTY_TAG_NAMES) {
+      const norm = normalizeTagName(raw);
+      if (norm) names.add(norm);
+    }
+    for (const pill of sortedCandidateTagPills) {
+      if (pill.matchedTagName) {
+        const norm = normalizeTagName(pill.matchedTagName);
+        if (norm) names.add(norm);
+      }
+    }
+    return names;
+  }, [selectedMedia, readyDraft, sortedCandidateTagPills]);
 
   const handleSelectRow = useCallback((item: MediaSearchItem) => {
     setPinnedItem((prev) => (prev && prev.mediaId === item.mediaId ? prev : null));
     setSelectedMediaId(item.mediaId);
     setEditingPerformerKey(null);
     setTagPickerQuery('');
+    setBatchTagsInput('');
     setError(null);
   }, []);
 
@@ -594,6 +619,12 @@ export function MetadataBackfillPanel({
       if (payload.media) {
         const freshMedia = payload.media;
         setMediaDetailsById((prev) => ({ ...prev, [freshMedia.mediaId]: freshMedia }));
+        if (payload.ok && payload.remote && payload.remote.actresses.length > 0) {
+          fetchedActressesByMediaIdRef.current[freshMedia.mediaId] = {
+            revision: freshMedia.revision,
+            actresses: [...payload.remote.actresses],
+          };
+        }
       }
 
       const nextDraft = createReadyBackfillDraft(activeDraft.codeInput, payload);
@@ -628,6 +659,7 @@ export function MetadataBackfillPanel({
     if (!selectedMedia) return;
     setEditingPerformerKey(null);
     setTagPickerQuery('');
+    setBatchTagsInput('');
     setError(null);
     setDraftsByMediaId((prev) => ({
       ...prev,
@@ -665,6 +697,7 @@ export function MetadataBackfillPanel({
       }
 
       const updatedMedia = res.value.media;
+      delete fetchedActressesByMediaIdRef.current[updatedMedia.mediaId];
       setMediaDetailsById((prev) => ({ ...prev, [updatedMedia.mediaId]: updatedMedia }));
       setItems((prev) =>
         prev.map((item) => (item.mediaId === updatedMedia.mediaId ? updatedMedia : item)),
@@ -672,6 +705,7 @@ export function MetadataBackfillPanel({
       setPinnedItem((prev) => (prev && prev.mediaId === updatedMedia.mediaId ? updatedMedia : prev));
       setEditingPerformerKey(null);
       setTagPickerQuery('');
+      setBatchTagsInput('');
       setDraftsByMediaId((prev) => ({
         ...prev,
         [updatedMedia.mediaId]: createIdleBackfillDraft(updatedMedia),
@@ -955,6 +989,33 @@ export function MetadataBackfillPanel({
                           ? t('backfillRefetchBtn')
                           : t('backfillFetchBtn')}
                     </button>
+                    {!readyDraft ? (
+                      <button
+                        type="button"
+                        data-testid="backfill-manual-edit-btn"
+                        disabled={activeDraft.phase === 'fetching' || submitting || degraded}
+                        onClick={() => {
+                          setEditingPerformerKey(null);
+                          setError(null);
+                          const cached = fetchedActressesByMediaIdRef.current[selectedMedia.mediaId];
+                          const discardedActresses =
+                            cached && cached.revision === selectedMedia.revision
+                              ? cached.actresses
+                              : undefined;
+                          setDraftsByMediaId((prev) => ({
+                            ...prev,
+                            [selectedMedia.mediaId]: createManualBackfillDraft(
+                              selectedMedia,
+                              activeDraft.codeInput,
+                              discardedActresses,
+                            ),
+                          }));
+                        }}
+                        className={css.btn}
+                      >
+                        {t('backfillManualEditBtn')}
+                      </button>
+                    ) : null}
                   </div>
                 </div>
                 {activeDraft.phase === 'error' ? (
@@ -992,9 +1053,22 @@ export function MetadataBackfillPanel({
                         <span
                           key={tag.id}
                           data-testid={`backfill-existing-tag-${tag.id}`}
-                          className={cx(css.pillChip, css.pillChipStatic)}
+                          title={buildTagVisualTooltip(tag.name, tag, t)}
+                          className={cx(
+                            css.pillChip,
+                            css.pillChipStatic,
+                            getTagSemanticChipClass(tag),
+                          )}
                         >
-                          {tag.name}
+                          <span>{tag.name}</span>
+                          {(tag.activeDescendantCount ?? 0) > 0 ? (
+                            <span className={css.subCountBadge}>
+                              {t('tagDescendantCountHint').replace(
+                                '{count}',
+                                String(tag.activeDescendantCount ?? 0),
+                              )}
+                            </span>
+                          ) : null}
                         </span>
                       ))}
                     </div>
@@ -1193,7 +1267,7 @@ export function MetadataBackfillPanel({
                                       : t('tagPreviewPending');
                             const pillToneClass =
                               matchedVia === 'name' || matchedVia === 'alias'
-                                ? css.pillChipSuccess
+                                ? (getTagSemanticChipClass({ kind }) ?? css.pillChipSuccess)
                                 : matchedVia === 'new'
                                   ? css.pillChipWarnDashed
                                   : undefined;
@@ -1233,13 +1307,16 @@ export function MetadataBackfillPanel({
                         </div>
                       )}
 
-                      <TagPicker
-                        query={tagPickerQuery}
-                        onQueryChange={setTagPickerQuery}
-                        candidates={tagCandidates}
+                      <TagQuickBrowser
+                        t={t}
+                        mediaLibrary={mediaLibrary}
+                        topGroups={topGroups}
+                        refreshToken={refreshToken}
+                        lockedTagIds={lockedTagIds}
+                        activeTagIds={activeCandidateTagIds}
+                        activeTagNamesNormalized={activeCandidateTagNamesNormalized}
                         selectedTagId={null}
-                        getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
-                        onSelectTag={(tag) => {
+                        onPickTag={(tag) => {
                           const pickedEntry = toPickedTagPreviewEntry(tag);
                           updateSelectedDraft((cur) =>
                             cur.phase === 'ready'
@@ -1253,12 +1330,37 @@ export function MetadataBackfillPanel({
                           );
                           setTagPickerQuery('');
                         }}
-                        showCreateOption={Boolean(trimmedTagQuery && !hasExactCandidateTagMatch)}
-                        createOptionText={`+ ${t('batchCreateAndAdd')} “${trimmedTagQuery}”`}
-                        onCreateTag={() => {
+                        onUnpickTag={(tag) => {
+                          if (lockedTagIds.has(tag.id)) return;
+                          const targetNorm = normalizeTagName(tag.name);
+                          const pillByIdx = new Map(
+                            sortedCandidateTagPills.map((pill) => [pill.idx, pill]),
+                          );
+                          updateSelectedDraft((cur) => {
+                            if (cur.phase !== 'ready') return cur;
+                            let next = cur;
+                            for (let i = cur.candidateTagNames.length - 1; i >= 0; i--) {
+                              const raw = cur.candidateTagNames[i]!;
+                              const pill = pillByIdx.get(i);
+                              const matches =
+                                normalizeTagName(raw) === targetNorm ||
+                                pill?.matchedTagId === tag.id ||
+                                (pill?.matchedTagName
+                                  ? normalizeTagName(pill.matchedTagName) === targetNorm
+                                  : false);
+                              if (matches) {
+                                next = removeCandidateTagFromDraft(next, i);
+                              }
+                            }
+                            return next;
+                          });
+                        }}
+                        query={tagPickerQuery}
+                        onQueryChange={setTagPickerQuery}
+                        onCreateTag={(trimmedName) => {
                           updateSelectedDraft((cur) =>
                             cur.phase === 'ready'
-                              ? appendCandidateTagToDraft(cur, trimmedTagQuery, selectedMedia.tags)
+                              ? appendCandidateTagToDraft(cur, trimmedName, selectedMedia.tags)
                               : cur,
                           );
                           setTagPickerQuery('');
@@ -1266,11 +1368,61 @@ export function MetadataBackfillPanel({
                         placeholder={t('backfillTagPickerPlaceholder')}
                         noMatchText={t('batchNoMatch')}
                         disabled={submitting || degraded}
+                        testIdPrefix="backfill-tag-browser"
                         inputTestId="backfill-tag-picker-input"
                         dropdownTestId="backfill-tag-picker-dropdown"
                         optionTestIdPrefix="backfill-tag-picker-option-"
                         createOptionTestId="backfill-tag-picker-create"
                       />
+
+                      <div className={css.rowTight}>
+                        <input
+                          type="text"
+                          data-testid="backfill-tags-batch-input"
+                          disabled={submitting || degraded}
+                          value={batchTagsInput}
+                          onChange={(e) => setBatchTagsInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              if (!batchTagsInput.trim()) return;
+                              updateSelectedDraft((cur) =>
+                                cur.phase === 'ready'
+                                  ? appendCandidateTagsBatchToDraft(
+                                      cur,
+                                      batchTagsInput,
+                                      selectedMedia.tags,
+                                    )
+                                  : cur,
+                              );
+                              setBatchTagsInput('');
+                            }
+                          }}
+                          placeholder={t('backfillBatchTagsPlaceholder')}
+                          className={cx(css.control, css.controlFlex)}
+                        />
+                        <button
+                          type="button"
+                          data-testid="backfill-tags-batch-add-btn"
+                          disabled={submitting || degraded || !batchTagsInput.trim()}
+                          onClick={() => {
+                            if (!batchTagsInput.trim()) return;
+                            updateSelectedDraft((cur) =>
+                              cur.phase === 'ready'
+                                ? appendCandidateTagsBatchToDraft(
+                                    cur,
+                                    batchTagsInput,
+                                    selectedMedia.tags,
+                                  )
+                                : cur,
+                            );
+                            setBatchTagsInput('');
+                          }}
+                          className={css.btn}
+                        >
+                          {t('backfillBatchTagsAddBtn')}
+                        </button>
+                      </div>
                     </div>
                     {pendingPerformersCount > 0 ? (
                       <div

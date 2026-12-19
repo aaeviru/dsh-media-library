@@ -1,5 +1,5 @@
 import { extractBackfillRouteFromMedia } from '../domain/catalog-codes.ts';
-import { normalizeTagName } from '../domain/normalize.ts';
+import { normalizePerformerName, normalizeTagName } from '../domain/normalize.ts';
 import type {
   ApplyMediaBackfillInput,
   BackfillPerformerDecision,
@@ -101,6 +101,7 @@ export type BackfillDraftState =
       readonly initialTagPreviews: readonly NormalTagPreviewEntry[];
       readonly pickedTagEntries: readonly NormalTagPreviewEntry[];
       readonly performers: readonly BackfillPerformerDraft[];
+      readonly discardedRemoteActresses?: readonly string[] | undefined;
     };
 
 export type ReadyBackfillDraft = Extract<BackfillDraftState, { readonly phase: 'ready' }>;
@@ -139,6 +140,46 @@ export function createIdleBackfillDraft(
     phase: 'idle',
     mediaId: media.mediaId,
     codeInput: route?.parsed.code ?? '',
+  };
+}
+
+export function createManualBackfillDraft(
+  media: Pick<
+    MediaSearchItem,
+    'mediaId' | 'revision' | 'title' | 'mediaDate' | 'catalogNumber' | 'filename' | 'relativePath'
+  >,
+  codeInput?: string,
+  discardedRemoteActresses?: readonly string[],
+): ReadyBackfillDraft {
+  const fallbackCode =
+    codeInput !== undefined
+      ? codeInput
+      : (extractBackfillRouteFromMedia({
+          catalogNumber: media.catalogNumber,
+          filename: media.filename,
+          relativePath: media.relativePath,
+          title: media.title,
+        })?.parsed.code ?? '');
+  return {
+    phase: 'ready',
+    mediaId: media.mediaId,
+    codeInput: fallbackCode,
+    expectedRevision: media.revision,
+    provider: null,
+    sourceUrl: '',
+    resolvedCode: null,
+    title: media.title ?? '',
+    mediaDate: media.mediaDate ?? '',
+    catalogNumber: media.catalogNumber ?? '',
+    remoteTitle: null,
+    remoteMediaDate: null,
+    candidateTagNames: [],
+    initialTagPreviews: [],
+    pickedTagEntries: [],
+    performers: [],
+    ...(discardedRemoteActresses && discardedRemoteActresses.length > 0
+      ? { discardedRemoteActresses: [...discardedRemoteActresses] }
+      : {}),
   };
 }
 
@@ -350,6 +391,22 @@ export function appendCandidateTagToDraft(
   };
 }
 
+export function appendCandidateTagsBatchToDraft(
+  draft: ReadyBackfillDraft,
+  rawCommaText: string,
+  existingMediaTags: readonly MediaTagChip[],
+): ReadyBackfillDraft {
+  const parts = rawCommaText
+    .split(/[\r\n,，、]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  let next = draft;
+  for (const part of parts) {
+    next = appendCandidateTagToDraft(next, part, existingMediaTags);
+  }
+  return next;
+}
+
 export function removeCandidateTagFromDraft(
   draft: ReadyBackfillDraft,
   indexToRemove: number,
@@ -432,6 +489,20 @@ export function buildApplyBackfillInput(
     } else if (performer.status === 'skipped') {
       performerDecisions.push({
         rawName: performer.rawName,
+        mode: 'skip',
+      });
+    }
+  }
+
+  if (performerDecisions.length === 0 && draft.discardedRemoteActresses && draft.discardedRemoteActresses.length > 0) {
+    const seenSkipped = new Set<string>();
+    for (const rawName of draft.discardedRemoteActresses) {
+      const trimmed = rawName.trim();
+      const norm = normalizePerformerName(trimmed);
+      if (!trimmed || !norm || seenSkipped.has(norm)) continue;
+      seenSkipped.add(norm);
+      performerDecisions.push({
+        rawName: trimmed,
         mode: 'skip',
       });
     }
