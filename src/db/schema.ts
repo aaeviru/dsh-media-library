@@ -5,7 +5,7 @@ import { backup, DatabaseSync } from 'node:sqlite'
 import { normalizePath } from '../domain/paths.ts'
 import { APP_VERSION } from '../version.ts'
 
-export const CURRENT_SCHEMA_VERSION = 9
+export const CURRENT_SCHEMA_VERSION = 10
 
 export interface SchemaMigration {
   readonly version: number
@@ -536,6 +536,27 @@ export const V9_TAG_KIND_AND_TOP_GROUPS_MIGRATION: SchemaMigration = {
   },
 }
 
+export const V10_METADATA_TAG_BLACKLIST_MIGRATION: SchemaMigration = {
+  version: 10,
+  description: 'Add SQLite metadata_tag_blacklist and app_meta tables for unified blacklist management',
+  up(db): void {
+    db.exec(`
+      CREATE TABLE metadata_tag_blacklist (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        raw_name TEXT NOT NULL,
+        normalized_name TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE app_meta (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `)
+  },
+}
+
 export const DEFAULT_MIGRATIONS: readonly SchemaMigration[] = [
   V1_SCHEMA_MIGRATION,
   V2_MEDIA_STATUS_MIGRATION,
@@ -546,6 +567,7 @@ export const DEFAULT_MIGRATIONS: readonly SchemaMigration[] = [
   V7_INGESTION_PROGRESS_MIGRATION,
   V8_CANONICAL_SLASH_PATHS_MIGRATION,
   V9_TAG_KIND_AND_TOP_GROUPS_MIGRATION,
+  V10_METADATA_TAG_BLACKLIST_MIGRATION,
 ]
 
 function ensureSchemaVersionsTable(db: DatabaseSync): void {

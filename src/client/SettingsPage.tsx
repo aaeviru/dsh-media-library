@@ -1,7 +1,9 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-manager/client';
+import { parseTagListConfig } from '../domain/metadata-tag-rules.ts';
 import type { MediaLibraryKey } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
+import { TagBlacklistManager, type BlacklistMediaLibrarySlice } from './ui/TagBlacklistManager.tsx';
 import { Button, cx } from './ui/primitives.ts';
 import {
   SETTINGS_FIELDS,
@@ -22,7 +24,7 @@ type Translate = (key: MediaLibraryKey) => string;
 
 interface SettingsPageProps extends PluginConfigViewProps {
   readonly t: Translate;
-  readonly mediaLibrary?: Pick<MediaLibraryNamespace, 'spikeStatus'>;
+  readonly mediaLibrary?: Partial<Pick<MediaLibraryNamespace, 'spikeStatus'>> & BlacklistMediaLibrarySlice;
 }
 
 const groupLabelKey = (group: SettingsFieldGroup): MediaLibraryKey => `settingsGroup_${group}`;
@@ -67,7 +69,7 @@ export function SettingsPage({ view, form, t, mediaLibrary }: SettingsPageProps)
   }, [baseline, touched.size]);
 
   useEffect(() => {
-    if (view !== 'summary' || !mediaLibrary) {
+    if (view !== 'summary' || !mediaLibrary || typeof mediaLibrary.spikeStatus !== 'function') {
       return;
     }
     let cancelled = false;
@@ -210,7 +212,56 @@ export function SettingsPage({ view, form, t, mediaLibrary }: SettingsPageProps)
     const describedBy = errorCode ? `${hintId} ${errorId}` : hintId;
     const isSecret = field.kind === 'secret';
     const isTagList = field.kind === 'tagList';
+    const hasSqliteBlacklist =
+      field.key === 'metadataTagBlacklist' && typeof mediaLibrary?.listTagBlacklist === 'function';
+
+    if (hasSqliteBlacklist && mediaLibrary) {
+      const legacyConfigValue = typeof userRecord?.metadataTagBlacklist === 'string'
+        ? userRecord.metadataTagBlacklist.trim()
+        : '';
+      return (
+        <div key={field.key} className={css.settingsField}>
+          <TagBlacklistManager
+            t={t}
+            mediaLibrary={mediaLibrary}
+            testIdPrefix="settings-blacklist"
+            compact
+          />
+          {legacyConfigValue ? (
+            <div data-testid="settings-blacklist-legacy-notice" className={cx(css.banner, css.bannerWarn, css.blacklistUndoBar)}>
+              <span>{t('blacklistLegacyNotice')}</span>
+              <button
+                type="button"
+                data-testid="settings-blacklist-legacy-unset-btn"
+                disabled={!editable || saving}
+                onClick={async () => {
+                  if (!form || !editable || saving) return;
+                  setSaving(true);
+                  setBanner(undefined);
+                  try {
+                    const accepted = await form.mutate([{ op: 'unset', path: ['metadataTagBlacklist'] }], form.state.revision);
+                    setBanner(accepted ? { text: t('settingsSaved'), error: false } : { text: t('settingsSaveFailed'), error: true });
+                  } catch {
+                    setBanner({ text: t('settingsSaveFailed'), error: true });
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+                className={cx(css.btn, css.btnSm)}
+              >
+                {t('blacklistLegacyUnsetBtn')}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+
     const revealed = isSecret && revealedSecrets.has(field.key);
+    const parsedDefaultChips =
+      isTagList && (field.key === 'fc2DefaultTags' || field.key === 'avWikiDefaultTags')
+        ? parseTagListConfig(stringValue)
+        : [];
     const inputEl = isTagList ? (
       <textarea
         id={inputId}
@@ -267,6 +318,27 @@ export function SettingsPage({ view, form, t, mediaLibrary }: SettingsPageProps)
             </button>
           </div>
         ) : inputEl}
+        {parsedDefaultChips.length > 0 ? (
+          <div data-testid={`settings-chips-${field.key}`} className={css.settingsTagPreviewRow}>
+            {parsedDefaultChips.map((chipName) => (
+              <span key={chipName} className={cx(css.pillChip, css.pillChipStatic, css.pillChipSuccess)}>
+                <span>{chipName}</span>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-label={`Remove ${chipName}`}
+                  onClick={() => {
+                    const next = parsedDefaultChips.filter((item) => item !== chipName);
+                    updateField(field.key, next.join(', '));
+                  }}
+                  className={css.chipRemoveBtn}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
         <p id={hintId} className={css.settingsHint}>
           {t(fieldHintKey(field.key))}
         </p>

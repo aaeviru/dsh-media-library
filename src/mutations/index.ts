@@ -35,6 +35,15 @@ export {
   previewBulkTagKindBackfill,
   applyBulkTagKindBackfill,
 } from './tag-kind-backfill.ts'
+export {
+  listTagBlacklist,
+  addTagBlacklistEntries,
+  removeTagBlacklistEntry,
+  clearTagBlacklist,
+  archiveAndBlacklistTag,
+  syncLegacyConfigBlacklist,
+  LEGACY_BLACKLIST_META_KEY,
+} from './tag-blacklist.ts'
 export { moveIndexedMediaFile, softDeleteIndexedMediaFile } from './media-file-ops.ts'
 export { MAX_BATCH_MEDIA, runMutation, MutationAbort } from './transaction.ts'
 export {

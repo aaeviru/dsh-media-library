@@ -4,12 +4,17 @@ import { Config } from './config.ts';
 import type { MediaLibraryRemoteServiceShape } from './contracts/remote.ts';
 import { MediaLibrarySpikeService } from './spike-service.ts';
 import type {
+  AddTagBlacklistInput,
+  AddTagBlacklistResult,
   AliasInput,
   ApplyBulkTagKindBackfillInput,
   ApplyBulkTagKindBackfillResult,
   ApplyMediaBackfillInput,
   ApplyMediaBackfillResult,
+  ArchiveAndBlacklistTagInput,
+  ArchiveAndBlacklistTagResult,
   BulkTagKindBackfillPreviewResult,
+  ClearTagBlacklistResult,
   CommitIngestionInput,
   CommitIngestionResult,
   CreateBackupInput,
@@ -56,6 +61,8 @@ import type {
   PromotePerformerTagInput,
   PromotePerformerTagResult,
   ReconcileIngestionResult,
+  RemoveTagBlacklistInput,
+  RemoveTagBlacklistResult,
   RenameTagInput,
   ReorderTopTagGroupsInput,
   ReorderTopTagGroupsResult,
@@ -70,6 +77,7 @@ import type {
   SetMediaTagsResult,
   SetTagTopGroupInput,
   SpikeStatus,
+  TagBlacklistEntry,
   TagMutationResult,
   TagParentInput,
   TagRevisionInput,
@@ -512,6 +520,46 @@ export class MediaLibraryRemote extends TypertRemoteService {
   @Remote('applyMediaBackfill')
   async applyMediaBackfill(input: ApplyMediaBackfillInput): Promise<ApplyMediaBackfillResult> {
     return this.spikeService.applyMediaBackfill(input);
+  }
+
+  /**
+   * List all scraped-tag blacklist entries stored in SQLite (with one-time legacy config import when writable).
+   */
+  @Remote('listTagBlacklist')
+  async listTagBlacklist(): Promise<TagBlacklistEntry[]> {
+    return this.spikeService.listTagBlacklist();
+  }
+
+  /**
+   * Add one or more scraped-tag blacklist entries to SQLite atomically.
+   */
+  @Remote('addTagBlacklistEntries')
+  async addTagBlacklistEntries(input: AddTagBlacklistInput): Promise<AddTagBlacklistResult> {
+    return this.spikeService.addTagBlacklistEntries(input);
+  }
+
+  /**
+   * Remove a scraped-tag blacklist entry by id or raw tag name.
+   */
+  @Remote('removeTagBlacklistEntry')
+  async removeTagBlacklistEntry(input: RemoveTagBlacklistInput): Promise<RemoveTagBlacklistResult> {
+    return this.spikeService.removeTagBlacklistEntry(input);
+  }
+
+  /**
+   * Clear all scraped-tag blacklist entries from SQLite.
+   */
+  @Remote('clearTagBlacklist')
+  async clearTagBlacklist(): Promise<ClearTagBlacklistResult> {
+    return this.spikeService.clearTagBlacklist();
+  }
+
+  /**
+   * Atomically archive a tag, optionally detach it from linked media, and add its name to the scraped-tag blacklist.
+   */
+  @Remote('archiveAndBlacklistTag')
+  async archiveAndBlacklistTag(input: ArchiveAndBlacklistTagInput): Promise<ArchiveAndBlacklistTagResult> {
+    return this.spikeService.archiveAndBlacklistTag(input);
   }
 }
 

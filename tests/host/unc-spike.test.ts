@@ -383,7 +383,7 @@ describe('MediaLibrarySpikeService Open, Reveal & Error Semantics (B2, B3, B4, B
     const declaredMethods = [...remoteSource.matchAll(/@Remote\(['"]([^'"]+)['"]\)/g)]
       .map((match) => `@deepseek-ai/dsh-experimental-media-library#mediaLibrary/${match[1]}`)
       .sort();
-    assert.equal(declaredMethods.length, 49);
+    assert.equal(declaredMethods.length, 54);
 
     const hostMethods = validated.invocations
       .map((inv: { id: string }) => inv.id)

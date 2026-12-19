@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { parseIsoYearMonth } from '../domain/catalog-codes.ts';
 import { normalizeTagName } from '../domain/normalize.ts';
 import { normalizePath } from '../domain/paths.ts';
@@ -95,6 +95,7 @@ export function IngestionPanel({
   topGroups,
   refreshToken = 0,
   onCommitted,
+  onBlacklistChanged,
 }: {
   t: Translate;
   mediaLibrary: MediaLibraryNamespace;
@@ -102,6 +103,7 @@ export function IngestionPanel({
   topGroups?: readonly TopTagGroup[] | undefined;
   refreshToken?: number | undefined;
   onCommitted: () => void;
+  onBlacklistChanged?: (() => void) | undefined;
 }) {
   const [stagedFiles, setStagedFiles] = useState<readonly StagingFileItem[]>(() => sessionCache.stagedFiles);
   const [targetSubdir, setTargetSubdir] = useState<string>(() => sessionCache.targetSubdir);
@@ -121,6 +123,19 @@ export function IngestionPanel({
   const [error, setError] = useState<string | null>(null);
   const [fetchErrorSourceUrl, setFetchErrorSourceUrl] = useState<string | null>(null);
   const [tagPickerQuery, setTagPickerQuery] = useState('');
+  const [blacklistUndo, setBlacklistUndo] = useState<{
+    readonly key: string;
+    readonly tagName: string;
+    readonly pickedEntry: NormalTagPreviewEntry | null;
+    readonly addedToBlacklist: boolean;
+  } | null>(null);
+  const [chipContextMenu, setChipContextMenu] = useState<{
+    readonly tagName: string;
+    readonly idx: number;
+    readonly x: number;
+    readonly y: number;
+  } | null>(null);
+  const chipContextMenuRef = useRef<HTMLDivElement>(null);
   const [pickedTagEntries, setPickedTagEntries] = useState<readonly NormalTagPreviewEntry[]>([]);
   const [tagDraftModified, setTagDraftModified] = useState<boolean>(() =>
     Boolean(sessionCache.selectedKey && sessionCache.dirtyDrafts[sessionCache.selectedKey]),
@@ -155,6 +170,8 @@ export function IngestionPanel({
     if (changed) {
       setConfirmDeleteKey(null);
       setFetchErrorSourceUrl(null);
+      setBlacklistUndo(null);
+      setChipContextMenu(null);
     }
   }, []);
 
@@ -614,6 +631,173 @@ export function IngestionPanel({
     [draftTagList, selected, serverFallback, sortedTagPills, updateDraft],
   );
 
+  useLayoutEffect(() => {
+    const menu = chipContextMenuRef.current;
+    if (!chipContextMenu || !menu) return;
+    const rect = menu.getBoundingClientRect();
+    const x = Math.max(8, Math.min(chipContextMenu.x, window.innerWidth - rect.width - 8));
+    const y = Math.max(8, Math.min(chipContextMenu.y, window.innerHeight - rect.height - 8));
+    if (x !== chipContextMenu.x || y !== chipContextMenu.y) {
+      setChipContextMenu({ ...chipContextMenu, x, y });
+    }
+  }, [chipContextMenu]);
+
+  useEffect(() => {
+    if (!chipContextMenu) return;
+    const handlePointerDown = (ev: PointerEvent) => {
+      if (chipContextMenuRef.current?.contains(ev.target as Node | null)) return;
+      setChipContextMenu(null);
+    };
+    const dismiss = () => setChipContextMenu(null);
+    const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key === 'Escape') setChipContextMenu(null);
+    };
+    window.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('blur', dismiss);
+    window.addEventListener('resize', dismiss);
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('blur', dismiss);
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [chipContextMenu]);
+
+  const canBlacklistTags = typeof mediaLibrary.addTagBlacklistEntries === 'function';
+  const hasNewDraftTags = useMemo(
+    () => sortedTagPills.some((pill) => pill.matchedVia === 'new'),
+    [sortedTagPills],
+  );
+
+  const handleClearNewDraftTags = useCallback(() => {
+    if (!selected) return;
+    const newIndices = new Set(
+      sortedTagPills.filter((pill) => pill.matchedVia === 'new').map((pill) => pill.idx),
+    );
+    if (newIndices.size === 0) return;
+    const removedNames: string[] = [];
+    const nextList = draftTagList.filter((name, idx) => {
+      if (newIndices.has(idx)) {
+        removedNames.push(name);
+        return false;
+      }
+      return true;
+    });
+    setPickedTagEntries((prev) =>
+      removedNames.reduce((acc, name) => removeTagPreviewEntriesByName(acc, name), prev),
+    );
+    updateDraft(selected.key, { tagsText: nextList.join(', ') }, serverFallback);
+  }, [draftTagList, selected, serverFallback, sortedTagPills, updateDraft]);
+
+  const handleClearAllDraftTags = useCallback(() => {
+    if (!selected) return;
+    setPickedTagEntries([]);
+    updateDraft(selected.key, { tagsText: '' }, serverFallback);
+  }, [selected, serverFallback, updateDraft]);
+
+  const handleBlacklistDraftTag = useCallback(
+    async (tagName: string) => {
+      if (!selected || !mediaLibrary.addTagBlacklistEntries || selectedFrozen || degraded) {
+        return;
+      }
+      setChipContextMenu(null);
+      clearError();
+      const norm = normalizeTagName(tagName);
+      const pickedEntry =
+        pickedTagEntries.find((entry) => normalizeTagName(entry.rawName) === norm) ?? null;
+      try {
+        const res = await mediaLibrary.addTagBlacklistEntries({ names: [tagName] });
+        if (!res.ok) {
+          setError(res.error.message || t('rpcError'));
+          return;
+        }
+        if (!res.value.ok) {
+          setError(res.value.message);
+          return;
+        }
+        const removedNames: string[] = [];
+        const nextList = draftTagList.filter((raw) => {
+          if (normalizeTagName(raw) === norm) {
+            removedNames.push(raw);
+            return false;
+          }
+          return true;
+        });
+        setPickedTagEntries((prev) =>
+          removedNames.reduce((acc, name) => removeTagPreviewEntriesByName(acc, name), prev),
+        );
+        updateDraft(selected.key, { tagsText: nextList.join(', ') }, serverFallback);
+        setBlacklistUndo({
+          key: selected.key,
+          tagName,
+          pickedEntry,
+          addedToBlacklist: res.value.addedCount > 0,
+        });
+        onBlacklistChanged?.();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [
+      selected,
+      mediaLibrary,
+      selectedFrozen,
+      degraded,
+      clearError,
+      pickedTagEntries,
+      draftTagList,
+      updateDraft,
+      serverFallback,
+      t,
+      onBlacklistChanged,
+    ],
+  );
+
+  const handleUndoBlacklist = useCallback(async () => {
+    if (!blacklistUndo || !selected || blacklistUndo.key !== selected.key) return;
+    const undo = blacklistUndo;
+    clearError();
+    try {
+      if (undo.addedToBlacklist && typeof mediaLibrary.removeTagBlacklistEntry === 'function') {
+        const res = await mediaLibrary.removeTagBlacklistEntry({ rawName: undo.tagName });
+        if (!res.ok) {
+          setError(res.error.message || t('rpcError'));
+          return;
+        }
+        if (!res.value.ok) {
+          setError(res.value.message);
+          return;
+        }
+        onBlacklistChanged?.();
+      }
+      const norm = normalizeTagName(undo.tagName);
+      if (!draftTagList.some((name) => normalizeTagName(name) === norm)) {
+        const nextList = [...draftTagList, undo.tagName];
+        if (undo.pickedEntry) {
+          setPickedTagEntries((prev) => upsertTagPreviewEntry(prev, undo.pickedEntry!));
+        }
+        updateDraft(selected.key, { tagsText: nextList.join(', ') }, serverFallback);
+      }
+      setBlacklistUndo(null);
+      setMessage(t('blacklistUndoneMsg'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [
+    blacklistUndo,
+    selected,
+    clearError,
+    mediaLibrary,
+    t,
+    onBlacklistChanged,
+    draftTagList,
+    updateDraft,
+    serverFallback,
+  ]);
+
   const handlePerformerChanged = useCallback(
     (msg: string) => {
       clearError();
@@ -1049,7 +1233,53 @@ export function IngestionPanel({
                 ) : null}
 
                 <div className={css.stackSm}>
-                  <span className={css.fieldLabel}>{t('ingestionTagsLabel')}</span>
+                  <div className={css.rowBetween}>
+                    <span className={css.fieldLabel}>{t('ingestionTagsLabel')}</span>
+                    {selected.manifest?.state !== 'indexed' && draftTagList.length > 0 ? (
+                      <div className={css.rowTight}>
+                        {hasNewDraftTags ? (
+                          <button
+                            type="button"
+                            data-testid="ingestion-clear-new-tags-btn"
+                            disabled={selectedFrozen || degraded}
+                            onClick={handleClearNewDraftTags}
+                            className={cx(css.btn, css.btnSm)}
+                          >
+                            {t('batchClearNewTagsBtn')}
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          data-testid="ingestion-clear-all-tags-btn"
+                          disabled={selectedFrozen || degraded}
+                          onClick={handleClearAllDraftTags}
+                          className={cx(css.btn, css.btnSm)}
+                        >
+                          {t('batchClearAllTagsBtn')}
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                  {blacklistUndo && blacklistUndo.key === selected.key ? (
+                    <div
+                      role="status"
+                      data-testid="ingestion-blacklist-undo-bar"
+                      className={cx(css.banner, css.bannerWarn, css.blacklistUndoBar)}
+                    >
+                      <span>
+                        {t('blacklistUndoBannerPrefix')} <strong>{blacklistUndo.tagName}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="ingestion-blacklist-undo-btn"
+                        disabled={selectedFrozen || degraded}
+                        onClick={() => void handleUndoBlacklist()}
+                        className={cx(css.btn, css.btnSm)}
+                      >
+                        {t('blacklistUndoBtn')}
+                      </button>
+                    </div>
+                  ) : null}
                   {sortedTagPills.length > 0 ? (
                     <div data-testid="ingestion-tag-preview" className={css.rowTight}>
                       {sortedTagPills.map(({ tagName, idx, matchedVia, matchedTagName, kind }) => {
@@ -1075,6 +1305,12 @@ export function IngestionPanel({
                             key={`${tagName}-${idx}`}
                             data-tag-name={tagName}
                             data-match-state={matchedVia}
+                            onContextMenu={(ev) => {
+                              if (selectedFrozen || degraded || selected.manifest?.state === 'indexed') return;
+                              ev.preventDefault();
+                              ev.stopPropagation();
+                              setChipContextMenu({ tagName, idx, x: ev.clientX, y: ev.clientY });
+                            }}
                             className={cx(
                               css.pillChip,
                               css.pillChipStatic,
@@ -1089,15 +1325,30 @@ export function IngestionPanel({
                             ) : null}
                             <span className={css.mutedSm}>({badgeText})</span>
                             {selected.manifest?.state !== 'indexed' ? (
-                              <button
-                                type="button"
-                                disabled={selectedFrozen || degraded}
-                                aria-label={`Remove ${tagName}`}
-                                onClick={() => removeDraftTag(idx)}
-                                className={css.chipRemoveBtn}
-                              >
-                                ×
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={selectedFrozen || degraded}
+                                  aria-label={`Remove ${tagName}`}
+                                  onClick={() => removeDraftTag(idx)}
+                                  className={css.chipRemoveBtn}
+                                >
+                                  ×
+                                </button>
+                                {canBlacklistTags ? (
+                                  <button
+                                    type="button"
+                                    data-testid={`ingestion-blacklist-tag-${idx}`}
+                                    disabled={selectedFrozen || degraded}
+                                    title={t('blacklistQuickActionTitle')}
+                                    aria-label={`${t('blacklistQuickActionAriaPrefix')} ${tagName}`}
+                                    onClick={() => void handleBlacklistDraftTag(tagName)}
+                                    className={cx(css.chipRemoveBtn, css.chipBlacklistBtn)}
+                                  >
+                                    ⊘
+                                  </button>
+                                ) : null}
+                              </>
                             ) : null}
                           </span>
                         );
@@ -1234,6 +1485,44 @@ export function IngestionPanel({
           )}
         </div>
       )}
+
+      {chipContextMenu ? (
+        <div
+          ref={chipContextMenuRef}
+          role="menu"
+          data-testid="ingestion-tag-context-menu"
+          style={{ left: chipContextMenu.x, top: chipContextMenu.y }}
+          className={css.contextMenu}
+        >
+          <div className={css.contextMenuHead}>{chipContextMenu.tagName}</div>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="ingestion-ctx-remove-tag"
+            disabled={selectedFrozen || degraded}
+            onClick={() => {
+              const targetIdx = chipContextMenu.idx;
+              setChipContextMenu(null);
+              removeDraftTag(targetIdx);
+            }}
+            className={css.contextMenuItem}
+          >
+            {t('tagChipContextMenuRemove')}
+          </button>
+          {canBlacklistTags ? (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="ingestion-ctx-blacklist-tag"
+              disabled={selectedFrozen || degraded}
+              onClick={() => void handleBlacklistDraftTag(chipContextMenu.tagName)}
+              className={cx(css.contextMenuItem, css.contextMenuItemDanger)}
+            >
+              {t('tagChipContextMenuBlacklist')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
 }

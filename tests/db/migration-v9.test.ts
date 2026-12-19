@@ -4,7 +4,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 import {
-  CURRENT_SCHEMA_VERSION,
   DEFAULT_MIGRATIONS,
   migrateDatabase,
   openMediaLibraryDatabase,
@@ -56,9 +55,10 @@ describe('Schema v9 migration (M5-B #126 B1)', () => {
         })
 
         // Run v8 -> v9 migration
-        const upgraded = await migrateDatabase(db, { dbPath })
+        const v9Migrations = DEFAULT_MIGRATIONS.filter((m) => m.version <= 9)
+        const upgraded = await migrateDatabase(db, { dbPath, migrations: v9Migrations })
         assert.equal(upgraded.previousVersion, 8)
-        assert.equal(upgraded.currentVersion, CURRENT_SCHEMA_VERSION)
+        assert.equal(upgraded.currentVersion, 9)
         assert.ok(upgraded.preUpgradeBackupPath && fs.existsSync(upgraded.preUpgradeBackupPath))
         assert.ok(path.basename(upgraded.preUpgradeBackupPath!).startsWith('pre-migrate-v8-to-v9-'))
         assert.equal(upgraded.health.ok, true)
