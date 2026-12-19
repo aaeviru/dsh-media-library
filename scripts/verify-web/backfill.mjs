@@ -410,7 +410,11 @@ export async function verifyBackfill({ page, mediaBtn, dshHome }) {
     );
     await bfTagsInput.fill('E2EClearAllProbe');
     await page.locator('[data-testid="backfill-clear-all-tags-btn"]').click();
-    assert.equal(await bfTagsInput.inputValue(), '', 'Expected Clear All to empty backfill-tags-input');
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="backfill-tags-input"]')?.value === '',
+      undefined,
+      { timeout: 5000 },
+    );
 
     // Verify E2ENoiseA synced into TagManagementPanel Scraped Blacklist sub-tab, then remove it
     await page.click('[data-testid="toggle-tag-mgmt-btn"]');
