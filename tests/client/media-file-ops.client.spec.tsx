@@ -57,7 +57,7 @@ function createMockNamespace(options?: {
   readonly items?: readonly MediaSearchItem[];
   readonly degraded?: boolean;
   readonly moveMedia?: (input: { mediaId: string; targetSubdir: string; expectedRevision: number }) => Promise<{ ok: true; value: MoveMediaResult }>;
-  readonly deleteMedia?: (input: { mediaId: string; expectedRevision: number }) => Promise<{ ok: true; value: DeleteMediaResult }>;
+  readonly deleteMedia?: (input: { mediaId: string; expectedRevision: number; purgeMissing?: boolean | undefined }) => Promise<{ ok: true; value: DeleteMediaResult }>;
 }) {
   const currentItems = [...(options?.items ?? SAMPLE_ITEMS)];
 
