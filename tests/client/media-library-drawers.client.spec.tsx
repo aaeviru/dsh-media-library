@@ -332,7 +332,7 @@ describe('MediaFileDialogs', () => {
 
     fireEvent.click(screen.getByTestId('media-delete-confirm-btn'));
     await waitFor(() => {
-      expect(onDeleteSuccess).toHaveBeenCalledWith('77', '.trash/sample.mp4');
+      expect(onDeleteSuccess).toHaveBeenCalledWith('77', '.trash/sample.mp4', false);
     });
 
     fireEvent.keyDown(window, { key: 'Escape' });
