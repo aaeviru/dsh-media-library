@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import {
   CURRENT_SCHEMA_VERSION,
@@ -1122,6 +1123,104 @@ describe('Indexed Media Single-File Move & Soft-Delete (Issue #83)', () => {
         assert.equal(statusRow.status, 'indexed');
       } finally {
         verifyDb.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses purgeMissing via production containment when root realpath fails with ENOENT after lstat succeeds (#139)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-purge-real-containment-'));
+    const realNasRoot = path.join(tmpDir, 'real-nas');
+    fs.mkdirSync(realNasRoot, { recursive: true });
+    const realUncRoot = `/${realNasRoot.replace(/\\/g, '/')}`;
+    const dbPath = path.join(tmpDir, 'library.sqlite3');
+    const realRoots: MediaRootConfig[] = [
+      { rootId: 'nas-main', label: 'NAS Main', canonicalUncRoot: realUncRoot, enabled: true },
+    ];
+    try {
+      const { db } = openMediaLibraryDatabase({ dbPath });
+      try {
+        await migrateDatabase(db, { dbPath });
+        const goneItem = seedIndexedMedia(db, {
+          uncRoot: realUncRoot,
+          relativePath: '2026/real-gone.mp4',
+          filename: 'real-gone.mp4',
+          status: 'missing',
+          tags: ['TagA', 'TagB'],
+          withTextField: true,
+          withLegacyIds: true,
+          withManifest: true,
+        });
+        const hereItem = seedIndexedMedia(db, {
+          uncRoot: realUncRoot,
+          relativePath: '2026/real-here.mp4',
+          filename: 'real-here.mp4',
+          status: 'missing',
+          tags: ['KeepTag'],
+        });
+        const hereDiskPath = path.join(realNasRoot, '2026', 'real-here.mp4');
+        fs.mkdirSync(path.dirname(hereDiskPath), { recursive: true });
+        fs.writeFileSync(hereDiskPath, 'present-bytes');
+
+        // Case 1: root lstat succeeds, root realpath throws ENOENT -> MUST return NAS_OFFLINE_OR_TIMEOUT and keep DB rows
+        const origRealpath = fsp.realpath.bind(fsp);
+        const realpathMock = mock.method(fsp, 'realpath', async (p: fs.PathLike, ...rest: unknown[]) => {
+          if (String(p) === realUncRoot) {
+            throw Object.assign(new Error('simulated root realpath ENOENT'), { code: 'ENOENT' });
+          }
+          return origRealpath(p, ...(rest as []));
+        });
+        try {
+          const rootFailRes = await softDeleteIndexedMediaFile(db, {
+            mediaId: String(goneItem.mediaId),
+            expectedRevision: 1,
+            purgeMissing: true,
+            roots: realRoots,
+          });
+          assert.equal(rootFailRes.ok, false);
+          assert.equal(rootFailRes.code, 'NAS_OFFLINE_OR_TIMEOUT');
+          assert.ok(db.prepare('SELECT id FROM media_files WHERE id = ?').get(goneItem.mediaId));
+          assert.equal(
+            (db.prepare('SELECT COUNT(*) AS c FROM media_tags WHERE media_id = ?').get(goneItem.mediaId) as { c: number }).c,
+            2,
+          );
+          assert.equal(
+            (db.prepare('SELECT COUNT(*) AS c FROM ingestion_manifests WHERE indexed_media_id = ?').get(goneItem.mediaId) as { c: number }).c,
+            1,
+          );
+        } finally {
+          realpathMock.mock.restore();
+        }
+
+        // Case 2: production containment rejects purge when file actually exists on disk
+        const existsRes = await softDeleteIndexedMediaFile(db, {
+          mediaId: String(hereItem.mediaId),
+          expectedRevision: 1,
+          purgeMissing: true,
+          roots: realRoots,
+        });
+        assert.equal(existsRes.ok, false);
+        assert.equal(existsRes.code, 'FILE_EXISTS_ON_DISK');
+        assert.ok(db.prepare('SELECT id FROM media_files WHERE id = ?').get(hereItem.mediaId));
+
+        // Case 3: production containment allows purge when root is healthy and descendant is genuinely missing
+        const purgedRes = await softDeleteIndexedMediaFile(db, {
+          mediaId: String(goneItem.mediaId),
+          expectedRevision: 1,
+          purgeMissing: true,
+          roots: realRoots,
+        });
+        assert.equal(purgedRes.ok, true);
+        assert.equal(purgedRes.purgedMissing, true);
+        assert.equal(purgedRes.deletedTagCount, 2);
+        assert.equal(db.prepare('SELECT id FROM media_files WHERE id = ?').get(goneItem.mediaId), undefined);
+        assert.equal(
+          (db.prepare('SELECT COUNT(*) AS c FROM ingestion_manifests WHERE indexed_media_id = ?').get(goneItem.mediaId) as { c: number }).c,
+          0,
+        );
+      } finally {
+        db.close();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -421,4 +421,73 @@ describe('MediaLibraryPanel Move & Soft-Delete Dialogs (Issue #83)', () => {
       expect(screen.getByTestId('media-op-status-banner').textContent).toBe(en.deleteMediaPurgedSuccess);
     });
   });
+
+  it('persists probeMedia before exiting purge mode on FILE_EXISTS_ON_DISK (#139)', async () => {
+    const { ns } = createMockNamespace({
+      deleteMedia: async () => ({
+        ok: true as const,
+        value: {
+          ok: false,
+          code: 'FILE_EXISTS_ON_DISK',
+          message: 'File exists on disk',
+        },
+      }),
+    });
+    const probeMedia = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true as const,
+        value: {
+          ok: false as const,
+          code: 'NAS_OFFLINE_OR_TIMEOUT',
+          message: 'NAS offline',
+        },
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        value: {
+          ok: true as const,
+          mediaId: '101',
+          action: 'probe' as const,
+          resolvedUncPath: '\\\\NAS\\RealShare\\2026\\11\\clip-101.mp4',
+          elapsedMs: 1,
+        },
+      });
+    (ns as unknown as { probeMedia: typeof probeMedia }).probeMedia = probeMedia;
+
+    render(<MediaLibraryPanel t={t} mediaLibrary={ns} />);
+
+    // Enter purge mode via FILE_NOT_FOUND? Mock returns FILE_EXISTS_ON_DISK directly once in purge mode,
+    // so override the first deleteMedia response to FILE_NOT_FOUND to reach purge mode cleanly.
+    const deleteMediaMock = ns.deleteMedia as ReturnType<typeof vi.fn>;
+    deleteMediaMock.mockResolvedValueOnce({
+      ok: true as const,
+      value: {
+        ok: false,
+        code: 'FILE_NOT_FOUND',
+        message: 'Source file not found',
+      },
+    });
+
+    fireEvent.click(await screen.findByTestId('delete-media-btn-101'));
+    fireEvent.click(screen.getByTestId('media-delete-confirm-btn'));
+    fireEvent.click(await screen.findByTestId('media-delete-switch-purge-btn'));
+    expect(screen.getByTestId('media-delete-confirm-btn').textContent).toBe(en.deleteMediaPurgeBtn);
+
+    // 1. First FILE_EXISTS_ON_DISK with failed probeMedia -> keeps purge mode & recheck button
+    fireEvent.click(screen.getByTestId('media-delete-confirm-btn'));
+    await waitFor(() => {
+      expect(probeMedia).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('media-delete-error').textContent).toBe(en.deleteMediaExistsOnDiskErr);
+      expect(screen.getByTestId('media-delete-recheck-btn')).toBeTruthy();
+      expect(screen.getByTestId('media-delete-confirm-btn').textContent).toBe(en.deleteMediaPurgeBtn);
+    });
+
+    // 2. Second FILE_EXISTS_ON_DISK with successful probeMedia -> exits purge mode
+    fireEvent.click(screen.getByTestId('media-delete-confirm-btn'));
+    await waitFor(() => {
+      expect(probeMedia).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('media-delete-confirm-btn').textContent).toBe(en.deleteMediaConfirmBtn);
+    });
+  });
 });

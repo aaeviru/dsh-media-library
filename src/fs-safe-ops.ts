@@ -110,7 +110,12 @@ export async function verifyLocalFilesystemContainment(
   expectFile: boolean,
 ): Promise<
   | { readonly ok: true; readonly fileSize?: number }
-  | { readonly ok: false; readonly code: 'FILE_NOT_FOUND' | 'PATH_TRAVERSAL_REJECTED'; readonly message: string }
+  | {
+      readonly ok: false;
+      readonly code: 'FILE_NOT_FOUND' | 'PATH_TRAVERSAL_REJECTED';
+      readonly message: string;
+      readonly rootUnavailable?: boolean;
+    }
 > {
   let baseReal: string;
   try {
@@ -120,18 +125,25 @@ export async function verifyLocalFilesystemContainment(
         ok: false,
         code: 'PATH_TRAVERSAL_REJECTED',
         message: 'Base directory must be a real directory, not a symlink.',
+        rootUnavailable: true,
       };
     }
     baseReal = await fsp.realpath(path.toNamespacedPath(baseDir));
   } catch (err) {
     const errno = (err as NodeJS.ErrnoException)?.code;
     if (errno === 'ENOENT') {
-      return { ok: false, code: 'FILE_NOT_FOUND', message: `Base directory not found: ${baseDir} (${errno})` };
+      return {
+        ok: false,
+        code: 'FILE_NOT_FOUND',
+        message: `Base directory not found: ${baseDir} (${errno})`,
+        rootUnavailable: true,
+      };
     }
     return {
       ok: false,
       code: 'PATH_TRAVERSAL_REJECTED',
       message: `Unable to validate base directory (${errno || 'ERROR'}): ${err instanceof Error ? err.message : String(err)}`,
+      rootUnavailable: true,
     };
   }
 

@@ -365,10 +365,19 @@ function DeleteMediaDialog({
           setError(val.message || t('errGeneric'));
           setCanSwitchToPurge(true);
         } else if (val.code === 'FILE_EXISTS_ON_DISK') {
-          setPurgeMode(false);
-          setCanSwitchToPurge(false);
           setError(t('deleteMediaExistsOnDiskErr'));
-          onProbeRecovered?.(target.mediaId);
+          if (typeof mediaLibrary.probeMedia === 'function') {
+            try {
+              const probeRes = await mediaLibrary.probeMedia(target.mediaId);
+              if (probeRes.ok && probeRes.value.ok) {
+                setPurgeMode(false);
+                setCanSwitchToPurge(false);
+                onProbeRecovered?.(target.mediaId);
+              }
+            } catch {
+              // Keep purgeMode/recheck button available when status persistence probe fails.
+            }
+          }
         } else if (val.code === 'NAS_OFFLINE_OR_TIMEOUT') {
           setError(t('deleteMediaNasOfflineErr'));
         } else {

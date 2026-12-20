@@ -180,11 +180,23 @@ async function verifySourceMediaFile(
   includeFileSize: boolean,
 ): Promise<
   | { readonly ok: true; readonly fileSize: number }
-  | { readonly ok: false; readonly code: 'FILE_NOT_FOUND' | 'PATH_TRAVERSAL_REJECTED'; readonly message: string }
+  | {
+      readonly ok: false;
+      readonly code: 'FILE_NOT_FOUND' | 'PATH_TRAVERSAL_REJECTED';
+      readonly message: string;
+      readonly rootUnavailable?: boolean;
+    }
 > {
   if (fileOps === defaultIngestionFileOps) {
     const srcCheck = await verifyLocalFilesystemContainment(canonicalRoot, srcPath, true);
-    if (!srcCheck.ok) return fail(srcCheck.code, srcCheck.message);
+    if (!srcCheck.ok) {
+      return {
+        ok: false,
+        code: srcCheck.code,
+        message: srcCheck.message,
+        ...(srcCheck.rootUnavailable ? { rootUnavailable: true } : {}),
+      };
+    }
     return { ok: true, fileSize: includeFileSize ? (srcCheck.fileSize ?? (await fileOps.statSize(srcPath))) : 0 };
   }
   if (!(await fileOps.exists(srcPath))) {
@@ -591,20 +603,7 @@ export async function softDeleteIndexedMediaFile(
   }
 
   if (options.purgeMissing === true) {
-    if (fileOps === defaultIngestionFileOps) {
-      try {
-        const rootStat = await fsp.lstat(path.toNamespacedPath(canonicalRoot));
-        if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-          return fail('NAS_OFFLINE_OR_TIMEOUT', `Media root is unavailable or not a directory: ${canonicalRoot}`);
-        }
-      } catch (err) {
-        const errno = (err as NodeJS.ErrnoException)?.code ?? 'ERROR';
-        return fail(
-          'NAS_OFFLINE_OR_TIMEOUT',
-          `Media root is unreachable (${errno}); refusing to purge missing record: ${canonicalRoot}`,
-        );
-      }
-    } else if (!(await fileOps.exists(canonicalRoot))) {
+    if (fileOps !== defaultIngestionFileOps && !(await fileOps.exists(canonicalRoot))) {
       return fail(
         'NAS_OFFLINE_OR_TIMEOUT',
         `Media root is unreachable; refusing to purge missing record: ${canonicalRoot}`,
@@ -618,7 +617,13 @@ export async function softDeleteIndexedMediaFile(
         'File exists on disk; use normal delete or recheck status instead of purging as missing.',
       );
     }
-    if (absenceCheck.code === 'PATH_TRAVERSAL_REJECTED') {
+    if (absenceCheck.rootUnavailable) {
+      return fail(
+        'NAS_OFFLINE_OR_TIMEOUT',
+        `Media root is unreachable; refusing to purge missing record: ${absenceCheck.message}`,
+      );
+    }
+    if (absenceCheck.code !== 'FILE_NOT_FOUND') {
       return absenceCheck;
     }
 
