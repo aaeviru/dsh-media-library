@@ -739,7 +739,7 @@ export function MediaLibraryPanel({
   );
 
   const handleDeleteSuccess = useCallback(
-    async (deletedId: string, trashRelativePath: string) => {
+    async (deletedId: string, trashRelativePath: string | null, purgedMissing?: boolean) => {
       setDeleteTarget(null);
       setSelectedMediaIds((prev) => {
         if (!prev.has(deletedId)) return prev;
@@ -749,7 +749,9 @@ export function MediaLibraryPanel({
       });
       setMediaOpStatus({
         ok: true,
-        message: `${t('deleteMediaSuccessPrefix')} ${trashRelativePath}`,
+        message: purgedMissing
+          ? t('deleteMediaPurgedSuccess')
+          : `${t('deleteMediaSuccessPrefix')} ${trashRelativePath ?? '.trash'}`,
       });
       await Promise.all([
         executeSearch({ preserveAppliedFilters: true }),
@@ -761,6 +763,15 @@ export function MediaLibraryPanel({
     },
     [coordinator, executeSearch, loadTags, mediaLibrary, t],
   );
+
+  const handleProbeRecovered = useCallback((mediaId: string) => {
+    setItems((prev) =>
+      prev.map((it) => (it.mediaId === mediaId ? { ...it, status: 'indexed' } : it)),
+    );
+    setDeleteTarget((prev) =>
+      prev && prev.mediaId === mediaId ? { ...prev, status: 'indexed' } : prev,
+    );
+  }, []);
 
   const handleRowKeyDown = useCallback(
     (ev: ReactKeyboardEvent<HTMLTableRowElement>, item: MediaSearchItem) => {
@@ -1822,6 +1833,7 @@ export function MediaLibraryPanel({
         onRevisionConflict={handleFileOpRevisionConflict}
         onMoveSuccess={handleMoveSuccess}
         onDeleteSuccess={handleDeleteSuccess}
+        onProbeRecovered={handleProbeRecovered}
       />
     </div>
   );

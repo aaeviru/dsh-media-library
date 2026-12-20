@@ -33,7 +33,12 @@ export interface MediaFileDialogsProps {
   readonly onBusyChange: (busy: boolean) => void;
   readonly onRevisionConflict: () => void;
   readonly onMoveSuccess: (relativePath: string) => Promise<void>;
-  readonly onDeleteSuccess: (mediaId: string, trashRelativePath: string) => Promise<void>;
+  readonly onDeleteSuccess: (
+    mediaId: string,
+    trashRelativePath: string | null,
+    purgedMissing?: boolean,
+  ) => Promise<void>;
+  readonly onProbeRecovered?: ((mediaId: string) => void) | undefined;
 }
 
 interface MoveMediaDialogProps {
@@ -258,7 +263,12 @@ interface DeleteMediaDialogProps {
   readonly onClose: () => void;
   readonly onBusyChange: (busy: boolean) => void;
   readonly onRevisionConflict: () => void;
-  readonly onDeleteSuccess: (mediaId: string, trashRelativePath: string) => Promise<void>;
+  readonly onDeleteSuccess: (
+    mediaId: string,
+    trashRelativePath: string | null,
+    purgedMissing?: boolean,
+  ) => Promise<void>;
+  readonly onProbeRecovered?: ((mediaId: string) => void) | undefined;
 }
 
 function DeleteMediaDialog({
@@ -270,34 +280,75 @@ function DeleteMediaDialog({
   onBusyChange,
   onRevisionConflict,
   onDeleteSuccess,
+  onProbeRecovered,
 }: DeleteMediaDialogProps) {
   const [submitting, setSubmitting] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [purgeMode, setPurgeMode] = useState(target.status === 'missing');
+  const [canSwitchToPurge, setCanSwitchToPurge] = useState(false);
+  const [probeNote, setProbeNote] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const busy = submitting || probing;
+
   const handleClose = useCallback(() => {
-    if (submitting) return;
+    if (busy) return;
     onClose();
-  }, [submitting, onClose]);
+  }, [busy, onClose]);
 
   useEffect(() => {
     const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
-      if (ev.key === 'Escape' && !submitting) {
+      if (ev.key === 'Escape' && !busy) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [submitting, onClose]);
+  }, [busy, onClose]);
+
+  const handleRecheck = useCallback(async () => {
+    if (busy || typeof mediaLibrary.probeMedia !== 'function') return;
+    setProbing(true);
+    setError(null);
+    setProbeNote(null);
+    try {
+      const res = await mediaLibrary.probeMedia(target.mediaId);
+      if (!res.ok) {
+        setError(res.error.message || t('rpcError'));
+        return;
+      }
+      if (res.value.ok) {
+        setPurgeMode(false);
+        setCanSwitchToPurge(false);
+        setProbeNote({ ok: true, text: t('probeMediaRecoveredMsg') });
+        onProbeRecovered?.(target.mediaId);
+      } else {
+        setProbeNote({
+          ok: false,
+          text:
+            res.value.code === 'NAS_OFFLINE_OR_TIMEOUT'
+              ? t('deleteMediaNasOfflineErr')
+              : `${t('probeMediaStillMissingMsg')} (${res.value.code})`,
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProbing(false);
+    }
+  }, [busy, mediaLibrary, target.mediaId, t, onProbeRecovered]);
 
   const handleConfirmDelete = useCallback(async () => {
-    if (submitting || isDegraded) return;
+    if (busy || isDegraded) return;
     setSubmitting(true);
     onBusyChange(true);
     setError(null);
+    setProbeNote(null);
     try {
       const res = await mediaLibrary.deleteMedia({
         mediaId: target.mediaId,
         expectedRevision: target.revision,
+        ...(purgeMode ? { purgeMissing: true } : {}),
       });
       if (!res.ok) {
         setError(res.error.message || t('rpcError'));
@@ -310,12 +361,26 @@ function DeleteMediaDialog({
           onRevisionConflict();
         } else if (val.code === 'READ_ONLY_DEGRADED') {
           setError(t('errReadOnlyDegraded'));
+        } else if (val.code === 'FILE_NOT_FOUND') {
+          setError(val.message || t('errGeneric'));
+          setCanSwitchToPurge(true);
+        } else if (val.code === 'FILE_EXISTS_ON_DISK') {
+          setPurgeMode(false);
+          setCanSwitchToPurge(false);
+          setError(t('deleteMediaExistsOnDiskErr'));
+          onProbeRecovered?.(target.mediaId);
+        } else if (val.code === 'NAS_OFFLINE_OR_TIMEOUT') {
+          setError(t('deleteMediaNasOfflineErr'));
         } else {
           setError(val.message || t('errGeneric'));
         }
         return;
       }
-      await onDeleteSuccess(target.mediaId, val.trashRelativePath ?? '.trash');
+      if (val.purgedMissing) {
+        await onDeleteSuccess(target.mediaId, null, true);
+      } else {
+        await onDeleteSuccess(target.mediaId, val.trashRelativePath ?? '.trash', false);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -323,15 +388,17 @@ function DeleteMediaDialog({
       onBusyChange(false);
     }
   }, [
-    submitting,
+    busy,
     isDegraded,
     mediaLibrary,
     target.mediaId,
     target.revision,
+    purgeMode,
     t,
     onBusyChange,
     onRevisionConflict,
     onDeleteSuccess,
+    onProbeRecovered,
   ]);
 
   return (
@@ -358,21 +425,59 @@ function DeleteMediaDialog({
             {t('deleteMediaBoundTags')}: <strong>{target.tags.length}</strong>
           </div>
         </div>
-        <div className={cx(css.banner, css.bannerWarn)}>
-          {t('deleteMediaDialogWarning')}
+        <div className={cx(css.banner, purgeMode ? css.bannerDanger : css.bannerWarn)}>
+          {purgeMode ? t('deleteMediaMissingWarning') : t('deleteMediaDialogWarning')}
         </div>
 
+        {probeNote ? (
+          <div
+            role="status"
+            data-testid="media-delete-probe-note"
+            className={cx(css.banner, probeNote.ok ? css.bannerSuccess : css.bannerWarn)}
+          >
+            {probeNote.text}
+          </div>
+        ) : null}
+
         {error ? (
-          <div role="alert" data-testid="media-delete-error" className={cx(css.banner, css.bannerDanger)}>
-            {error}
+          <div role="alert" data-testid="media-delete-error" className={cx(css.banner, css.bannerDanger, css.stackSm)}>
+            <div>{error}</div>
+            {canSwitchToPurge && !purgeMode ? (
+              <div>
+                <button
+                  type="button"
+                  data-testid="media-delete-switch-purge-btn"
+                  disabled={busy || isDegraded}
+                  onClick={() => {
+                    setError(null);
+                    setCanSwitchToPurge(false);
+                    setPurgeMode(true);
+                  }}
+                  className={cx(css.btn, css.btnSm, css.btnDanger)}
+                >
+                  {t('deleteMediaPurgeFallbackBtn')}
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 
         <div className={css.modalFooter}>
+          {purgeMode && typeof mediaLibrary.probeMedia === 'function' ? (
+            <button
+              type="button"
+              data-testid="media-delete-recheck-btn"
+              disabled={busy}
+              onClick={() => void handleRecheck()}
+              className={css.btn}
+            >
+              {probing ? t('probeMediaCheckingBtn') : t('probeMediaBtn')}
+            </button>
+          ) : null}
           <button
             type="button"
             data-testid="media-delete-cancel-btn"
-            disabled={submitting}
+            disabled={busy}
             onClick={handleClose}
             className={css.btn}
           >
@@ -381,11 +486,13 @@ function DeleteMediaDialog({
           <button
             type="button"
             data-testid="media-delete-confirm-btn"
-            disabled={submitting || isDegraded}
+            disabled={busy || isDegraded}
             onClick={() => void handleConfirmDelete()}
             className={cx(css.btn, css.btnDanger)}
           >
-            {submitting ? t('deleteMediaDeletingBtn') : t('deleteMediaConfirmBtn')}
+            {submitting
+              ? t(purgeMode ? 'deleteMediaPurgingBtn' : 'deleteMediaDeletingBtn')
+              : t(purgeMode ? 'deleteMediaPurgeBtn' : 'deleteMediaConfirmBtn')}
           </button>
         </div>
       </div>
@@ -408,6 +515,7 @@ export function MediaFileDialogs({
   onRevisionConflict,
   onMoveSuccess,
   onDeleteSuccess,
+  onProbeRecovered,
 }: MediaFileDialogsProps) {
   return (
     <>
@@ -435,6 +543,7 @@ export function MediaFileDialogs({
           onBusyChange={onBusyChange}
           onRevisionConflict={onRevisionConflict}
           onDeleteSuccess={onDeleteSuccess}
+          onProbeRecovered={onProbeRecovered}
         />
       ) : null}
     </>

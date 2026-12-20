@@ -350,4 +350,75 @@ describe('MediaLibraryPanel Move & Soft-Delete Dialogs (Issue #83)', () => {
     expect((screen.getByTestId('ctx-move-media') as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByTestId('ctx-delete-media') as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('supports missing-record purge mode, non-launching recheck recovery, and FILE_NOT_FOUND fallback (#139)', async () => {
+    const { ns, deleteMedia } = createMockNamespace({
+      deleteMedia: async (input) => {
+        if (input.purgeMissing) {
+          return {
+            ok: true as const,
+            value: {
+              ok: true,
+              message: 'Removed missing catalog record',
+              mediaId: input.mediaId,
+              deletedTagCount: 1,
+              purgedMissing: true,
+              mutationId: 9,
+            },
+          };
+        }
+        return {
+          ok: true as const,
+          value: {
+            ok: false,
+            code: 'FILE_NOT_FOUND',
+            message: 'Source file not found',
+          },
+        };
+      },
+    });
+    const probeMedia = vi.fn(async (mediaId: string) => ({
+      ok: true as const,
+      value: {
+        ok: true as const,
+        mediaId,
+        action: 'probe' as const,
+        resolvedUncPath: '\\\\NAS\\RealShare\\2026\\11\\clip-101.mp4',
+        elapsedMs: 1,
+      },
+    }));
+    (ns as unknown as { probeMedia: typeof probeMedia }).probeMedia = probeMedia;
+
+    render(<MediaLibraryPanel t={t} mediaLibrary={ns} />);
+
+    // Open delete dialog on row 101 -> normal delete returns FILE_NOT_FOUND -> switch to purge mode
+    fireEvent.click(await screen.findByTestId('delete-media-btn-101'));
+    fireEvent.click(screen.getByTestId('media-delete-confirm-btn'));
+    const switchPurgeBtn = await screen.findByTestId('media-delete-switch-purge-btn');
+    fireEvent.click(switchPurgeBtn);
+
+    // Recheck button recovers status to indexed and switches back out of purge mode
+    fireEvent.click(await screen.findByTestId('media-delete-recheck-btn'));
+    await waitFor(() => {
+      expect(probeMedia).toHaveBeenCalledWith('101');
+      expect(screen.getByTestId('media-delete-probe-note').textContent).toBe(en.probeMediaRecoveredMsg);
+      expect(screen.getByTestId('media-delete-confirm-btn').textContent).toBe(en.deleteMediaConfirmBtn);
+    });
+
+    // Trigger FILE_NOT_FOUND -> switch to purge -> confirm purgeMissing: true
+    fireEvent.click(screen.getByTestId('media-delete-confirm-btn'));
+    fireEvent.click(await screen.findByTestId('media-delete-switch-purge-btn'));
+    expect(screen.getByTestId('media-delete-confirm-btn').textContent).toBe(en.deleteMediaPurgeBtn);
+    fireEvent.click(screen.getByTestId('media-delete-confirm-btn'));
+
+    await waitFor(() => {
+      expect(deleteMedia).toHaveBeenLastCalledWith({
+        mediaId: '101',
+        expectedRevision: 3,
+        purgeMissing: true,
+      });
+      expect(screen.queryByTestId('media-delete-dialog')).toBeNull();
+      expect(screen.getByTestId('media-op-status-banner').textContent).toBe(en.deleteMediaPurgedSuccess);
+    });
+  });
 });

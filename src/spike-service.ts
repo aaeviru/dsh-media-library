@@ -140,6 +140,7 @@ export class MediaLibrarySpikeService {
   exportMappingReport(input: T.ExportMappingReportInput): Promise<T.ExportMappingReportResult> { return this.lifecycle.exportMappingReport(input); }
   openMedia(mediaId: string): Promise<T.MediaActionResult> { return this.nativeActions.openMedia(mediaId); }
   revealMedia(mediaId: string): Promise<T.MediaActionResult> { return this.nativeActions.revealMedia(mediaId); }
+  probeMedia(mediaId: string): Promise<T.MediaActionResult> { return this.nativeActions.probeMedia(mediaId); }
   openStagingFile(input: T.OpenStagingFileInput): Promise<T.MediaActionResult> { return this.nativeActions.openStagingFile(input); }
 
   getLibraryOverview(): Promise<T.LibraryOverview> {
@@ -623,12 +624,19 @@ export class MediaLibrarySpikeService {
   }
 
   deleteMedia(input: T.DeleteMediaInput): Promise<T.DeleteMediaResult> {
+    const label = input?.purgeMissing
+      ? `Purging missing media record #${input?.mediaId ?? ''}...`
+      : `Moving indexed media #${input?.mediaId ?? ''} to .trash...`;
     return this.runFileLockedWrite(
       input, ['uncPath', 'tempPath'], 'Client must submit mediaId and expectedRevision, not raw uncPath or tempPath.',
-      `media:${input?.mediaId ?? ''}`, `Moving indexed media #${input?.mediaId ?? ''} to .trash...`,
+      `media:${input?.mediaId ?? ''}`, label,
       (db) => softDeleteIndexedMediaFile(db, {
-        mediaId: input.mediaId, expectedRevision: input.expectedRevision,
-        roots: this.config.resolveEffectiveRootsForMediaId(db, input.mediaId), fileOps: this.ingestionFileOps, now: this.now,
+        mediaId: input.mediaId,
+        expectedRevision: input.expectedRevision,
+        purgeMissing: input.purgeMissing,
+        roots: this.config.resolveEffectiveRootsForMediaId(db, input.mediaId),
+        fileOps: this.ingestionFileOps,
+        now: this.now,
       }),
     );
   }

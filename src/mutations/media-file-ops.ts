@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { parsePositiveMediaId } from '../domain/normalize.ts';
 import {
+  buildSafeTrashFilename,
   defaultIngestionFileOps,
   ensureContainedDirectory,
   moveFileNoOverwrite,
@@ -58,13 +59,13 @@ export async function isDirectoryInsideOrEqualRealpath(
 ): Promise<boolean> {
   let boundaryReal: string;
   try {
-    boundaryReal = await fsp.realpath(boundaryDir);
+    boundaryReal = await fsp.realpath(path.toNamespacedPath(boundaryDir));
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return false;
     throw err;
   }
-  const candidateReal = await fsp.realpath(candidateDir);
+  const candidateReal = await fsp.realpath(path.toNamespacedPath(candidateDir));
   const normBoundary = normalizePath(boundaryReal);
   const normCandidate = normalizePath(candidateReal);
   if (!normBoundary.ok || !normCandidate.ok) return false;
@@ -397,13 +398,13 @@ export async function moveIndexedMediaFile(
     if (fileOps === defaultIngestionFileOps) {
       let stagingReal: string | null = null;
       try {
-        stagingReal = await fsp.realpath(stagingNorm.path);
+        stagingReal = await fsp.realpath(path.toNamespacedPath(stagingNorm.path));
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
         if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
       }
       if (stagingReal !== null) {
-        const rootReal = await fsp.realpath(canonicalRoot);
+        const rootReal = await fsp.realpath(path.toNamespacedPath(canonicalRoot));
         const normStagingReal = normalizePath(stagingReal);
         const projectedDestDir = normalizePath(rootReal, targetSubdir);
         if (normStagingReal.ok && projectedDestDir.ok) {
@@ -521,6 +522,46 @@ export async function moveIndexedMediaFile(
   };
 }
 
+function deleteMediaRecordInTx(
+  db: DatabaseSync,
+  numericId: number,
+  expectedRevision: number,
+  abortWith: TxAbortFn<DeleteMediaErrorCode>,
+  assertNoActiveLinkedTask: () => void,
+): { readonly deletedTagCount: number; readonly deletedManifestIds: number[] } {
+  assertNoActiveLinkedTask();
+
+  const deletedTagCount = Number(
+    (db.prepare('SELECT COUNT(*) AS c FROM media_tags WHERE media_id = ?').get(numericId) as { c: number }).c,
+  );
+  const deletedManifestIds = (
+    db
+      .prepare('SELECT id FROM ingestion_manifests WHERE indexed_media_id = ?')
+      .all(numericId) as Array<{ id: number }>
+  ).map((r) => Number(r.id));
+
+  // Remove non-FK legacy_ids before cascading media_text_fields and deleting media_files.
+  db
+    .prepare(
+      `DELETE FROM legacy_ids
+       WHERE entity_type = 'text_field'
+         AND entity_id IN (SELECT id FROM media_text_fields WHERE media_id = ?)`,
+    )
+    .run(numericId);
+  db.prepare(`DELETE FROM legacy_ids WHERE entity_type = 'entry' AND entity_id = ?`).run(numericId);
+
+  // Delete linked manifests so ON DELETE SET NULL never leaves orphan state='indexed' rows for Reconcile.
+  db.prepare('DELETE FROM ingestion_manifests WHERE indexed_media_id = ?').run(numericId);
+
+  const delInfo = db
+    .prepare('DELETE FROM media_files WHERE id = ? AND revision = ?')
+    .run(numericId, expectedRevision);
+  if (delInfo.changes !== 1) {
+    abortWith('REVISION_CONFLICT', `Media #${numericId} changed concurrently; reload and retry.`, 'REVISION_CONFLICT');
+  }
+  return { deletedTagCount, deletedManifestIds };
+}
+
 export async function softDeleteIndexedMediaFile(
   db: DatabaseSync,
   options: DeleteMediaInput & {
@@ -549,6 +590,91 @@ export async function softDeleteIndexedMediaFile(
     return fail('PATH_TRAVERSAL_REJECTED', `Refused to delete hidden or .trash path inside media root: ${row.relative_path}`);
   }
 
+  if (options.purgeMissing === true) {
+    if (fileOps === defaultIngestionFileOps) {
+      try {
+        const rootStat = await fsp.lstat(path.toNamespacedPath(canonicalRoot));
+        if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+          return fail('NAS_OFFLINE_OR_TIMEOUT', `Media root is unavailable or not a directory: ${canonicalRoot}`);
+        }
+      } catch (err) {
+        const errno = (err as NodeJS.ErrnoException)?.code ?? 'ERROR';
+        return fail(
+          'NAS_OFFLINE_OR_TIMEOUT',
+          `Media root is unreachable (${errno}); refusing to purge missing record: ${canonicalRoot}`,
+        );
+      }
+    } else if (!(await fileOps.exists(canonicalRoot))) {
+      return fail(
+        'NAS_OFFLINE_OR_TIMEOUT',
+        `Media root is unreachable; refusing to purge missing record: ${canonicalRoot}`,
+      );
+    }
+
+    const absenceCheck = await verifySourceMediaFile(canonicalRoot, srcPath, row.relative_path, fileOps, false);
+    if (absenceCheck.ok) {
+      return fail(
+        'FILE_EXISTS_ON_DISK',
+        'File exists on disk; use normal delete or recheck status instead of purging as missing.',
+      );
+    }
+    if (absenceCheck.code === 'PATH_TRAVERSAL_REJECTED') {
+      return absenceCheck;
+    }
+
+    const outcome = runMutation(
+      db,
+      'media.purge_missing',
+      (env) => {
+        const current = lookupMediaFile(env.db, numericId);
+        if (!current) abort('MEDIA_NOT_FOUND', `Media #${numericId} does not exist.`);
+        if (Number(current.revision) !== expectedRevision) {
+          abort('REVISION_CONFLICT', `Media #${numericId} changed (expected revision ${expectedRevision}, current ${current.revision}); reload and retry.`);
+        }
+        const assertNoActiveLinkedTask = (): void => {
+          const txActive = findActiveLinkedManifestTask(env.db, numericId);
+          if (txActive) abort('IN_PROGRESS', `Task #${txActive.id} currently freezes a manifest linked to media #${numericId}.`);
+        };
+        const { deletedTagCount, deletedManifestIds } = deleteMediaRecordInTx(
+          env.db,
+          numericId,
+          expectedRevision,
+          (_code, message, mutationCode) => abort(mutationCode ?? 'INTERNAL_ERROR', message),
+          assertNoActiveLinkedTask,
+        );
+        return {
+          payload: {
+            mediaId: numericId,
+            rootId: current.root_id,
+            filename: leafFilename,
+            relativePath: current.relative_path,
+            purgedMissing: true,
+            deletedTagCount,
+            deletedManifestIds,
+          },
+          result: {
+            mediaId: String(numericId),
+            deletedTagCount,
+          },
+        };
+      },
+      { now: nowFn },
+    );
+
+    if (!outcome.ok) {
+      return fail(outcome.code as DeleteMediaErrorCode, outcome.message);
+    }
+
+    return {
+      ok: true,
+      message: `Removed missing catalog record for '${leafFilename}'.`,
+      mediaId: outcome.mediaId,
+      deletedTagCount: outcome.deletedTagCount,
+      purgedMissing: true,
+      mutationId: outcome.mutationId,
+    };
+  }
+
   const srcCheck = await verifySourceMediaFile(canonicalRoot, srcPath, row.relative_path, fileOps, true);
   if (!srcCheck.ok) return srcCheck;
   const actualSize = srcCheck.fileSize;
@@ -563,8 +689,6 @@ export async function softDeleteIndexedMediaFile(
     return fail('TRASH_MOVE_FAILED', `Failed to prepare .trash directory: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  const ext = path.posix.extname(leafFilename);
-  const stem = leafFilename.slice(0, leafFilename.length - ext.length);
   const stamp = nowFn().toISOString().replace(/[:.]/g, '-');
 
   let trashPath = '';
@@ -572,7 +696,7 @@ export async function softDeleteIndexedMediaFile(
   let moved = false;
   let lastMoveError: unknown = null;
   for (let attempt = 0; attempt < 5; attempt++) {
-    const trashName = `${stem}.${stamp}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+    const trashName = buildSafeTrashFilename(leafFilename, stamp, crypto.randomBytes(4).toString('hex'));
     const trashPathRes = normalizePath(trashDir, trashName);
     if (!trashPathRes.ok) {
       lastMoveError = new Error(trashPathRes.message);
@@ -609,36 +733,13 @@ export async function softDeleteIndexedMediaFile(
     formatRollbackFailed: (dbErr, rollbackErr) =>
       `File moved to ${trashRelativePath}, DB cleanup failed (${dbErr}), and rollback failed (${rollbackErr}).`,
     body: (env, current, abortWith, assertNoActiveLinkedTask) => {
-      assertNoActiveLinkedTask();
-
-      const deletedTagCount = Number(
-        (env.db.prepare('SELECT COUNT(*) AS c FROM media_tags WHERE media_id = ?').get(numericId) as { c: number }).c,
+      const { deletedTagCount, deletedManifestIds } = deleteMediaRecordInTx(
+        env.db,
+        numericId,
+        expectedRevision,
+        abortWith,
+        assertNoActiveLinkedTask,
       );
-      const deletedManifestIds = (
-        env.db
-          .prepare('SELECT id FROM ingestion_manifests WHERE indexed_media_id = ?')
-          .all(numericId) as Array<{ id: number }>
-      ).map((r) => Number(r.id));
-
-      // Remove non-FK legacy_ids before cascading media_text_fields and deleting media_files.
-      env.db
-        .prepare(
-          `DELETE FROM legacy_ids
-           WHERE entity_type = 'text_field'
-             AND entity_id IN (SELECT id FROM media_text_fields WHERE media_id = ?)`,
-        )
-        .run(numericId);
-      env.db.prepare(`DELETE FROM legacy_ids WHERE entity_type = 'entry' AND entity_id = ?`).run(numericId);
-
-      // Delete linked manifests so ON DELETE SET NULL never leaves orphan state='indexed' rows for Reconcile.
-      env.db.prepare('DELETE FROM ingestion_manifests WHERE indexed_media_id = ?').run(numericId);
-
-      const delInfo = env.db
-        .prepare('DELETE FROM media_files WHERE id = ? AND revision = ?')
-        .run(numericId, expectedRevision);
-      if (delInfo.changes !== 1) {
-        abortWith('REVISION_CONFLICT', `Media #${numericId} changed concurrently; reload and retry.`, 'REVISION_CONFLICT');
-      }
 
       return {
         payload: {

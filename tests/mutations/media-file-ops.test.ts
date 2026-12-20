@@ -11,6 +11,7 @@ import {
   runDatabaseHealthChecks,
 } from '../../src/db/schema.ts';
 import {
+  buildSafeTrashFilename,
   defaultIngestionFileOps,
   ensureContainedDirectory,
   type IngestionFileOps,
@@ -995,6 +996,132 @@ describe('Indexed Media Single-File Move & Soft-Delete (Issue #83)', () => {
         assert.equal(row.revision, 1);
       } finally {
         db.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('caps .trash filenames to <= 240 UTF-8 bytes without splitting multi-byte CJK/emoji or losing extension (#139)', () => {
+    const stamp = '2026-12-20T16-50-00-000Z';
+    const randHex = 'deadbeef';
+    const longCjk = `${'日本語タイトルテスト'.repeat(15)}😀.mp4`;
+    assert.ok(Buffer.byteLength(longCjk, 'utf8') > 255);
+
+    const safe = buildSafeTrashFilename(longCjk, stamp, randHex);
+    assert.ok(Buffer.byteLength(safe, 'utf8') <= 240, `Expected <= 240 bytes, got ${Buffer.byteLength(safe, 'utf8')}`);
+    assert.ok(safe.endsWith(`.${stamp}-${randHex}.mp4`), `Expected preserved suffix+ext, got ${safe}`);
+    assert.equal(safe.includes('\uFFFD'), false, 'Must not contain replacement character from split UTF-8');
+    // Verify no lone surrogates
+    assert.equal(/[\uD800-\uDFFF]/.test(safe), false, 'Must not contain broken surrogate pair');
+
+    const shortName = buildSafeTrashFilename('clip.mkv', stamp, randHex);
+    assert.equal(shortName, `clip.${stamp}-${randHex}.mkv`);
+  });
+
+  it('purges missing catalog records safely with root-online and file-absent guards, and supports non-launching probeMedia (#139)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-purge-missing-'));
+    const { nasRoot, dbPath, uncRoot, roots, fileOps } = createMappedEnv(tmpDir);
+    try {
+      const { db } = openMediaLibraryDatabase({ dbPath });
+      try {
+        await migrateDatabase(db, { dbPath });
+        const missingItem = seedIndexedMedia(db, {
+          relativePath: '2026/gone.mp4',
+          filename: 'gone.mp4',
+          status: 'missing',
+          tags: ['TagA', 'TagB'],
+          withTextField: true,
+          withLegacyIds: true,
+          withManifest: true,
+        });
+        const existingItem = seedIndexedMedia(db, {
+          relativePath: '2026/still-here.mp4',
+          filename: 'still-here.mp4',
+          status: 'missing',
+          tags: ['KeepTag'],
+        });
+        const existingDiskPath = path.join(nasRoot, '2026', 'still-here.mp4');
+        fs.mkdirSync(path.dirname(existingDiskPath), { recursive: true });
+        fs.writeFileSync(existingDiskPath, 'restored-video');
+
+        // 1. Refuse purge when file actually exists on disk
+        const existsErr = await softDeleteIndexedMediaFile(db, {
+          mediaId: String(existingItem.mediaId),
+          expectedRevision: 1,
+          purgeMissing: true,
+          roots,
+          fileOps,
+        });
+        assert.equal(existsErr.ok, false);
+        assert.equal(existsErr.code, 'FILE_EXISTS_ON_DISK');
+        assert.ok(db.prepare('SELECT id FROM media_files WHERE id = ?').get(existingItem.mediaId));
+
+        // 2. Refuse purge when NAS root is unreachable / offline
+        const offlineFileOps: IngestionFileOps = {
+          ...fileOps,
+          exists: async (p) => (p === uncRoot ? false : fileOps.exists(p)),
+        };
+        const offlineErr = await softDeleteIndexedMediaFile(db, {
+          mediaId: String(missingItem.mediaId),
+          expectedRevision: 1,
+          purgeMissing: true,
+          roots,
+          fileOps: offlineFileOps,
+        });
+        assert.equal(offlineErr.ok, false);
+        assert.equal(offlineErr.code, 'NAS_OFFLINE_OR_TIMEOUT');
+        assert.ok(db.prepare('SELECT id FROM media_files WHERE id = ?').get(missingItem.mediaId));
+
+        // 3. Purge succeeds when root is online and file is absent
+        const purged = await softDeleteIndexedMediaFile(db, {
+          mediaId: String(missingItem.mediaId),
+          expectedRevision: 1,
+          purgeMissing: true,
+          roots,
+          fileOps,
+        });
+        assert.equal(purged.ok, true);
+        assert.equal(purged.purgedMissing, true);
+        assert.equal(purged.deletedTagCount, 2);
+        assert.equal(db.prepare('SELECT id FROM media_files WHERE id = ?').get(missingItem.mediaId), undefined);
+        assert.equal(
+          (db.prepare('SELECT COUNT(*) AS c FROM ingestion_manifests WHERE indexed_media_id = ?').get(missingItem.mediaId) as { c: number }).c,
+          0,
+        );
+        const audit = db
+          .prepare("SELECT action FROM mutation_log WHERE action = 'media.purge_missing' ORDER BY id DESC LIMIT 1")
+          .get() as { action: string } | undefined;
+        assert.equal(audit?.action, 'media.purge_missing');
+      } finally {
+        db.close();
+      }
+
+      // 4. Verify non-launching probeMedia recovers status 'missing' -> 'indexed' without calling opener
+      let openerCalls = 0;
+      const service = new MediaLibrarySpikeService({
+        baseDir: tmpDir,
+        dbPath,
+        configuredUncRoot: uncRoot,
+        roots,
+        fileProbe: async (resolved) => ({ ok: resolved.includes('still-here.mp4') }),
+        opener: {
+          openPath: async () => { openerCalls += 1; },
+          revealPath: async () => { openerCalls += 1; },
+        },
+      });
+      await service.initialize();
+      const probeRes = await service.probeMedia('2');
+      assert.equal(probeRes.ok, true);
+      assert.equal(probeRes.action, 'probe');
+      assert.equal(openerCalls, 0);
+
+      const { db: verifyDb } = openMediaLibraryDatabase({ dbPath });
+      try {
+        const statusRow = verifyDb.prepare('SELECT status FROM media_files WHERE id = 2').get() as { status: string };
+        assert.equal(statusRow.status, 'indexed');
+      } finally {
+        verifyDb.close();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
