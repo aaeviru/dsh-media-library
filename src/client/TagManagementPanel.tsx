@@ -13,6 +13,7 @@ import type {
 } from '../types.ts';
 import type { MediaLibraryKey } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
+import { TagBlacklistManager } from './ui/TagBlacklistManager.tsx';
 import { TagPicker } from './ui/TagPicker.tsx';
 import { cx } from './ui/primitives.ts';
 import css from './ui/styles.module.css';
@@ -67,13 +68,21 @@ export function TagManagementPanel({
   onChanged,
   focusRequest,
   refreshToken = 0,
+  blacklistRefreshToken = 0,
+  degraded = false,
+  onBlacklistChanged,
 }: {
   t: Translate;
   mediaLibrary: MediaLibraryNamespace;
   onChanged: () => Promise<void> | void;
   focusRequest?: TagManagementFocusRequest | null | undefined;
   refreshToken?: number | undefined;
+  blacklistRefreshToken?: number | undefined;
+  degraded?: boolean | undefined;
+  onBlacklistChanged?: (() => void) | undefined;
 }) {
+  const [activeSubtab, setActiveSubtab] = useState<'tags' | 'blacklist'>('tags');
+  const [blacklistCount, setBlacklistCount] = useState<number | null>(null);
   const [query, setQuery] = useState('');
   const [activeGroupKey, setActiveGroupKey] = useState<string>('all');
   const [showArchived, setShowArchived] = useState(false);
@@ -98,6 +107,8 @@ export function TagManagementPanel({
   const [parentOptionPool, setParentOptionPool] = useState<readonly TagSummary[] | null>(null);
   const [preview, setPreview] = useState<MergePreviewSuccess | null>(null);
   const [confirmingArchive, setConfirmingArchive] = useState(false);
+  const [confirmingArchiveBlacklistTagId, setConfirmingArchiveBlacklistTagId] = useState<number | null>(null);
+  const [detachOnArchiveBlacklist, setDetachOnArchiveBlacklist] = useState(true);
 
   // M5-C (Issue 127): Previewable bulk tags.kind backfill state
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -114,6 +125,22 @@ export function TagManagementPanel({
     bulkPreviewSeqRef.current += 1;
     setBulkPreview(null);
   }, []);
+
+  useEffect(() => {
+    if (typeof mediaLibrary.listTagBlacklist !== 'function') return;
+    let active = true;
+    void mediaLibrary
+      .listTagBlacklist()
+      .then((res) => {
+        if (active && res.ok) {
+          setBlacklistCount(res.value.length);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [mediaLibrary, blacklistRefreshToken]);
 
   const selectedInPage = tags.find((tag) => tag.id === selectedId) ?? null;
   const selected = selectedInPage ?? (detachedSelected?.id === selectedId ? detachedSelected : null);
@@ -252,6 +279,8 @@ export function TagManagementPanel({
     setParentCandidateId(null);
     setParentQuery('');
     setConfirmingArchive(false);
+    setConfirmingArchiveBlacklistTagId((cur) => (cur === selectedId ? cur : null));
+    setDetachOnArchiveBlacklist(true);
   }, [selectedId]);
 
   useEffect(() => {
@@ -464,10 +493,65 @@ export function TagManagementPanel({
   const handleArchive = () => {
     if (!selected) return;
     setConfirmingArchive(false);
+    setConfirmingArchiveBlacklistTagId((cur) => (cur === selectedId ? cur : null));
+    setDetachOnArchiveBlacklist(true);
     return run(
       () => mediaLibrary.archiveTag({ tagId: selected.id, expectedRevision: selected.revision }),
       t('tagMgmtSaved'),
     );
+  };
+
+  const handleArchiveAndBlacklist = async () => {
+    if (!selected || typeof mediaLibrary.archiveAndBlacklistTag !== 'function') return;
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const res = await mediaLibrary.archiveAndBlacklistTag({
+        tagId: selected.id,
+        expectedRevision: selected.revision,
+        detachFromMedia: selected.mediaCount > 0 ? detachOnArchiveBlacklist : false,
+      });
+      if (!res.ok) {
+        setError(res.error.message || t('rpcError'));
+      } else if (res.value.ok) {
+        setConfirmingArchiveBlacklistTagId(null);
+        setBlacklistCount(res.value.entries.length);
+        onBlacklistChanged?.();
+        setMessage(`${t('tagMgmtArchiveBlacklistDone')}: ${selected.name}`);
+        await reload();
+        await Promise.resolve(onChanged());
+      } else {
+        setError(describeMutationError(t, res.value));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBlacklistArchivedTag = async () => {
+    if (!selected || typeof mediaLibrary.addTagBlacklistEntries !== 'function') return;
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const res = await mediaLibrary.addTagBlacklistEntries({ names: [selected.name] });
+      if (!res.ok) {
+        setError(res.error.message || t('rpcError'));
+      } else if (res.value.ok) {
+        setBlacklistCount(res.value.entries.length);
+        onBlacklistChanged?.();
+        setMessage(`${t('blacklistAddedPrefix')}: ${res.value.addedCount}`);
+      } else {
+        setError(res.value.message);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleRestore = () => {
@@ -621,21 +705,63 @@ export function TagManagementPanel({
   return (
     <section data-testid="tag-management-panel" className={css.panel}>
       <div className={css.rowBetween}>
-        <h3 className={css.sectionTitle}>{t('tagMgmtHeading')}</h3>
-        <button
-          type="button"
-          data-testid="tagmgmt-bulk-backfill-toggle"
-          aria-expanded={bulkOpen}
-          disabled={busy}
-          onClick={() => {
-            setBulkOpen((prev) => !prev);
-            invalidateBulkPreview();
-          }}
-          className={cx(css.btn, css.btnSm, bulkOpen && css.btnPrimary)}
-        >
-          {t('tagMgmtBulkBackfillToggle')}
-        </button>
+        <div className={css.rowTight}>
+          <h3 className={css.sectionTitle}>{t('tagMgmtHeading')}</h3>
+          <div className={css.sortSegmented} role="tablist" aria-label={t('tagMgmtHeading')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubtab === 'tags'}
+              data-testid="tagmgmt-subtab-tags"
+              onClick={() => setActiveSubtab('tags')}
+              className={cx(css.sortSegBtn, activeSubtab === 'tags' && css.sortSegBtnActive)}
+            >
+              {t('tagMgmtSubtabTags')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubtab === 'blacklist'}
+              data-testid="tagmgmt-subtab-blacklist"
+              onClick={() => setActiveSubtab('blacklist')}
+              className={cx(css.sortSegBtn, activeSubtab === 'blacklist' && css.sortSegBtnActive)}
+            >
+              {t('tagMgmtSubtabBlacklist')}
+              {blacklistCount !== null ? ` (${blacklistCount})` : ''}
+            </button>
+          </div>
+        </div>
+        {activeSubtab === 'tags' ? (
+          <button
+            type="button"
+            data-testid="tagmgmt-bulk-backfill-toggle"
+            aria-expanded={bulkOpen}
+            disabled={busy}
+            onClick={() => {
+              setBulkOpen((prev) => !prev);
+              invalidateBulkPreview();
+            }}
+            className={cx(css.btn, css.btnSm, bulkOpen && css.btnPrimary)}
+          >
+            {t('tagMgmtBulkBackfillToggle')}
+          </button>
+        ) : null}
       </div>
+
+      {activeSubtab === 'blacklist' ? (
+        <TagBlacklistManager
+          t={t}
+          mediaLibrary={mediaLibrary}
+          degraded={degraded}
+          refreshToken={blacklistRefreshToken}
+          testIdPrefix="tagmgmt-blacklist"
+          onChanged={(nextEntries) => {
+            setBlacklistCount(nextEntries.length);
+            onBlacklistChanged?.();
+          }}
+        />
+      ) : (
+      <>
 
       {bulkOpen ? (
         <div data-testid="tagmgmt-bulk-backfill-panel" className={cx(css.panelCompact, css.stackSm)}>
@@ -1022,15 +1148,28 @@ export function TagManagementPanel({
               {t('tagMgmtRenameBtn')}
             </button>
             {selected.archived ? (
-              <button
-                type="button"
-                data-testid="tagmgmt-restore-btn"
-                disabled={busy}
-                onClick={() => void handleRestore()}
-                className={css.btn}
-              >
-                {t('tagMgmtRestoreBtn')}
-              </button>
+              <span className={css.rowTight}>
+                <button
+                  type="button"
+                  data-testid="tagmgmt-restore-btn"
+                  disabled={busy}
+                  onClick={() => void handleRestore()}
+                  className={css.btn}
+                >
+                  {t('tagMgmtRestoreBtn')}
+                </button>
+                {typeof mediaLibrary.addTagBlacklistEntries === 'function' ? (
+                  <button
+                    type="button"
+                    data-testid="tagmgmt-blacklist-archived-btn"
+                    disabled={busy || degraded}
+                    onClick={() => void handleBlacklistArchivedTag()}
+                    className={css.btn}
+                  >
+                    {t('tagMgmtBlacklistArchivedBtn')}
+                  </button>
+                ) : null}
+              </span>
             ) : confirmingArchive ? (
               <span className={css.rowTight}>
                 <button
@@ -1052,18 +1191,91 @@ export function TagManagementPanel({
                   {t('tagMgmtArchiveCancelBtn')}
                 </button>
               </span>
-            ) : (
-              <button
-                type="button"
-                data-testid="tagmgmt-archive-btn"
-                disabled={busy}
-                onClick={() => setConfirmingArchive(true)}
-                className={cx(css.btn, css.btnDanger)}
-              >
-                {t('tagMgmtArchiveBtn')}
-              </button>
+            ) : confirmingArchiveBlacklistTagId === selected.id ? null : (
+              <span className={css.rowTight}>
+                <button
+                  type="button"
+                  data-testid="tagmgmt-archive-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setConfirmingArchiveBlacklistTagId(null);
+                    setConfirmingArchive(true);
+                  }}
+                  className={cx(css.btn, css.btnDanger)}
+                >
+                  {t('tagMgmtArchiveBtn')}
+                </button>
+                {typeof mediaLibrary.archiveAndBlacklistTag === 'function' ? (
+                  <button
+                    type="button"
+                    data-testid="tagmgmt-archive-blacklist-btn"
+                    disabled={busy || degraded}
+                    onClick={() => {
+                      setConfirmingArchive(false);
+                      setDetachOnArchiveBlacklist(true);
+                      setConfirmingArchiveBlacklistTagId(selected.id);
+                    }}
+                    className={cx(css.btn, css.btnDanger)}
+                  >
+                    {t('tagMgmtArchiveBlacklistBtn')}
+                  </button>
+                ) : null}
+              </span>
             )}
           </div>
+
+          {confirmingArchiveBlacklistTagId === selected.id && !selected.archived ? (
+            <div
+              role="alert"
+              data-testid="tagmgmt-archive-blacklist-confirm"
+              className={cx(css.banner, css.bannerDanger, css.stackSm)}
+            >
+              <div>{t('tagMgmtArchiveBlacklistConfirmTitle')}</div>
+              {(selected.activeDescendantCount ?? 0) > 0 ? (
+                <div data-testid="tagmgmt-archive-descendant-warning" className={css.mutedSm}>
+                  {t('tagMgmtArchiveDescendantWarning').replace(
+                    '{count}',
+                    String(selected.activeDescendantCount ?? 0),
+                  )}
+                </div>
+              ) : null}
+              {selected.mediaCount > 0 ? (
+                <label className={css.checkboxLabel}>
+                  <input
+                    type="checkbox"
+                    data-testid="tagmgmt-archive-blacklist-detach-checkbox"
+                    checked={detachOnArchiveBlacklist}
+                    disabled={busy}
+                    onChange={(e) => setDetachOnArchiveBlacklist(e.target.checked)}
+                  />
+                  {t('tagMgmtArchiveBlacklistDetachLabel').replace(
+                    '{count}',
+                    String(selected.mediaCount),
+                  )}
+                </label>
+              ) : null}
+              <div className={css.rowTight}>
+                <button
+                  type="button"
+                  data-testid="tagmgmt-archive-blacklist-confirm-btn"
+                  disabled={busy || degraded}
+                  onClick={() => void handleArchiveAndBlacklist()}
+                  className={cx(css.btn, css.btnDanger)}
+                >
+                  {t('tagMgmtArchiveBlacklistConfirmBtn')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="tagmgmt-archive-blacklist-cancel-btn"
+                  disabled={busy}
+                  onClick={() => setConfirmingArchiveBlacklistTagId(null)}
+                  className={css.btn}
+                >
+                  {t('tagMgmtArchiveCancelBtn')}
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {confirmingArchive && !selected.archived && (selected.activeDescendantCount ?? 0) > 0 ? (
             <div
@@ -1431,9 +1643,32 @@ export function TagManagementPanel({
                 {isPinned ? t('tagCtxUnpinTop') : t('tagCtxPinTop')}
               </button>
             )}
+            {!ctxTag.archived && typeof mediaLibrary.archiveAndBlacklistTag === 'function' ? (
+              <>
+                <div className={css.contextMenuDivider} />
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="tagmgmt-ctx-archive-blacklist"
+                  disabled={busy || degraded}
+                  onClick={() => {
+                    setRowContextMenu(null);
+                    setSelectedId(ctxTag.id);
+                    setConfirmingArchive(false);
+                    setDetachOnArchiveBlacklist(true);
+                    setConfirmingArchiveBlacklistTagId(ctxTag.id);
+                  }}
+                  className={cx(css.contextMenuItem, css.contextMenuItemDanger)}
+                >
+                  {t('tagCtxArchiveBlacklist')}
+                </button>
+              </>
+            ) : null}
           </div>
         );
       })() : null}
+      </>
+      )}
     </section>
   );
 }

@@ -1275,7 +1275,100 @@ export const applyMediaBackfillResultSchema = z.union([applyMediaBackfillSuccess
 export type ApplyMediaBackfillResult = z.infer<typeof applyMediaBackfillResultSchema>;
 
 // ---------------------------------------------------------------------------
-// Single-source Remote RPC contract registry (all 41 @Remote methods)
+// Metadata scraped-tag blacklist (SQLite single source of truth)
+// ---------------------------------------------------------------------------
+
+export const tagBlacklistEntrySchema = z.object({
+  id: z.number(),
+  rawName: z.string(),
+  normalizedName: z.string(),
+  createdAt: z.string(),
+}).readonly();
+export type TagBlacklistEntry = z.infer<typeof tagBlacklistEntrySchema>;
+
+export const tagBlacklistEntryListSchema = z.array(tagBlacklistEntrySchema);
+
+export const addTagBlacklistInputSchema = z.strictObject({
+  names: z.array(z.string()).readonly(),
+}).readonly();
+export type AddTagBlacklistInput = z.infer<typeof addTagBlacklistInputSchema>;
+
+export const addTagBlacklistResultSchema = z.union([
+  z.object({
+    ok: z.literal(true),
+    added: z.array(tagBlacklistEntrySchema).readonly(),
+    addedCount: z.number(),
+    alreadyPresentCount: z.number(),
+    entries: z.array(tagBlacklistEntrySchema).readonly(),
+  }).readonly(),
+  z.object({
+    ok: z.literal(false),
+    code: z.enum(['INVALID_INPUT', 'READ_ONLY_DEGRADED']),
+    message: z.string(),
+  }).readonly(),
+]);
+export type AddTagBlacklistResult = z.infer<typeof addTagBlacklistResultSchema>;
+
+export const removeTagBlacklistInputSchema = z.strictObject({
+  id: z.number().optional(),
+  rawName: z.string().optional(),
+}).readonly();
+export type RemoveTagBlacklistInput = z.infer<typeof removeTagBlacklistInputSchema>;
+
+export const removeTagBlacklistResultSchema = z.union([
+  z.object({
+    ok: z.literal(true),
+    removedCount: z.number(),
+    entries: z.array(tagBlacklistEntrySchema).readonly(),
+  }).readonly(),
+  z.object({
+    ok: z.literal(false),
+    code: z.enum(['INVALID_INPUT', 'READ_ONLY_DEGRADED']),
+    message: z.string(),
+  }).readonly(),
+]);
+export type RemoveTagBlacklistResult = z.infer<typeof removeTagBlacklistResultSchema>;
+
+export const clearTagBlacklistResultSchema = z.union([
+  z.object({
+    ok: z.literal(true),
+    removedCount: z.number(),
+    entries: z.array(tagBlacklistEntrySchema).readonly(),
+  }).readonly(),
+  z.object({
+    ok: z.literal(false),
+    code: z.literal('READ_ONLY_DEGRADED'),
+    message: z.string(),
+  }).readonly(),
+]);
+export type ClearTagBlacklistResult = z.infer<typeof clearTagBlacklistResultSchema>;
+
+export const archiveAndBlacklistTagInputSchema = z.strictObject({
+  tagId: z.number(),
+  expectedRevision: z.number(),
+  detachFromMedia: z.boolean().optional(),
+}).readonly();
+export type ArchiveAndBlacklistTagInput = z.infer<typeof archiveAndBlacklistTagInputSchema>;
+
+export const archiveAndBlacklistTagSuccessSchema = z.object({
+  ok: z.literal(true),
+  mutationId: z.number(),
+  tagId: z.number(),
+  revision: z.number(),
+  detachedMediaCount: z.number(),
+  addedToBlacklist: z.boolean(),
+  entries: z.array(tagBlacklistEntrySchema).readonly(),
+}).readonly();
+export type ArchiveAndBlacklistTagSuccess = z.infer<typeof archiveAndBlacklistTagSuccessSchema>;
+
+export const archiveAndBlacklistTagResultSchema = z.union([
+  archiveAndBlacklistTagSuccessSchema,
+  mutationErrorSchema,
+]);
+export type ArchiveAndBlacklistTagResult = z.infer<typeof archiveAndBlacklistTagResultSchema>;
+
+// ---------------------------------------------------------------------------
+// Single-source Remote RPC contract registry (all 54 @Remote methods)
 // ---------------------------------------------------------------------------
 
 export interface RemoteParamContract<S extends ZodType = ZodType> {
@@ -1540,6 +1633,29 @@ export const MEDIA_LIBRARY_REMOTE_CONTRACT = {
     description: 'Atomically apply a human-confirmed Metadata Backfill draft (additive-only tags, performers, and base fields).',
     param: { name: 'input', description: 'Media id, expectedRevision, confirmed metadata, additive tags, and performer decisions.', schema: applyMediaBackfillInputSchema, tsType: 'ApplyMediaBackfillInput' },
     result: { schema: applyMediaBackfillResultSchema, tsType: 'ApplyMediaBackfillResult' },
+  },
+  listTagBlacklist: {
+    description: 'List all scraped-tag blacklist entries stored in SQLite (with one-time legacy config import when writable).',
+    result: { schema: tagBlacklistEntryListSchema, tsType: 'TagBlacklistEntry[]', symbol: 'TagBlacklistEntryList' },
+  },
+  addTagBlacklistEntries: {
+    description: 'Add one or more scraped-tag blacklist entries to SQLite atomically.',
+    param: { name: 'input', description: 'Raw tag names (comma/newline entries are parsed and deduplicated).', schema: addTagBlacklistInputSchema, tsType: 'AddTagBlacklistInput' },
+    result: { schema: addTagBlacklistResultSchema, tsType: 'AddTagBlacklistResult' },
+  },
+  removeTagBlacklistEntry: {
+    description: 'Remove a scraped-tag blacklist entry by id or raw tag name.',
+    param: { name: 'input', description: 'Entry id or rawName to remove.', schema: removeTagBlacklistInputSchema, tsType: 'RemoveTagBlacklistInput' },
+    result: { schema: removeTagBlacklistResultSchema, tsType: 'RemoveTagBlacklistResult' },
+  },
+  clearTagBlacklist: {
+    description: 'Clear all scraped-tag blacklist entries from SQLite.',
+    result: { schema: clearTagBlacklistResultSchema, tsType: 'ClearTagBlacklistResult' },
+  },
+  archiveAndBlacklistTag: {
+    description: 'Atomically archive a tag, optionally detach it from linked media, and add its name to the scraped-tag blacklist.',
+    param: { name: 'input', description: 'Tag id, expectedRevision, and optional detachFromMedia flag.', schema: archiveAndBlacklistTagInputSchema, tsType: 'ArchiveAndBlacklistTagInput' },
+    result: { schema: archiveAndBlacklistTagResultSchema, tsType: 'ArchiveAndBlacklistTagResult' },
   },
 } as const satisfies Record<string, RemoteMethodContract>;
 

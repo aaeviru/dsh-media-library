@@ -391,6 +391,62 @@
   font-weight: 700;
 }
 
+.chipRemoveBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+
+.chipBlacklistBtn {
+  font-weight: 600;
+  opacity: 0.72;
+}
+
+@media (hover: hover) {
+  .chipBlacklistBtn:hover:not(:disabled) {
+    color: var(--dsw-alias-state-error-primary);
+    opacity: 1;
+  }
+}
+
+.chipBlacklistBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.blacklistChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.blacklistCompactBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.blacklistUndoBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.settingsTagPreviewRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 4px;
+}
+
 .banner {
   padding: 8px 12px;
   border-radius: 8px;

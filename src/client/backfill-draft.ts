@@ -426,6 +426,68 @@ export function removeCandidateTagFromDraft(
   };
 }
 
+export function clearAllCandidateTags(draft: ReadyBackfillDraft): ReadyBackfillDraft {
+  if (draft.candidateTagNames.length === 0 && draft.pickedTagEntries.length === 0) return draft;
+  return {
+    ...draft,
+    candidateTagNames: [],
+    pickedTagEntries: [],
+  };
+}
+
+export function removeCandidateTagsByPredicate(
+  draft: ReadyBackfillDraft,
+  shouldRemove: (tagName: string, index: number) => boolean,
+): ReadyBackfillDraft {
+  const nextNames: string[] = [];
+  for (let i = 0; i < draft.candidateTagNames.length; i++) {
+    const name = draft.candidateTagNames[i]!;
+    if (!shouldRemove(name, i)) {
+      nextNames.push(name);
+    }
+  }
+  if (nextNames.length === draft.candidateTagNames.length) return draft;
+  const remainingNorms = new Set(nextNames.map((name) => normalizeTagName(name)).filter(Boolean));
+  const nextPicked = draft.pickedTagEntries.filter((entry) =>
+    remainingNorms.has(normalizeTagName(entry.rawName)),
+  );
+  return {
+    ...draft,
+    candidateTagNames: nextNames,
+    pickedTagEntries: nextPicked,
+  };
+}
+
+export function replaceCandidateTagsFromText(
+  draft: ReadyBackfillDraft,
+  rawCommaText: string,
+  existingMediaTags: readonly MediaTagChip[],
+): ReadyBackfillDraft {
+  const existingTagNorms = new Set(existingMediaTags.map((tag) => normalizeTagName(tag.name)));
+  const parts = rawCommaText
+    .split(/[\r\n,，、]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const seen = new Set<string>();
+  const nextNames: string[] = [];
+  for (const part of parts) {
+    const norm = normalizeTagName(part);
+    if (!norm || seen.has(norm) || existingTagNorms.has(norm)) continue;
+    seen.add(norm);
+    nextNames.push(part);
+  }
+
+  const nextPicked = draft.pickedTagEntries.filter((entry) =>
+    seen.has(normalizeTagName(entry.rawName)),
+  );
+  return {
+    ...draft,
+    candidateTagNames: nextNames,
+    pickedTagEntries: nextPicked,
+  };
+}
+
 export function buildApplyBackfillInput(
   draft: ReadyBackfillDraft,
   liveTagPreviewEntries?: readonly NormalTagPreviewEntry[],

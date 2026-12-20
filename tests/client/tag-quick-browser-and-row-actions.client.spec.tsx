@@ -548,11 +548,10 @@ describe('MetadataBackfillPanel manual edit & TagQuickBrowser (Issue #134)', () 
     fireEvent.click(actionPill);
     expect(screen.getByTestId('backfill-candidate-tags').querySelector('[data-tag-name="Action"]')).toBeTruthy();
 
-    // Comma batch add (including Chinese comma and fullwidth dunhao)
-    const batchInput = screen.getByTestId('backfill-tags-batch-input') as HTMLInputElement;
-    fireEvent.change(batchInput, { target: { value: 'ManualOne, ManualTwo，ManualThree、HD' } });
-    fireEvent.keyDown(batchInput, { key: 'Enter' });
-    expect(batchInput.value).toBe('');
+    // Two-way comma-separated input (supports Chinese comma/dunhao and direct batch editing/removal)
+    const tagsInput = screen.getByTestId('backfill-tags-input') as HTMLInputElement;
+    fireEvent.change(tagsInput, { target: { value: 'Action, ManualOne, ManualTwo，ManualThree、HD' } });
+    expect(tagsInput.value).toBe('Action, ManualOne, ManualTwo，ManualThree、HD');
     const candBox = screen.getByTestId('backfill-candidate-tags');
     expect(candBox.querySelector('[data-tag-name="ManualOne"]')).toBeTruthy();
     expect(candBox.querySelector('[data-tag-name="ManualTwo"]')).toBeTruthy();
@@ -865,9 +864,9 @@ describe('BatchTagBar & MediaLibraryPanel compact row actions (Issue #134)', () 
       />,
     );
 
-    // Enter unsaved batch text & picker query on Media 901
+    // Enter unsaved tags text & picker query on Media 901
     fireEvent.click(await screen.findByTestId('backfill-manual-edit-btn'));
-    fireEvent.change(await screen.findByTestId('backfill-tags-batch-input'), {
+    fireEvent.change(await screen.findByTestId('backfill-tags-input'), {
       target: { value: 'UnsentTagA, UnsentTagB' },
     });
     fireEvent.change(screen.getByTestId('backfill-tag-picker-input'), {
@@ -895,7 +894,7 @@ describe('BatchTagBar & MediaLibraryPanel compact row actions (Issue #134)', () 
     fireEvent.click(screen.getByTestId('backfill-cancel-btn'));
 
     fireEvent.click(await screen.findByTestId('backfill-manual-edit-btn'));
-    expect((await screen.findByTestId('backfill-tags-batch-input') as HTMLInputElement).value).toBe('');
+    expect((await screen.findByTestId('backfill-tags-input') as HTMLInputElement).value).toBe('');
     expect((screen.getByTestId('backfill-tag-picker-input') as HTMLInputElement).value).toBe('');
 
     fireEvent.click(await screen.findByTestId('backfill-tag-browser-quick-11'));
