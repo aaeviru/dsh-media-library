@@ -95,4 +95,60 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('enforces Safe FS Gate: rejects raw rename/mkdir/ensureDir in src/ingestion and src/mutations (Issue #143 B5)', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lint-safefs-'));
+    try {
+      fs.mkdirSync(path.join(tmpDir, 'src', 'ingestion'), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, 'src', 'mutations'), { recursive: true });
+
+      // Allowed: comments, string literals, and calls to fs-safe-ops helpers.
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'ingestion', 'safe.ts'),
+        [
+          '// await fileOps.rename(a, b);',
+          '/* await fsp.mkdir(dir); */',
+          'export const doc = "never call fileOps.ensureDir(x) directly";',
+          'export async function ok() { return moveFileNoOverwrite("a", "b", fileOps); }',
+        ].join('\n') + '\n',
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'fs-safe-ops.ts'),
+        'export const impl = (a: string, b: string) => fsp.rename(a, b);\n',
+      );
+      const cleanRes = runLintRules(tmpDir);
+      assert.equal(cleanRes.ok, true, `Expected safe FS fixtures to pass, got:\n${cleanRes.violations.join('\n')}`);
+
+      // Forbidden raw FS calls in ingestion and mutations.
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'ingestion', 'bad-commit.ts'),
+        [
+          'export async function bad(fileOps: any) {',
+          '  await fileOps.ensureDir("/tmp/x");',
+          '  await fileOps',
+          '    .rename("/tmp/a", "/tmp/b");',
+          '}',
+        ].join('\n') + '\n',
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'mutations', 'bad-mut.ts'),
+        [
+          'export async function bad(fsp: any, fs: any) {',
+          '  await fsp.rename("a", "b");',
+          '  fs.mkdirSync("c");',
+          '}',
+        ].join('\n') + '\n',
+      );
+
+      const res = runLintRules(tmpDir);
+      assert.equal(res.ok, false);
+      assert.equal(
+        res.violations.filter((v) => v.includes('Safe FS Gate')).length,
+        4,
+        `Expected 4 Safe FS violations, got:\n${res.violations.join('\n')}`,
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

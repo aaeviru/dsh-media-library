@@ -1,17 +1,23 @@
-import crypto from 'node:crypto';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  buildSafeTrashFilename,
+  checkExistingTarget,
   defaultIngestionFileOps,
   ensureContainedDirectory,
+  inspectContainedFile,
   moveFileNoOverwrite,
-  verifyLocalFilesystemContainment,
+  moveToSafeTrash,
+  verifySourceFile,
   type IngestionFileOps,
 } from '../fs-safe-ops.ts';
 import { abort, runMutation } from '../mutations/transaction.ts';
 import { resolveOrCreateCustomTag } from '../mutations/tag-write-helpers.ts';
-import { normalizePath } from '../domain/paths.ts';
+import {
+  normalizePath,
+  normalizeRelativePath,
+  resolveMediaRootPath,
+  VIDEO_EXTENSIONS,
+} from '../domain/paths.ts';
 import { evaluateManifestPerformers } from '../performers/performer-service.ts';
 import type {
   CommitIngestionResult,
@@ -27,44 +33,16 @@ import {
   getIngestionManifestById,
   listIngestionManifests,
   mapManifestRow,
-  VIDEO_EXTENSIONS,
 } from './manifest-store.ts';
 import { findManifestTask } from './task-queue.ts';
 
-/** Compare at most three MiB per file; merge small/overlapping ranges. */
-async function checkExistingTarget(
-  fileOps: IngestionFileOps,
-  source: string,
-  destination: string,
-  size: number,
-): Promise<void> {
-  try {
-    if ((await fileOps.statSize(source)) !== size) throw new Error('Source size changed');
-    const length = Math.min(1024 * 1024, size);
-    const starts = [0, Math.floor((size - length) / 2), size - length];
-    const ranges: Array<{ start: number; end: number }> = [];
-    for (const start of starts) {
-      const last = ranges.at(-1);
-      if (last && start <= last.end) last.end = Math.max(last.end, start + length);
-      else ranges.push({ start, end: start + length });
-    }
-    for (const { start, end } of ranges) {
-      if (end === start) continue;
-      const a = await fileOps.readRange(source, start, end - start);
-      const b = await fileOps.readRange(destination, start, end - start);
-      if (a.length !== end - start || b.length !== end - start || !a.equals(b)) {
-        throw new Error('Sample mismatch or short read');
-      }
-    }
-  } catch {
-    throw new Error(
-      'EXISTING_TARGET_INCOMPLETE: quick check failed; source retained. Check the destination and recopy manually if needed.',
-    );
-  }
-}
-
-function validateManifestPaths(manifest: IngestionManifest, stagingDir?: string, requireStagingDir = false): void {
+function validateManifestPaths(
+  manifest: IngestionManifest,
+  stagingDir?: string,
+  requireStagingDir = false,
+): { readonly stagingDir: string | null } {
   const normTemp = normalizePath(manifest.tempPath);
+  let resolvedStagingDir: string | null = null;
   if (requireStagingDir || stagingDir !== undefined) {
     const cleanStaging = stagingDir?.trim() ?? '';
     const normStaging = cleanStaging ? normalizePath(cleanStaging) : null;
@@ -73,6 +51,7 @@ function validateManifestPaths(manifest: IngestionManifest, stagingDir?: string,
         'PATH_TRAVERSAL_REJECTED: Host staging directory is not configured; refusing file operation. Configure stagingDir and rescan.',
       );
     }
+    resolvedStagingDir = normStaging.path;
     const stagingPrefix = normStaging.path.endsWith('/') ? normStaging.path : `${normStaging.path}/`;
     if (
       !normTemp.ok ||
@@ -94,6 +73,7 @@ function validateManifestPaths(manifest: IngestionManifest, stagingDir?: string,
   ) {
     throw new Error('PATH_TRAVERSAL_REJECTED: recorded source and destination filenames must match.');
   }
+  return { stagingDir: resolvedStagingDir };
 }
 
 function indexManifestIntoDatabase(
@@ -306,19 +286,16 @@ export async function commitIngestionManifest(
     manifest.state !== 'failed' &&
     (options.targetSubdir !== undefined || options.autoDateSubdir !== undefined)
   ) {
-    const subdirRes = normalizePath((options.targetSubdir ?? '').trim());
-    if (!subdirRes.ok || subdirRes.path.startsWith('/') || /^[A-Za-z]:/.test(subdirRes.path)) {
-      const msg = subdirRes.ok
-        ? `Target subdirectory must be a relative path: ${options.targetSubdir}`
-        : subdirRes.message;
+    const subdirRes = normalizeRelativePath((options.targetSubdir ?? '').trim(), {
+      allowEmpty: true,
+      label: 'Target subdirectory',
+    });
+    if (!subdirRes.ok) {
+      const msg = subdirRes.message;
       db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(msg, ts, manifest.id);
       return {
         ok: false,
-        code: subdirRes.ok
-          ? 'INVALID_RELATIVE_PATH'
-          : subdirRes.code === 'PATH_TRAVERSAL_REJECTED'
-            ? 'PATH_TRAVERSAL_REJECTED'
-            : 'INVALID_RELATIVE_PATH',
+        code: subdirRes.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_RELATIVE_PATH',
         message: msg,
         manifest: getIngestionManifestById(db, manifest.id),
       };
@@ -343,52 +320,28 @@ export async function commitIngestionManifest(
     finalTargetRelativePath = computedRes.path;
   }
 
-  let resolvedDestPath = '';
-  {
-    const targetRootId = manifest.targetRootId;
-    const rootConfig = options.roots.find((r) => r.rootId === targetRootId);
-    let errCode: CommitIngestionResult['code'] | undefined;
-    let errMsg = '';
-    if (!rootConfig) {
-      errCode = 'UNMAPPED_ROOT';
-      errMsg = `Unknown media root ID: ${manifest.targetRootId}`;
-    } else if (!rootConfig.enabled) {
-      errCode = 'DISABLED_ROOT';
-      errMsg = `Media root '${manifest.targetRootId}' (${rootConfig.label}) is currently disabled.`;
-    } else {
-      const normRoot = normalizePath(rootConfig.canonicalUncRoot.trim());
-      if (!normRoot.ok || !normRoot.path.startsWith('//')) {
-        errCode = 'INVALID_UNC_ROOT';
-        errMsg = normRoot.ok ? `Root path must start with a UNC prefix: ${rootConfig.canonicalUncRoot}` : normRoot.message;
-      } else if (!finalTargetRelativePath || finalTargetRelativePath.trim().length === 0) {
-        errCode = 'INVALID_RELATIVE_PATH';
-        errMsg = 'Relative media path must be non-empty.';
-      } else {
-        const destRes = normalizePath(normRoot.path, finalTargetRelativePath);
-        if (!destRes.ok) {
-          errCode = destRes.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_RELATIVE_PATH';
-          errMsg = destRes.message;
-        } else {
-          resolvedDestPath = destRes.path;
-        }
-      }
-    }
-    if (errCode) {
-      // Pre-move validation failure: record last_error without entering 'moving'/'failed'
-      // so fixing configuration or media_date can recompute target_relative_path cleanly.
-      db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(
-        errMsg,
-        ts,
-        manifest.id,
-      );
-      return {
-        ok: false,
-        code: errCode,
-        message: errMsg,
-        manifest: getIngestionManifestById(db, manifest.id),
-      };
-    }
+  const rootResolved = resolveMediaRootPath({
+    roots: options.roots,
+    rootId: manifest.targetRootId,
+    relativePath: finalTargetRelativePath,
+  });
+  if (!rootResolved.ok) {
+    // Pre-move validation failure: record last_error without entering 'moving'/'failed'
+    // so fixing configuration or media_date can recompute target_relative_path cleanly.
+    db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(
+      rootResolved.message,
+      ts,
+      manifest.id,
+    );
+    return {
+      ok: false,
+      code: rootResolved.code,
+      message: rootResolved.message,
+      manifest: getIngestionManifestById(db, manifest.id),
+    };
   }
+  const canonicalRoot = rootResolved.canonicalRoot;
+  const resolvedDestPath = rootResolved.path;
 
   if (finalTargetRelativePath !== manifest.targetRelativePath) {
     db.prepare(`UPDATE ingestion_manifests SET target_relative_path = ?, updated_at = ? WHERE id = ?`).run(
@@ -423,37 +376,57 @@ export async function commitIngestionManifest(
   const destPath = resolvedDestPath;
   let usedCopyFallback = false;
   try {
-    validateManifestPaths(manifest, options.stagingDir, true);
+    const validatedPaths = validateManifestPaths(manifest, options.stagingDir, true);
+    const validatedStagingDir = validatedPaths.stagingDir!;
     options.onPhase?.('validation');
-    const destAlreadyPresent = (await fileOps.exists(destPath)) && (await fileOps.statSize(destPath)) === manifest.fileSize;
+    const destInspect = await inspectContainedFile(canonicalRoot, destPath, fileOps, true);
+    if (!destInspect.ok) {
+      throw new Error(`${destInspect.code}: ${destInspect.message}`);
+    }
+    const destAlreadyPresent = destInspect.present && destInspect.fileSize === manifest.fileSize;
     if (!destAlreadyPresent) {
-      if (!(await fileOps.exists(manifest.tempPath))) {
-        throw new Error(`Staging file missing: ${manifest.tempPath}`);
+      const srcCheck = await verifySourceFile(
+        validatedStagingDir,
+        manifest.tempPath,
+        `Staging file missing: ${manifest.tempPath}`,
+        fileOps,
+        true,
+      );
+      if (!srcCheck.ok) {
+        if (srcCheck.code === 'FILE_NOT_FOUND') {
+          throw new Error(`Staging file missing: ${manifest.tempPath}`);
+        }
+        throw new Error(`${srcCheck.code}: ${srcCheck.message}`);
       }
-      if (await fileOps.exists(destPath)) {
+      if (destInspect.present) {
         throw new Error(`Destination exists with different size: ${destPath}`);
       }
-      if ((await fileOps.statSize(manifest.tempPath)) !== manifest.fileSize) {
+      if (srcCheck.fileSize !== manifest.fileSize) {
         throw new Error('Staging file size changed since review.');
       }
       const destDir = destPath.slice(0, destPath.lastIndexOf('/'));
-      await fileOps.ensureDir(destDir);
+      const dirCheck = await ensureContainedDirectory(canonicalRoot, destDir, fileOps);
+      if (!dirCheck.ok) {
+        throw new Error(`${dirCheck.code}: ${dirCheck.message}`);
+      }
 
-      try {
-        // Attempt rename without claiming how the SMB server implements the operation.
-        options.onPhase?.('rename');
-        await fileOps.rename(manifest.tempPath, destPath);
-      } catch (renameErr) {
-        const errno = (renameErr as NodeJS.ErrnoException)?.code;
+      // Attempt collision-safe move without claiming how the SMB server implements rename.
+      options.onPhase?.('rename');
+      const moveRes = await moveFileNoOverwrite(manifest.tempPath, destPath, fileOps);
+      if (!moveRes.ok) {
+        if (moveRes.collision) {
+          throw new Error(`Destination already exists: ${destPath}`);
+        }
+        const errno = (moveRes.error as NodeJS.ErrnoException)?.code;
         if (errno !== 'EXDEV') {
-          throw renameErr;
+          throw moveRes.error;
         }
         if (!options.allowCrossDeviceCopy) {
           throw new Error(
             'Cross-device copy is disabled. Keep the source and enable Host allowCrossDeviceCopy only if copying is intended.',
           );
         }
-        // Cross-volume fallback: compute SHA-256, copy, verify size + SHA-256, then remove source after DB commit.
+        // Cross-volume fallback: compute SHA-256, copy (COPYFILE_EXCL), verify size + SHA-256, then remove source after DB commit.
         usedCopyFallback = true;
         options.onPhase?.('hash');
         const srcHash = await fileOps.sha256(manifest.tempPath);
@@ -471,13 +444,20 @@ export async function commitIngestionManifest(
       }
 
       options.onPhase?.('validation');
-      if (!(await fileOps.exists(destPath)) || (await fileOps.statSize(destPath)) !== manifest.fileSize) {
+      const postDest = await inspectContainedFile(canonicalRoot, destPath, fileOps, true);
+      if (!postDest.ok || !postDest.present || postDest.fileSize !== manifest.fileSize) {
         throw new Error(`Destination verification failed after move: ${destPath}`);
       }
-    } else if (await fileOps.exists(manifest.tempPath)) {
-      options.onPhase?.('quick_check');
-      await checkExistingTarget(fileOps, manifest.tempPath, destPath, manifest.fileSize);
-      usedCopyFallback = true;
+    } else {
+      const srcInspect = await inspectContainedFile(validatedStagingDir, manifest.tempPath, fileOps, false);
+      if (!srcInspect.ok) {
+        throw new Error(`${srcInspect.code}: ${srcInspect.message}`);
+      }
+      if (srcInspect.present) {
+        options.onPhase?.('quick_check');
+        await checkExistingTarget(fileOps, manifest.tempPath, destPath, manifest.fileSize);
+        usedCopyFallback = true;
+      }
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -596,21 +576,20 @@ export async function reconcileIngestionManifests(
     for (const m of page) {
       afterId = m.id;
       try {
-        const rootConfig = options.roots.find((r) => r.rootId === m.targetRootId);
-        if (!rootConfig) throw new Error(`Unknown media root ID: ${m.targetRootId}`);
-        if (!rootConfig.enabled) throw new Error(`Media root '${m.targetRootId}' (${rootConfig.label}) is currently disabled.`);
-        const normRoot = normalizePath(rootConfig.canonicalUncRoot.trim());
-        if (!normRoot.ok || !normRoot.path.startsWith('//')) {
-          throw new Error(normRoot.ok ? `Root path must start with a UNC prefix: ${rootConfig.canonicalUncRoot}` : normRoot.message);
-        }
-        if (!m.targetRelativePath.trim()) throw new Error('Relative media path must be non-empty.');
-        const resolution = normalizePath(normRoot.path, m.targetRelativePath);
+        const resolution = resolveMediaRootPath({
+          roots: options.roots,
+          rootId: m.targetRootId,
+          relativePath: m.targetRelativePath,
+        });
         if (!resolution.ok) throw new Error(resolution.message);
         if (m.reviewDecision !== 'approved') throw new Error('REVIEW_REQUIRED: recovery requires human approval.');
         options.onPhase?.('validation');
         const destPath = resolution.path;
-        const destExists = await fileOps.exists(destPath);
-        if (m.state === 'indexed' && m.indexedMediaId !== null && !destExists) {
+        const destInspect = await inspectContainedFile(resolution.canonicalRoot, destPath, fileOps, true);
+        if (!destInspect.ok) {
+          throw new Error(`${destInspect.code}: ${destInspect.message}`);
+        }
+        if (m.state === 'indexed' && m.indexedMediaId !== null && !destInspect.present) {
           db.prepare(`UPDATE media_files SET status = 'missing' WHERE id = ?`).run(m.indexedMediaId);
           db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(
             'INDEXED_BUT_MISSING: destination missing.',
@@ -620,11 +599,15 @@ export async function reconcileIngestionManifests(
           indexedButMissingMarked += 1;
           continue;
         }
-        validateManifestPaths(m, options.stagingDir, true);
-        if (!destExists || (await fileOps.statSize(destPath)) !== m.fileSize) {
+        const validatedPaths = validateManifestPaths(m, options.stagingDir, true);
+        if (!destInspect.present || destInspect.fileSize !== m.fileSize) {
           throw new Error('Destination missing or size mismatched; recovery remains unresolved.');
         }
-        const sourceExists = await fileOps.exists(m.tempPath);
+        const srcInspect = await inspectContainedFile(validatedPaths.stagingDir!, m.tempPath, fileOps, false);
+        if (!srcInspect.ok) {
+          throw new Error(`${srcInspect.code}: ${srcInspect.message}`);
+        }
+        const sourceExists = srcInspect.present;
         if (sourceExists) {
           options.onPhase?.('quick_check');
           await checkExistingTarget(fileOps, m.tempPath, destPath, m.fileSize);
@@ -823,81 +806,21 @@ export async function softDeleteStagingFile(
     }
   }
 
-  // Prepare and validate .trash FIRST so source containment and size checks run immediately before the move.
-  const trashDirRes = normalizePath(stagingDir, '.trash');
-  if (!trashDirRes.ok) {
-    return { ok: false, code: 'TRASH_MOVE_FAILED', message: trashDirRes.message };
+  const trashMove = await moveToSafeTrash({
+    baseDir: stagingDir,
+    sourcePath,
+    missingSourceMessage: `Staging file not found: ${relFromStaging}`,
+    moveFailedPrefix: 'Failed to move staging file to .trash',
+    fileOps,
+    now: nowFn,
+    expectedFileSize: options.expectedFileSize,
+    onFileChangedMessage: (expected, actual) =>
+      `Staging file size changed since confirmation (expected ${expected} bytes, found ${actual} bytes). Refresh and confirm again.`,
+  });
+  if (!trashMove.ok) {
+    return trashMove;
   }
-  const trashDir = trashDirRes.path;
-  try {
-    const trashCheck = await ensureContainedDirectory(stagingDir, trashDir, fileOps);
-    if (!trashCheck.ok) {
-      return { ok: false, code: trashCheck.code, message: trashCheck.message };
-    }
-  } catch (err) {
-    return {
-      ok: false,
-      code: 'TRASH_MOVE_FAILED',
-      message: `Failed to prepare .trash directory: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-
-  // Enforce real filesystem containment + exact size immediately before the move (minimizing TOCTOU window).
-  let actualSize: number;
-  if (fileOps === defaultIngestionFileOps) {
-    const containment = await verifyLocalFilesystemContainment(stagingDir, sourcePath, true);
-    if (!containment.ok) {
-      return { ok: false, code: containment.code, message: containment.message };
-    }
-    actualSize = containment.fileSize ?? (await fileOps.statSize(sourcePath));
-  } else {
-    if (!(await fileOps.exists(sourcePath))) {
-      return { ok: false, code: 'FILE_NOT_FOUND', message: `Staging file not found: ${relFromStaging}` };
-    }
-    actualSize = await fileOps.statSize(sourcePath);
-  }
-
-  if (actualSize !== options.expectedFileSize) {
-    return {
-      ok: false,
-      code: 'FILE_CHANGED',
-      message: `Staging file size changed since confirmation (expected ${options.expectedFileSize} bytes, found ${actualSize} bytes). Refresh and confirm again.`,
-    };
-  }
-
-  const basename = path.posix.basename(sourcePath);
-  const stamp = nowFn().toISOString().replace(/[:.]/g, '-');
-
-  let trashPath = '';
-  let trashRelativePath = '';
-  let moved = false;
-  let lastMoveError: unknown = null;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const trashName = buildSafeTrashFilename(basename, stamp, crypto.randomBytes(4).toString('hex'));
-    const trashPathRes = normalizePath(trashDir, trashName);
-    if (!trashPathRes.ok) {
-      lastMoveError = new Error(trashPathRes.message);
-      break;
-    }
-    trashPath = trashPathRes.path;
-    trashRelativePath = `.trash/${trashName}`;
-    const moveRes = await moveFileNoOverwrite(sourcePath, trashPath, fileOps);
-    if (moveRes.ok) {
-      moved = true;
-      break;
-    }
-    lastMoveError = moveRes.error;
-    if (!moveRes.collision) {
-      break;
-    }
-  }
-  if (!moved) {
-    return {
-      ok: false,
-      code: 'TRASH_MOVE_FAILED',
-      message: `Failed to move staging file to .trash: ${lastMoveError instanceof Error ? lastMoveError.message : String(lastMoveError)}`,
-    };
-  }
+  const { trashPath, trashRelativePath, fileSize: actualSize, leafFilename: basename } = trashMove;
 
   const manifestIds = matchingManifests.map((m) => m.id);
   const auditOutcome = runMutation(

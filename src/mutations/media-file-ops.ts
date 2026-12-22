@@ -1,18 +1,21 @@
-import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { parsePositiveMediaId } from '../domain/normalize.ts';
 import {
-  buildSafeTrashFilename,
   defaultIngestionFileOps,
   ensureContainedDirectory,
   moveFileNoOverwrite,
-  verifyLocalFilesystemContainment,
+  moveToSafeTrash,
+  verifySourceFile,
   type IngestionFileOps,
 } from '../fs-safe-ops.ts';
 import { findManifestTask } from '../ingestion/ingestion-service.ts';
-import { normalizePath } from '../domain/paths.ts';
+import {
+  normalizePath,
+  normalizeRelativePath,
+  resolveMediaRootPath,
+} from '../domain/paths.ts';
 import type {
   DeleteMediaErrorCode,
   DeleteMediaInput,
@@ -144,65 +147,21 @@ function resolveMediaFileTarget(
     return fail('IN_PROGRESS', `Task #${activeTask.id} currently freezes a manifest linked to media #${numericId}.`);
   }
 
-  const rawRoot = roots.find((r) => r.rootId === row.root_id);
-  if (!rawRoot) return fail('UNMAPPED_ROOT', `Unknown media root ID: ${row.root_id}`);
-  const rootEnabled = row.root_enabled === null ? rawRoot.enabled : rawRoot.enabled && row.root_enabled === 1;
-  if (!rootEnabled) return fail('DISABLED_ROOT', `Media root '${row.root_id}' (${rawRoot.label}) is currently disabled.`);
+  const resolved = resolveMediaRootPath({
+    roots,
+    rootId: row.root_id,
+    relativePath: row.relative_path,
+    dbRootEnabled: row.root_enabled,
+  });
+  if (!resolved.ok) return fail(resolved.code, resolved.message);
 
-  const normRoot = normalizePath(rawRoot.canonicalUncRoot.trim());
-  if (!normRoot.ok || !normRoot.path.startsWith('//')) {
-    return fail(
-      'INVALID_UNC_ROOT',
-      normRoot.ok ? `Root path must start with a UNC prefix: ${rawRoot.canonicalUncRoot}` : normRoot.message,
-    );
-  }
-  const canonicalRoot = normRoot.path;
-
-  if (!row.relative_path || row.relative_path.trim().length === 0) {
-    return fail('INVALID_RELATIVE_PATH', 'Relative media path must be non-empty.');
-  }
-  const srcRes = normalizePath(canonicalRoot, row.relative_path);
-  if (!srcRes.ok) {
-    return fail(
-      srcRes.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_RELATIVE_PATH',
-      srcRes.message,
-    );
-  }
-
-  return { ok: true, row, canonicalRoot, srcPath: srcRes.path, leafFilename: path.posix.basename(srcRes.path) };
-}
-
-async function verifySourceMediaFile(
-  canonicalRoot: string,
-  srcPath: string,
-  relativePath: string,
-  fileOps: IngestionFileOps,
-  includeFileSize: boolean,
-): Promise<
-  | { readonly ok: true; readonly fileSize: number }
-  | {
-      readonly ok: false;
-      readonly code: 'FILE_NOT_FOUND' | 'PATH_TRAVERSAL_REJECTED';
-      readonly message: string;
-      readonly rootUnavailable?: boolean;
-    }
-> {
-  if (fileOps === defaultIngestionFileOps) {
-    const srcCheck = await verifyLocalFilesystemContainment(canonicalRoot, srcPath, true);
-    if (!srcCheck.ok) {
-      return {
-        ok: false,
-        code: srcCheck.code,
-        message: srcCheck.message,
-        ...(srcCheck.rootUnavailable ? { rootUnavailable: true } : {}),
-      };
-    }
-    return { ok: true, fileSize: includeFileSize ? (srcCheck.fileSize ?? (await fileOps.statSize(srcPath))) : 0 };
-  }
-  if (!(await fileOps.exists(srcPath))) {
-    return fail('FILE_NOT_FOUND', `Source file not found: ${relativePath}`);
-  }
-  return { ok: true, fileSize: includeFileSize ? await fileOps.statSize(srcPath) : 0 };
+  return {
+    ok: true,
+    row,
+    canonicalRoot: resolved.canonicalRoot,
+    srcPath: resolved.path,
+    leafFilename: path.posix.basename(resolved.path),
+  };
 }
 
 async function runMediaFileDbMutationWithRollback<
@@ -320,20 +279,17 @@ export async function moveIndexedMediaFile(
   if (typeof options.targetSubdir !== 'string') {
     return fail('INVALID_TARGET_SUBDIR', 'Target subdirectory must be a string.');
   }
-  const subdirRes = normalizePath(options.targetSubdir.trim());
+  const subdirRes = normalizeRelativePath(options.targetSubdir.trim(), {
+    allowEmpty: false,
+    label: 'Target subdirectory',
+  });
   if (!subdirRes.ok) {
+    if (options.targetSubdir.trim().length === 0) {
+      return fail('INVALID_TARGET_SUBDIR', 'Target subdirectory must be a non-empty folder path under the media root.');
+    }
     return fail(
       subdirRes.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_TARGET_SUBDIR',
       subdirRes.message,
-    );
-  }
-  if (subdirRes.path.length === 0) {
-    return fail('INVALID_TARGET_SUBDIR', 'Target subdirectory must be a non-empty folder path under the media root.');
-  }
-  if (subdirRes.path.startsWith('/') || /^[A-Za-z]:/.test(subdirRes.path)) {
-    return fail(
-      'PATH_TRAVERSAL_REJECTED',
-      `Target subdirectory must be a relative path without leading slash or drive letter: ${options.targetSubdir}`,
     );
   }
   const subdirSegments = subdirRes.path.split('/');
@@ -394,7 +350,13 @@ export async function moveIndexedMediaFile(
     return fail('TARGET_EXISTS', `Target path '${newRelativePath}' is already indexed by media #${collision.id}.`);
   }
 
-  const srcCheck = await verifySourceMediaFile(canonicalRoot, srcPath, row.relative_path, fileOps, false);
+  const srcCheck = await verifySourceFile(
+    canonicalRoot,
+    srcPath,
+    `Source file not found: ${row.relative_path}`,
+    fileOps,
+    false,
+  );
   if (!srcCheck.ok) return srcCheck;
 
   const destDirRes = normalizePath(canonicalRoot, targetSubdir);
@@ -610,7 +572,13 @@ export async function softDeleteIndexedMediaFile(
       );
     }
 
-    const absenceCheck = await verifySourceMediaFile(canonicalRoot, srcPath, row.relative_path, fileOps, false);
+    const absenceCheck = await verifySourceFile(
+      canonicalRoot,
+      srcPath,
+      `Source file not found: ${row.relative_path}`,
+      fileOps,
+      false,
+    );
     if (absenceCheck.ok) {
       return fail(
         'FILE_EXISTS_ON_DISK',
@@ -680,49 +648,21 @@ export async function softDeleteIndexedMediaFile(
     };
   }
 
-  const srcCheck = await verifySourceMediaFile(canonicalRoot, srcPath, row.relative_path, fileOps, true);
-  if (!srcCheck.ok) return srcCheck;
-  const actualSize = srcCheck.fileSize;
-
-  const trashDirRes = normalizePath(canonicalRoot, '.trash');
-  if (!trashDirRes.ok) return fail('TRASH_MOVE_FAILED', trashDirRes.message);
-  const trashDir = trashDirRes.path;
-  try {
-    const trashCheck = await ensureContainedDirectory(canonicalRoot, trashDir, fileOps);
-    if (!trashCheck.ok) return fail(trashCheck.code, trashCheck.message);
-  } catch (err) {
-    return fail('TRASH_MOVE_FAILED', `Failed to prepare .trash directory: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  const stamp = nowFn().toISOString().replace(/[:.]/g, '-');
-
-  let trashPath = '';
-  let trashRelativePath = '';
-  let moved = false;
-  let lastMoveError: unknown = null;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const trashName = buildSafeTrashFilename(leafFilename, stamp, crypto.randomBytes(4).toString('hex'));
-    const trashPathRes = normalizePath(trashDir, trashName);
-    if (!trashPathRes.ok) {
-      lastMoveError = new Error(trashPathRes.message);
-      break;
-    }
-    trashPath = trashPathRes.path;
-    trashRelativePath = `.trash/${trashName}`;
-    const moveRes = await moveFileNoOverwrite(srcPath, trashPath, fileOps);
-    if (moveRes.ok) {
-      moved = true;
-      break;
-    }
-    lastMoveError = moveRes.error;
-    if (!moveRes.collision) break;
-  }
-  if (!moved) {
+  const trashMove = await moveToSafeTrash({
+    baseDir: canonicalRoot,
+    sourcePath: srcPath,
+    missingSourceMessage: `Source file not found: ${row.relative_path}`,
+    moveFailedPrefix: 'Failed to move media file to .trash',
+    fileOps,
+    now: nowFn,
+  });
+  if (!trashMove.ok) {
     return fail(
-      'TRASH_MOVE_FAILED',
-      `Failed to move media file to .trash: ${lastMoveError instanceof Error ? lastMoveError.message : String(lastMoveError)}`,
+      trashMove.code === 'FILE_CHANGED' ? 'TRASH_MOVE_FAILED' : trashMove.code,
+      trashMove.message,
     );
   }
+  const { trashPath, trashRelativePath, fileSize: actualSize } = trashMove;
 
   const outcome = await runMediaFileDbMutationWithRollback({
     db,

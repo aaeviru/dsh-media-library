@@ -1,8 +1,41 @@
+import type { MediaRootConfig } from '../types.ts';
+
 export type PathErrorCode = 'INVALID_PATH' | 'PATH_TRAVERSAL_REJECTED';
 
 export type NormalizePathResult =
   | { readonly ok: true; readonly path: string }
   | { readonly ok: false; readonly code: PathErrorCode; readonly message: string };
+
+export type MediaRootPathErrorCode =
+  | 'UNMAPPED_ROOT'
+  | 'DISABLED_ROOT'
+  | 'INVALID_UNC_ROOT'
+  | 'INVALID_RELATIVE_PATH'
+  | 'PATH_TRAVERSAL_REJECTED';
+
+export type ResolveMediaRootPathResult =
+  | {
+      readonly ok: true;
+      readonly root: MediaRootConfig;
+      readonly canonicalRoot: string;
+      readonly path: string;
+      readonly normalizedRelativePath: string;
+    }
+  | {
+      readonly ok: false;
+      readonly code: MediaRootPathErrorCode;
+      readonly message: string;
+    };
+
+export const VIDEO_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.avi',
+  '.mkv',
+  '.mp4',
+  '.mov',
+  '.wmv',
+  '.m4v',
+  '.ts',
+]);
 
 const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:/;
 
@@ -141,4 +174,95 @@ export function normalizePath(...parts: readonly string[]): NormalizePathResult 
   }
 
   return { ok: true, path: `${prefix}${segments.join('/')}` };
+}
+
+/**
+ * Normalize and validate a relative path (rejecting leading `/`, UNC prefixes, and Windows drive prefixes).
+ * Callers passing user-configured directory strings must `.trim()` the outer input first per CODING_STANDARDS §3.
+ */
+export function normalizeRelativePath(
+  raw: string,
+  options?: { readonly allowEmpty?: boolean; readonly label?: string },
+): NormalizePathResult {
+  const label = options?.label ?? 'Relative path';
+  const res = normalizePath(raw);
+  if (!res.ok) return res;
+  if (res.path.length === 0) {
+    if (options?.allowEmpty) return res;
+    return { ok: false, code: 'INVALID_PATH', message: `${label} must be non-empty.` };
+  }
+  if (res.path.startsWith('/') || WINDOWS_DRIVE_PREFIX_RE.test(res.path)) {
+    return {
+      ok: false,
+      code: 'PATH_TRAVERSAL_REJECTED',
+      message: `${label} must be a relative path without leading slash or drive letter: ${raw}`,
+    };
+  }
+  return res;
+}
+
+/**
+ * Resolve an allowlisted MediaRoot + relative media path into a normalized UNC path.
+ * Trims outer spaces on configured `canonicalUncRoot` and preserves raw `relativePath` segments verbatim.
+ */
+export function resolveMediaRootPath(params: {
+  readonly roots: readonly MediaRootConfig[];
+  readonly rootId: string;
+  readonly relativePath: string;
+  readonly dbRootEnabled?: number | null | undefined;
+  readonly emptyRelativeMessage?: string | undefined;
+}): ResolveMediaRootPathResult {
+  const root = params.roots.find((r) => r.rootId === params.rootId);
+  if (!root) {
+    return { ok: false, code: 'UNMAPPED_ROOT', message: `Unknown media root ID: ${params.rootId}` };
+  }
+  const enabled =
+    params.dbRootEnabled === undefined || params.dbRootEnabled === null
+      ? root.enabled
+      : root.enabled && params.dbRootEnabled === 1;
+  if (!enabled) {
+    return {
+      ok: false,
+      code: 'DISABLED_ROOT',
+      message: `Media root '${params.rootId}' (${root.label}) is currently disabled.`,
+    };
+  }
+
+  const normRoot = normalizePath(root.canonicalUncRoot.trim());
+  if (!normRoot.ok || !normRoot.path.startsWith('//')) {
+    return {
+      ok: false,
+      code: 'INVALID_UNC_ROOT',
+      message: normRoot.ok
+        ? `Root path must start with a UNC prefix: ${root.canonicalUncRoot}`
+        : normRoot.message,
+    };
+  }
+  const canonicalRoot = normRoot.path;
+
+  if (!params.relativePath || params.relativePath.trim().length === 0) {
+    return {
+      ok: false,
+      code: 'INVALID_RELATIVE_PATH',
+      message: params.emptyRelativeMessage ?? 'Relative media path must be non-empty.',
+    };
+  }
+
+  const joined = normalizePath(canonicalRoot, params.relativePath);
+  if (!joined.ok) {
+    return {
+      ok: false,
+      code: joined.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_RELATIVE_PATH',
+      message: joined.message,
+    };
+  }
+
+  const rootPrefix = canonicalRoot.endsWith('/') ? canonicalRoot : `${canonicalRoot}/`;
+  return {
+    ok: true,
+    root,
+    canonicalRoot,
+    path: joined.path,
+    normalizedRelativePath: joined.path.slice(rootPrefix.length),
+  };
 }

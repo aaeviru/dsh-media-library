@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { defaultIngestionFileOps, type IngestionFileOps } from '../fs-safe-ops.ts';
 import { extractCatalogNumber, extractIsoDate } from '../domain/catalog-codes.ts';
-import { normalizePath } from '../domain/paths.ts';
+import { normalizePath, normalizeRelativePath, resolveMediaRootPath } from '../domain/paths.ts';
 import type {
   IngestionManifest,
   IngestionState,
@@ -118,13 +118,16 @@ export async function previewStagingPlan(options: {
   }
   const stagingDir = normStaging.path;
 
-  const subdirRes = normalizePath(options.targetSubdir.trim());
-  if (!subdirRes.ok || subdirRes.path.startsWith('/') || /^[A-Za-z]:/.test(subdirRes.path)) {
+  const subdirRes = normalizeRelativePath(options.targetSubdir.trim(), {
+    allowEmpty: true,
+    label: 'Target subdirectory',
+  });
+  if (!subdirRes.ok) {
     return {
       ok: false,
       files: [],
       targetRelativePaths: [],
-      error: subdirRes.ok ? `Target subdirectory must be a relative path: ${options.targetSubdir}` : subdirRes.message,
+      error: subdirRes.message,
     };
   }
   const cleanSubdir = subdirRes.path;
@@ -153,23 +156,15 @@ export async function previewStagingPlan(options: {
       `readdir(${stagingDir})`,
     );
 
-    const rootConfig = options.roots.find((r) => r.rootId === options.targetRootId);
-    const normRoot = rootConfig?.enabled ? normalizePath(rootConfig.canonicalUncRoot.trim()) : null;
-
     const targetRelativePaths: string[] = [];
     for (const f of rawFiles) {
-      if (!rootConfig) {
-        return { ok: false, files: [], targetRelativePaths: [], error: `Unknown media root ID: ${options.targetRootId}` };
-      }
-      if (!rootConfig.enabled) {
-        return { ok: false, files: [], targetRelativePaths: [], error: `Media root '${options.targetRootId}' (${rootConfig.label}) is currently disabled.` };
-      }
-      if (!normRoot || !normRoot.ok || !normRoot.path.startsWith('//')) {
-        return { ok: false, files: [], targetRelativePaths: [], error: normRoot && !normRoot.ok ? normRoot.message : `Root path must start with a UNC prefix: ${rootConfig.canonicalUncRoot}` };
-      }
-      const check = normalizePath(normRoot.path, f.targetRelativePath);
-      if (!check.ok || !f.targetRelativePath) {
-        return { ok: false, files: [], targetRelativePaths: [], error: check.ok ? 'Relative media path must be non-empty.' : check.message };
+      const check = resolveMediaRootPath({
+        roots: options.roots,
+        rootId: options.targetRootId,
+        relativePath: f.targetRelativePath,
+      });
+      if (!check.ok) {
+        return { ok: false, files: [], targetRelativePaths: [], error: check.message };
       }
       targetRelativePaths.push(f.targetRelativePath);
     }
@@ -247,11 +242,11 @@ export async function scanStagingDirectory(
     const mTempKey = normMTemp.ok ? normMTemp.path : m.tempPath;
     if (scannedTempPaths.has(mTempKey) || scannedFilenameKeys.has(m.filename)) continue;
     if (m.reviewDecision === 'approved' && (m.state === 'moving' || m.state === 'failed')) {
-      const rootConfig = options.roots.find((r) => r.rootId === m.targetRootId);
-      if (!rootConfig || !rootConfig.enabled) continue;
-      const normRoot = normalizePath(rootConfig.canonicalUncRoot.trim());
-      if (!normRoot.ok || !normRoot.path.startsWith('//') || !m.targetRelativePath.trim()) continue;
-      const resolution = normalizePath(normRoot.path, m.targetRelativePath);
+      const resolution = resolveMediaRootPath({
+        roots: options.roots,
+        rootId: m.targetRootId,
+        relativePath: m.targetRelativePath,
+      });
       if (!resolution.ok) continue;
       try {
         const exists = await fileOps.exists(resolution.path);
