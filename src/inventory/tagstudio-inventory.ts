@@ -14,7 +14,7 @@ import {
 } from '../domain/catalog-codes.ts'
 import { normalizeTagName as normalizeLookupKey } from '../domain/normalize.ts'
 import { type FileFingerprint, snapshotFileFingerprint } from '../fs-safe-ops.ts'
-import { normalizeRelativePath } from '../domain/paths.ts'
+import { normalizeAbsolutePath, normalizeRelativePath } from '../domain/paths.ts'
 
 export {
   extractCatalogNumber,
@@ -960,10 +960,14 @@ export function inventoryTagStudioDatabase(
       const normPath = normalizeRelativePath(rawPath)
 
       if (!normPath.ok) {
+        const reason =
+          rawPath === '' || normalizeAbsolutePath(rawPath).ok
+            ? 'INVALID_PATH'
+            : normPath.code
         unmappedOrInvalidPaths.push({
           entryId,
           rawPath: sanitizeDisplayPath(rawPath, sanitize),
-          reason: normPath.code,
+          reason,
         })
       } else {
         const normalizedRel = normPath.path

@@ -181,6 +181,15 @@ function normalizePath(...parts: readonly string[]): NormalizePathResult {
 }
 
 /**
+ * Check whether a raw path string carries a UNC/network-share prefix (`\\...` or `//...`),
+ * including malformed network-prefixed strings so local-only guards (such as SQLite DB paths) fail closed.
+ */
+export function isNetworkSharePath(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  return trimmed.startsWith('\\\\') || trimmed.startsWith('//');
+}
+
+/**
  * Normalize and validate a UNC root or UNC subpath (`//server/share[/...]`, `\\server\share`, `\\?\UNC\...`).
  * Rejects Windows drive roots, POSIX paths, and relative paths.
  */

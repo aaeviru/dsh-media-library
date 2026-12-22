@@ -2,7 +2,9 @@ import { existsSync, mkdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
-import { normalizeUncRoot } from '../domain/paths.ts'
+import { isNetworkSharePath, normalizeUncRoot } from '../domain/paths.ts'
+
+export { isNetworkSharePath }
 import { APP_VERSION } from '../version.ts'
 
 export const CURRENT_SCHEMA_VERSION = 10
@@ -47,14 +49,6 @@ export interface ResolveLocalDatabasePathOptions {
   readonly dbPath?: string | undefined
   readonly dshHome?: string | undefined
   readonly pluginPackageDir?: string | undefined
-}
-
-/**
- * Check if a raw path string points to a Windows UNC or POSIX network share (`\\server\share` or `//server/share`).
- */
-export function isNetworkSharePath(rawPath: string): boolean {
-  const trimmed = rawPath.trim()
-  return trimmed.startsWith('\\\\') || trimmed.startsWith('//')
 }
 
 function isSubPathOf(candidatePath: string, parentDirPath: string): boolean {

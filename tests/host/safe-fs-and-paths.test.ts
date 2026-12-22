@@ -3,9 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { migrateDatabase, openMediaLibraryDatabase } from '../../src/db/schema.ts';
 import * as pathsModule from '../../src/domain/paths.ts';
 import {
+  isNetworkSharePath,
   joinContainedPath,
   joinRelativePath,
   normalizeAbsolutePath,
@@ -14,6 +16,8 @@ import {
   resolveMediaRootPath,
   VIDEO_EXTENSIONS,
 } from '../../src/domain/paths.ts';
+import { importTagStudioDatabase } from '../../src/import/tagstudio-importer.ts';
+import { inventoryTagStudioDatabase } from '../../src/inventory/tagstudio-inventory.ts';
 import {
   checkExistingTarget,
   defaultIngestionFileOps,
@@ -531,5 +535,59 @@ describe('Safe FS Ops & Ingestion Containment Regressions (Issue #143)', () => {
       ok: true,
       path: '//NAS/Media/2026/a.mp4',
     });
+
+    // isNetworkSharePath: catches both valid and malformed network-prefixed strings
+    assert.equal(isNetworkSharePath('\\\\NAS\\Share\\library.sqlite3'), true);
+    assert.equal(isNetworkSharePath('//NAS/Share/library.sqlite3'), true);
+    assert.equal(isNetworkSharePath('  //  '), true);
+    assert.equal(isNetworkSharePath('  \\\\bad  '), true);
+    assert.equal(isNetworkSharePath('C:\\Users\\demo\\library.sqlite3'), false);
+    assert.equal(isNetworkSharePath('/tmp/library.sqlite3'), false);
+  });
+
+  it('B7 (R1 regression): preserves TagStudio importer and inventory unmapped reason codes for absolute, empty, and traversal paths', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ts-reasons-'));
+    try {
+      const srcDbPath = path.join(tmpDir, 'ts_library.sqlite');
+      const targetDbPath = path.join(tmpDir, 'library.sqlite3');
+      const srcDb = new DatabaseSync(srcDbPath);
+      try {
+        srcDb.exec(`
+          CREATE TABLE entries (id INTEGER PRIMARY KEY, path TEXT, filename TEXT, suffix TEXT);
+          CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT, shorthand TEXT, is_category INTEGER);
+          CREATE TABLE tag_aliases (id INTEGER PRIMARY KEY, name TEXT, tag_id INTEGER);
+          CREATE TABLE tag_parents (parent_id INTEGER, child_id INTEGER);
+          CREATE TABLE tag_entries (tag_id INTEGER, entry_id INTEGER);
+          CREATE TABLE text_fields (id INTEGER PRIMARY KEY, entry_id INTEGER, name TEXT, value TEXT, is_multiline INTEGER, position INTEGER);
+          CREATE TABLE datetime_fields (id INTEGER PRIMARY KEY, entry_id INTEGER, name TEXT, value TEXT, position INTEGER);
+          INSERT INTO entries (id, path, filename, suffix) VALUES
+            (1, 'C:/Videos/abs.mp4', 'abs.mp4', 'mp4'),
+            (2, '', '', ''),
+            (3, '../escape.mp4', 'escape.mp4', 'mp4'),
+            (4, 'ok/clip.mp4', 'clip.mp4', 'mp4');
+        `);
+      } finally {
+        srcDb.close();
+      }
+
+      const inv = inventoryTagStudioDatabase(srcDbPath);
+      const invReasons = new Map(inv.pathMapping.unmappedOrInvalidPaths.map((x) => [x.entryId, x.reason]));
+      assert.equal(invReasons.get(1), 'INVALID_PATH');
+      assert.equal(invReasons.get(2), 'INVALID_PATH');
+      assert.equal(invReasons.get(3), 'PATH_TRAVERSAL_REJECTED');
+
+      const imp = await importTagStudioDatabase({
+        sourceDbPath: srcDbPath,
+        targetDbPath,
+        mode: 'dry-run',
+        canonicalUncRoot: '//NAS/Media',
+      });
+      const impReasons = new Map(imp.unmappedEntries.map((x) => [x.sourceEntryId, x.reason]));
+      assert.equal(impReasons.get(1), 'INVALID_RELATIVE_PATH');
+      assert.equal(impReasons.get(2), 'INVALID_RELATIVE_PATH');
+      assert.equal(impReasons.get(3), 'PATH_TRAVERSAL_REJECTED');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

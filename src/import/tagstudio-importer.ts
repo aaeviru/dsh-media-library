@@ -14,7 +14,12 @@ import { extractCatalogNumber, extractIsoDate } from '../domain/catalog-codes.ts
 import { normalizeTagName as normalizeLookupKey } from '../domain/normalize.ts'
 import type { FileFingerprint } from '../fs-safe-ops.ts'
 import { withReadOnlySqlite } from '../inventory/tagstudio-inventory.ts'
-import { joinContainedPath, normalizeRelativePath, normalizeUncRoot } from '../domain/paths.ts'
+import {
+  joinContainedPath,
+  normalizeAbsolutePath,
+  normalizeRelativePath,
+  normalizeUncRoot,
+} from '../domain/paths.ts'
 
 export interface TagStudioImportOptions {
   readonly sourceDbPath: string
@@ -974,11 +979,15 @@ export async function importTagStudioDatabase(
         const normRel = normalizeRelativePath(rawPath)
 
         if (!normRel.ok) {
+          const reason =
+            rawPath === '' || normalizeAbsolutePath(rawPath).ok
+              ? 'INVALID_RELATIVE_PATH'
+              : normRel.code
           unmappedEntryIdSet.add(srcEntryId)
           unmappedEntries.push({
             sourceEntryId: srcEntryId,
             rawPath: maskPathForSanitizedReport(rawPath, sanitize),
-            reason: normRel.code,
+            reason,
           })
           continue
         }
