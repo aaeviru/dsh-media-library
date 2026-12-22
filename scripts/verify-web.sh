@@ -74,23 +74,30 @@ import path from "node:path";
 const work = process.env.VERIFY_WORK;
 fs.writeFileSync(path.join(process.env.DSH_HOME, "profiles/web/cordis.patch.yml"),
   "- id: media-library\n  config: " + JSON.stringify({ stagingDir: path.join(work, "staging"), autoDailyBackup: false }) + "\n");
+fs.mkdirSync(path.join(work, "nas-share"), { recursive: true });
 fs.writeFileSync(path.join(work, "slow-rename.mjs"), `
 import fs from "node:fs/promises";
 import path from "node:path";
 const work = process.env.VERIFY_WORK;
 process.chdir(work);
 const mapTestUnc = (p) => {
-  if (typeof p === "string" && p.startsWith("//NAS/MediaTest")) {
-    return path.join(work, "nas-share", p.slice("//NAS/MediaTest".length));
+  if (typeof p !== "string") return p;
+  for (const prefix of ["//NAS/MediaTest", "/NAS/MediaTest"]) {
+    if (p === prefix) return path.join(work, "nas-share");
+    if (p.startsWith(prefix + "/")) {
+      return path.join(work, "nas-share", p.slice(prefix.length + 1));
+    }
   }
   return p;
 };
 const origStat = fs.stat;
+const origLstat = fs.lstat;
+const origRealpath = fs.realpath;
 const origMkdir = fs.mkdir;
-const rename = fs.rename;
-fs.stat = (p, ...rest) => origStat(mapTestUnc(p), ...rest);
-fs.mkdir = (p, ...rest) => origMkdir(mapTestUnc(p), ...rest);
-fs.rename = async (source, destination) => {
+const origLink = fs.link;
+const origUnlink = fs.unlink;
+const origRename = fs.rename;
+const holdSlowMove = async (source) => {
   if (source === path.join(work, "staging/issue30-slow.mp4")) {
     await fs.writeFile(path.join(work, "rename-entered"), "entered");
     for (;;) {
@@ -99,7 +106,19 @@ fs.rename = async (source, destination) => {
       await new Promise(resolve => setTimeout(resolve, 25));
     }
   }
-  return rename(mapTestUnc(source), mapTestUnc(destination));
+};
+fs.stat = (p, ...rest) => origStat(mapTestUnc(p), ...rest);
+fs.lstat = (p, ...rest) => origLstat(mapTestUnc(p), ...rest);
+fs.realpath = (p, ...rest) => origRealpath(mapTestUnc(p), ...rest);
+fs.mkdir = (p, ...rest) => origMkdir(mapTestUnc(p), ...rest);
+fs.unlink = (p, ...rest) => origUnlink(mapTestUnc(p), ...rest);
+fs.link = async (source, destination) => {
+  await holdSlowMove(source);
+  return origLink(mapTestUnc(source), mapTestUnc(destination));
+};
+fs.rename = async (source, destination) => {
+  await holdSlowMove(source);
+  return origRename(mapTestUnc(source), mapTestUnc(destination));
 };
 `);
 '
