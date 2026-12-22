@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { normalizePath } from '../domain/paths.ts';
+import { normalizeRelativePath } from '../domain/paths.ts';
 import type { MediaSearchItem } from '../types.ts';
 import type { MediaLibraryKey } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
@@ -9,14 +9,14 @@ import css from './ui/styles.module.css';
 const WINDOWS_ILLEGAL_DIR_CHARS_RE = /[<>:"|?*\u0000-\u001f\u007f]/;
 
 function extractParentSubdir(relativePath: string): string {
-  const norm = normalizePath(relativePath);
+  const norm = normalizeRelativePath(relativePath);
   const p = norm.ok ? norm.path : relativePath;
   const lastSlash = p.lastIndexOf('/');
   return lastSlash > 0 ? p.slice(0, lastSlash) : '';
 }
 
 function extractLeafFilename(relativePath: string, fallback: string): string {
-  const norm = normalizePath(relativePath);
+  const norm = normalizeRelativePath(relativePath);
   const p = norm.ok ? norm.path : relativePath;
   const idx = p.lastIndexOf('/');
   return idx >= 0 ? p.slice(idx + 1) : p || fallback;
@@ -81,27 +81,18 @@ function MoveMediaDialog({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [submitting, onClose]);
 
-  const moveNorm = normalizePath(subdirInput.trim());
-  const moveHasRootOrDrive =
-    moveNorm.ok && (moveNorm.path.startsWith('/') || /^[A-Za-z]:/.test(moveNorm.path));
-  const moveSegments = moveNorm.ok && moveNorm.path ? moveNorm.path.split('/') : [];
+  const moveNorm = normalizeRelativePath(subdirInput.trim());
+  const moveSegments = moveNorm.ok ? moveNorm.path.split('/') : [];
   const moveHasHiddenSeg = moveSegments.some((seg) => seg.startsWith('.'));
   const moveHasIllegalSeg = moveSegments.some(
     (seg) => WINDOWS_ILLEGAL_DIR_CHARS_RE.test(seg) || seg.endsWith('.'),
   );
-  const moveSubdirValid =
-    moveNorm.ok &&
-    moveNorm.path.length > 0 &&
-    !moveHasRootOrDrive &&
-    !moveHasHiddenSeg &&
-    !moveHasIllegalSeg;
+  const moveSubdirValid = moveNorm.ok && !moveHasHiddenSeg && !moveHasIllegalSeg;
   const moveNormalizedSubdir = moveSubdirValid ? moveNorm.path : '';
   const moveCurrentParent = extractParentSubdir(target.relativePath);
   const moveIsSameTarget = Boolean(moveSubdirValid && moveNormalizedSubdir === moveCurrentParent);
   const moveInlineError = !moveSubdirValid
-    ? (!moveNorm.ok && moveNorm.code === 'PATH_TRAVERSAL_REJECTED') ||
-      moveHasRootOrDrive ||
-      moveHasHiddenSeg
+    ? (!moveNorm.ok && moveNorm.code === 'PATH_TRAVERSAL_REJECTED') || moveHasHiddenSeg
       ? t('moveMediaErrTraversal')
       : t('moveMediaErrInvalidSubdir')
     : moveIsSameTarget

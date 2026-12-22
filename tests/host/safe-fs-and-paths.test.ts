@@ -4,8 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { migrateDatabase, openMediaLibraryDatabase } from '../../src/db/schema.ts';
+import * as pathsModule from '../../src/domain/paths.ts';
 import {
+  joinContainedPath,
+  joinRelativePath,
+  normalizeAbsolutePath,
   normalizeRelativePath,
+  normalizeUncRoot,
   resolveMediaRootPath,
   VIDEO_EXTENSIONS,
 } from '../../src/domain/paths.ts';
@@ -499,5 +504,32 @@ describe('Safe FS Ops & Ingestion Containment Regressions (Issue #143)', () => {
     const traversal = resolveMediaRootPath({ roots, rootId: 'main', relativePath: '../secret.mp4' });
     assert.equal(traversal.ok, false);
     if (!traversal.ok) assert.equal(traversal.code, 'PATH_TRAVERSAL_REJECTED');
+  });
+
+  it('B6: keeps normalizePath internal and enforces strict path kinds across public entry points', () => {
+    assert.equal('normalizePath' in pathsModule, false, 'normalizePath must remain internal to src/domain/paths.ts');
+
+    // normalizeUncRoot: only UNC
+    assert.equal(normalizeUncRoot('//NAS/Media').ok, true);
+    assert.equal(normalizeUncRoot('C:/Media').ok, false);
+    assert.equal(normalizeUncRoot('/tmp/media').ok, false);
+    assert.equal(normalizeUncRoot('ingested').ok, false);
+
+    // normalizeAbsolutePath: UNC, drive, or POSIX root; rejects relative & empty
+    assert.equal(normalizeAbsolutePath('//NAS/Media').ok, true);
+    assert.equal(normalizeAbsolutePath('C:/Media').ok, true);
+    assert.equal(normalizeAbsolutePath('/tmp/staging').ok, true);
+    assert.equal(normalizeAbsolutePath('ingested/2026').ok, false);
+    assert.equal(normalizeAbsolutePath('').ok, false);
+
+    // joinRelativePath & joinContainedPath: enforce kind boundaries
+    assert.deepEqual(joinRelativePath('', '2026/12', 'a.mp4'), { ok: true, path: '2026/12/a.mp4' });
+    assert.equal(joinRelativePath('/abs', 'a.mp4').ok, false);
+    assert.equal(joinRelativePath('C:/abs', 'a.mp4').ok, false);
+    assert.equal(joinContainedPath('relative/base', 'a.mp4').ok, false);
+    assert.deepEqual(joinContainedPath('//NAS/Media', '2026', 'a.mp4'), {
+      ok: true,
+      path: '//NAS/Media/2026/a.mp4',
+    });
   });
 });

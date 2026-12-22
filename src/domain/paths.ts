@@ -39,6 +39,10 @@ export const VIDEO_EXTENSIONS: ReadonlySet<string> = new Set([
 
 const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:/;
 
+function isAbsoluteNormalizedPath(normalizedPath: string): boolean {
+  return normalizedPath.startsWith('/') || WINDOWS_DRIVE_PREFIX_RE.test(normalizedPath);
+}
+
 function appendSegments(
   rawPart: string,
   body: string,
@@ -69,12 +73,12 @@ function appendSegments(
 }
 
 /**
- * Single pure path normalizer, validator, and joiner for `dsh-media-library`.
- * Accepts Windows (`\`) and POSIX (`/`) separators on input, always outputs `/`,
- * preserves original case and raw non-blank segment spaces, and enforces strict
- * containment of every subsequent `parts[i]` (`i >= 1`) beneath `parts[0]`.
+ * Internal pure path normalizer, validator, and joiner for `dsh-media-library`.
+ * Not exported: external callers must pick an explicit kind-specific entry point
+ * (`normalizeUncRoot`, `normalizeAbsolutePath`, `normalizeRelativePath`,
+ * `joinRelativePath`, `joinContainedPath`, or `resolveMediaRootPath`).
  */
-export function normalizePath(...parts: readonly string[]): NormalizePathResult {
+function normalizePath(...parts: readonly string[]): NormalizePathResult {
   if (parts.length === 0) {
     return { ok: false, code: 'INVALID_PATH', message: 'At least one path part is required.' };
   }
@@ -177,6 +181,40 @@ export function normalizePath(...parts: readonly string[]): NormalizePathResult 
 }
 
 /**
+ * Normalize and validate a UNC root or UNC subpath (`//server/share[/...]`, `\\server\share`, `\\?\UNC\...`).
+ * Rejects Windows drive roots, POSIX paths, and relative paths.
+ */
+export function normalizeUncRoot(raw: string): NormalizePathResult {
+  const res = normalizePath(raw);
+  if (!res.ok) return res;
+  if (!res.path.startsWith('//')) {
+    return {
+      ok: false,
+      code: 'INVALID_PATH',
+      message: `Root path must start with a UNC prefix: ${raw}`,
+    };
+  }
+  return res;
+}
+
+/**
+ * Normalize and validate an absolute filesystem path (UNC `//...`, Windows drive `C:/...`, or POSIX `/...`).
+ * Rejects relative paths and empty strings.
+ */
+export function normalizeAbsolutePath(raw: string): NormalizePathResult {
+  const res = normalizePath(raw);
+  if (!res.ok) return res;
+  if (!isAbsoluteNormalizedPath(res.path)) {
+    return {
+      ok: false,
+      code: 'INVALID_PATH',
+      message: `Path must be an absolute path (UNC, Windows drive, or POSIX root): ${raw}`,
+    };
+  }
+  return res;
+}
+
+/**
  * Normalize and validate a relative path (rejecting leading `/`, UNC prefixes, and Windows drive prefixes).
  * Callers passing user-configured directory strings must `.trim()` the outer input first per CODING_STANDARDS §3.
  */
@@ -191,7 +229,7 @@ export function normalizeRelativePath(
     if (options?.allowEmpty) return res;
     return { ok: false, code: 'INVALID_PATH', message: `${label} must be non-empty.` };
   }
-  if (res.path.startsWith('/') || WINDOWS_DRIVE_PREFIX_RE.test(res.path)) {
+  if (isAbsoluteNormalizedPath(res.path)) {
     return {
       ok: false,
       code: 'PATH_TRAVERSAL_REJECTED',
@@ -199,6 +237,39 @@ export function normalizeRelativePath(
     };
   }
   return res;
+}
+
+/**
+ * Join relative path segments (the first segment may be `''` for an optional empty subdirectory).
+ * Rejects absolute paths, UNC prefixes, drive letters, and `.` / `..` traversal in every segment.
+ */
+export function joinRelativePath(...parts: readonly string[]): NormalizePathResult {
+  if (parts.length === 0) {
+    return { ok: false, code: 'INVALID_PATH', message: 'At least one relative path part is required.' };
+  }
+  const res = normalizePath(...parts);
+  if (!res.ok) return res;
+  if (isAbsoluteNormalizedPath(res.path)) {
+    return {
+      ok: false,
+      code: 'PATH_TRAVERSAL_REJECTED',
+      message: `Relative path must not start with a root slash, UNC prefix, or drive letter: ${parts[0]}`,
+    };
+  }
+  return res;
+}
+
+/**
+ * Join one or more non-empty relative path segments strictly beneath an absolute base path
+ * (UNC `//...`, Windows drive `C:/...`, or POSIX `/...`).
+ */
+export function joinContainedPath(base: string, ...relativeParts: readonly string[]): NormalizePathResult {
+  if (relativeParts.length === 0) {
+    return { ok: false, code: 'INVALID_PATH', message: 'At least one relative path part is required.' };
+  }
+  const baseRes = normalizeAbsolutePath(base);
+  if (!baseRes.ok) return baseRes;
+  return normalizePath(baseRes.path, ...relativeParts);
 }
 
 /**
@@ -228,14 +299,12 @@ export function resolveMediaRootPath(params: {
     };
   }
 
-  const normRoot = normalizePath(root.canonicalUncRoot.trim());
-  if (!normRoot.ok || !normRoot.path.startsWith('//')) {
+  const normRoot = normalizeUncRoot(root.canonicalUncRoot.trim());
+  if (!normRoot.ok) {
     return {
       ok: false,
       code: 'INVALID_UNC_ROOT',
-      message: normRoot.ok
-        ? `Root path must start with a UNC prefix: ${root.canonicalUncRoot}`
-        : normRoot.message,
+      message: normRoot.message,
     };
   }
   const canonicalRoot = normRoot.path;
@@ -248,7 +317,7 @@ export function resolveMediaRootPath(params: {
     };
   }
 
-  const joined = normalizePath(canonicalRoot, params.relativePath);
+  const joined = joinContainedPath(canonicalRoot, params.relativePath);
   if (!joined.ok) {
     return {
       ok: false,

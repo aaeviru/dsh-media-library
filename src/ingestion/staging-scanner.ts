@@ -3,7 +3,13 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { defaultIngestionFileOps, type IngestionFileOps } from '../fs-safe-ops.ts';
 import { extractCatalogNumber, extractIsoDate } from '../domain/catalog-codes.ts';
-import { normalizePath, normalizeRelativePath, resolveMediaRootPath } from '../domain/paths.ts';
+import {
+  joinContainedPath,
+  joinRelativePath,
+  normalizeAbsolutePath,
+  normalizeRelativePath,
+  resolveMediaRootPath,
+} from '../domain/paths.ts';
 import type {
   IngestionManifest,
   IngestionState,
@@ -58,10 +64,10 @@ async function walkStagingVideosAsync(
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue;
-    const fullPathRes = normalizePath(dir, entry.name);
+    const fullPathRes = joinContainedPath(dir, entry.name);
     if (!fullPathRes.ok) continue;
     const fullPath = fullPathRes.path;
-    const nextRelRes = normalizePath(relPrefix, entry.name);
+    const nextRelRes = joinRelativePath(relPrefix, entry.name);
     if (!nextRelRes.ok) continue;
     const rel = nextRelRes.path;
     if (entry.isDirectory()) {
@@ -72,8 +78,8 @@ async function walkStagingVideosAsync(
       const stat = await fsp.stat(path.toNamespacedPath(fullPath));
       const inferredDate = extractIsoDate(entry.name);
       const targetRelRes = autoDateSubdir
-        ? normalizePath(targetSubdir, formatAutoDateSubdir(inferredDate, nowDate), entry.name)
-        : normalizePath(targetSubdir, entry.name);
+        ? joinRelativePath(targetSubdir, formatAutoDateSubdir(inferredDate, nowDate), entry.name)
+        : joinRelativePath(targetSubdir, entry.name);
       if (!targetRelRes.ok) continue;
       const fc2 = parseFc2Code(path.posix.basename(entry.name, ext));
       const cat = fc2?.code ?? extractCatalogNumber(entry.name);
@@ -112,7 +118,7 @@ export async function previewStagingPlan(options: {
   if (!rawStaging) {
     return { ok: false, files: [], targetRelativePaths: [], error: 'Staging directory is not configured.' };
   }
-  const normStaging = normalizePath(rawStaging);
+  const normStaging = normalizeAbsolutePath(rawStaging);
   if (!normStaging.ok || !normStaging.path) {
     return { ok: false, files: [], targetRelativePaths: [], error: normStaging.ok ? 'Staging directory is not configured.' : normStaging.message };
   }
@@ -207,11 +213,8 @@ export async function scanStagingDirectory(
   const fileOps = options.fileOps ?? defaultIngestionFileOps;
   const nowDate = (options.now ?? (() => new Date()))();
   const nowIso = nowDate.toISOString();
-  const subdirRes = normalizePath(options.targetSubdir.trim());
-  const cleanSubdir =
-    subdirRes.ok && !subdirRes.path.startsWith('/') && !/^[A-Za-z]:/.test(subdirRes.path)
-      ? subdirRes.path
-      : options.targetSubdir.trim();
+  const subdirRes = normalizeRelativePath(options.targetSubdir.trim(), { allowEmpty: true });
+  const cleanSubdir = subdirRes.ok ? subdirRes.path : options.targetSubdir.trim();
   const autoDateSubdir = options.autoDateSubdir ?? true;
 
   // Step 1: Pure async filesystem scan (never pre-read DB snapshot before SMB/FS I/O).
@@ -238,7 +241,7 @@ export async function scanStagingDirectory(
   const confirmedDestMissing = new Set<number>();
   for (const m of listIngestionManifests(db)) {
     if (m.state === 'indexed' || probeFrozenIds.has(m.id)) continue;
-    const normMTemp = normalizePath(m.tempPath);
+    const normMTemp = normalizeAbsolutePath(m.tempPath);
     const mTempKey = normMTemp.ok ? normMTemp.path : m.tempPath;
     if (scannedTempPaths.has(mTempKey) || scannedFilenameKeys.has(m.filename)) continue;
     if (m.reviewDecision === 'approved' && (m.state === 'moving' || m.state === 'failed')) {
@@ -271,7 +274,7 @@ export async function scanStagingDirectory(
     const unindexedByFilename = new Map<string, IngestionManifest>();
     for (const m of currentManifests) {
       if (m.state === 'indexed') continue;
-      const normMTemp = normalizePath(m.tempPath);
+      const normMTemp = normalizeAbsolutePath(m.tempPath);
       const tempKey = normMTemp.ok ? normMTemp.path : m.tempPath;
       if (!unindexedByTempPath.has(tempKey)) {
         unindexedByTempPath.set(tempKey, m);
@@ -292,7 +295,7 @@ export async function scanStagingDirectory(
       }
       if (!existing) {
         const byName = unindexedByFilename.get(filenameKey);
-        const normByNameTemp = byName ? normalizePath(byName.tempPath) : null;
+        const normByNameTemp = byName ? normalizeAbsolutePath(byName.tempPath) : null;
         const byNameTempKey = normByNameTemp?.ok ? normByNameTemp.path : byName?.tempPath ?? '';
         // Only rebind by filename if not already claimed and no other scanned file owns its exact tempPath.
         if (byName && !matchedManifestIds.has(byName.id) && !scannedTempPaths.has(byNameTempKey)) {
@@ -307,14 +310,14 @@ export async function scanStagingDirectory(
         let effectiveTargetRel = existing.targetRelativePath;
         if (!pathFrozen) {
           const targetRelRes = autoDateSubdir
-            ? normalizePath(cleanSubdir, formatAutoDateSubdir(existing.mediaDate ?? extractIsoDate(f.filename), nowDate), f.filename)
-            : normalizePath(cleanSubdir, f.filename);
+            ? joinRelativePath(cleanSubdir, formatAutoDateSubdir(existing.mediaDate ?? extractIsoDate(f.filename), nowDate), f.filename)
+            : joinRelativePath(cleanSubdir, f.filename);
           if (targetRelRes.ok) {
             effectiveTargetRel = targetRelRes.path;
           }
         }
         const nextSourceId = `staging:${effectiveTargetRel}:${f.fileSize}`;
-        const normExistingTemp = normalizePath(existing.tempPath);
+        const normExistingTemp = normalizeAbsolutePath(existing.tempPath);
         const existingTempNorm = normExistingTemp.ok ? normExistingTemp.path : existing.tempPath;
         const tempChanged = existingTempNorm !== f.tempPath;
         const targetChanged =
@@ -394,7 +397,7 @@ export async function scanStagingDirectory(
     throw err;
   }
 
-  const normOutStaging = normalizePath(options.stagingDir.trim());
+  const normOutStaging = normalizeAbsolutePath(options.stagingDir.trim());
   return {
     ok: true,
     stagingDir: normOutStaging.ok ? normOutStaging.path : options.stagingDir,

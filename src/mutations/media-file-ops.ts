@@ -12,7 +12,9 @@ import {
 } from '../fs-safe-ops.ts';
 import { findManifestTask } from '../ingestion/ingestion-service.ts';
 import {
-  normalizePath,
+  joinContainedPath,
+  joinRelativePath,
+  normalizeAbsolutePath,
   normalizeRelativePath,
   resolveMediaRootPath,
 } from '../domain/paths.ts';
@@ -69,8 +71,8 @@ export async function isDirectoryInsideOrEqualRealpath(
     throw err;
   }
   const candidateReal = await fsp.realpath(path.toNamespacedPath(candidateDir));
-  const normBoundary = normalizePath(boundaryReal);
-  const normCandidate = normalizePath(candidateReal);
+  const normBoundary = normalizeAbsolutePath(boundaryReal);
+  const normCandidate = normalizeAbsolutePath(candidateReal);
   if (!normBoundary.ok || !normCandidate.ok) return false;
   if (normCandidate.path === normBoundary.path) return true;
   const boundaryPrefix = normBoundary.path.endsWith('/') ? normBoundary.path : `${normBoundary.path}/`;
@@ -273,7 +275,7 @@ export async function moveIndexedMediaFile(
 
   const rawStaging = typeof options?.stagingDir === 'string' ? options.stagingDir.trim() : '';
   if (!rawStaging) return fail('INVALID_INPUT', 'stagingDir is required to enforce the staging boundary.');
-  const stagingNorm = normalizePath(rawStaging);
+  const stagingNorm = normalizeAbsolutePath(rawStaging);
   if (!stagingNorm.ok) return fail('INVALID_INPUT', stagingNorm.message);
 
   if (typeof options.targetSubdir !== 'string') {
@@ -318,7 +320,7 @@ export async function moveIndexedMediaFile(
   if (!target.ok) return target;
   const { row, canonicalRoot, srcPath, leafFilename } = target;
 
-  const newRelRes = normalizePath(targetSubdir, leafFilename);
+  const newRelRes = joinRelativePath(targetSubdir, leafFilename);
   if (!newRelRes.ok) {
     return fail(
       newRelRes.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_RELATIVE_PATH',
@@ -327,7 +329,7 @@ export async function moveIndexedMediaFile(
   }
   const newRelativePath = newRelRes.path;
 
-  const destRes = normalizePath(canonicalRoot, targetSubdir, leafFilename);
+  const destRes = joinContainedPath(canonicalRoot, targetSubdir, leafFilename);
   if (!destRes.ok) {
     return fail(
       destRes.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_RELATIVE_PATH',
@@ -359,7 +361,7 @@ export async function moveIndexedMediaFile(
   );
   if (!srcCheck.ok) return srcCheck;
 
-  const destDirRes = normalizePath(canonicalRoot, targetSubdir);
+  const destDirRes = joinContainedPath(canonicalRoot, targetSubdir);
   if (!destDirRes.ok) {
     return fail(
       destDirRes.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_TARGET_SUBDIR',
@@ -379,8 +381,8 @@ export async function moveIndexedMediaFile(
       }
       if (stagingReal !== null) {
         const rootReal = await fsp.realpath(path.toNamespacedPath(canonicalRoot));
-        const normStagingReal = normalizePath(stagingReal);
-        const projectedDestDir = normalizePath(rootReal, targetSubdir);
+        const normStagingReal = normalizeAbsolutePath(stagingReal);
+        const projectedDestDir = joinContainedPath(rootReal, targetSubdir);
         if (normStagingReal.ok && projectedDestDir.ok) {
           const stagingRealPrefix = normStagingReal.path.endsWith('/')
             ? normStagingReal.path

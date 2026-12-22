@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { normalizePath } from '../domain/paths.ts'
+import { joinContainedPath, normalizeAbsolutePath } from '../domain/paths.ts'
 import type {
   BackupKind,
   CreateBackupResult,
@@ -167,11 +167,11 @@ export async function createOperationalBackup(options: {
     const rawNasDir = options.nasBackupDir?.trim() ?? ''
     if (rawNasDir) {
       try {
-        const normNasDir = normalizePath(rawNasDir)
+        const normNasDir = normalizeAbsolutePath(rawNasDir)
         if (!normNasDir.ok || !normNasDir.path) {
           throw new Error(normNasDir.ok ? 'NAS backup directory is empty.' : normNasDir.message)
         }
-        const destRes = normalizePath(normNasDir.path, path.basename(verified.backupPath))
+        const destRes = joinContainedPath(normNasDir.path, path.basename(verified.backupPath))
         if (!destRes.ok) {
           throw new Error(destRes.message)
         }

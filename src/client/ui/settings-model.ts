@@ -1,5 +1,9 @@
 import { MAX_TAG_RULE_ENTRY_LENGTH, parseTagListConfig } from '../../domain/metadata-tag-rules.ts';
-import { normalizePath } from '../../domain/paths.ts';
+import {
+  normalizeAbsolutePath,
+  normalizeRelativePath,
+  normalizeUncRoot,
+} from '../../domain/paths.ts';
 
 export type SettingsFieldGroup = 'pathsIngestion' | 'metadata' | 'backupProbe';
 export type SettingsFieldKind = 'uncRoot' | 'path' | 'targetSubdir' | 'url' | 'secret' | 'tagList' | 'number' | 'boolean';
@@ -106,8 +110,8 @@ const FIELD_CODECS: Readonly<Record<SettingsFieldKind, SettingsFieldCodec>> = {
     parse(rawDraft) {
       const trimmed = String(rawDraft).trim();
       if (!trimmed) return fail('required');
-      const parsed = normalizePath(trimmed);
-      return parsed.ok && parsed.path.startsWith('//') ? okSet(parsed.path) : fail('invalidUncRoot');
+      const parsed = normalizeUncRoot(trimmed);
+      return parsed.ok ? okSet(parsed.path) : fail('invalidUncRoot');
     },
   },
   path: {
@@ -115,15 +119,15 @@ const FIELD_CODECS: Readonly<Record<SettingsFieldKind, SettingsFieldCodec>> = {
     parse(rawDraft, field) {
       const trimmed = String(rawDraft).trim();
       if (!trimmed) return emptyResult(field);
-      const parsed = normalizePath(trimmed);
+      const parsed = normalizeAbsolutePath(trimmed);
       return okSet(parsed.ok ? parsed.path : trimmed);
     },
   },
   targetSubdir: {
     read: readString,
     parse(rawDraft) {
-      const parsed = normalizePath(String(rawDraft).trim());
-      if (!parsed.ok || parsed.path.startsWith('/') || /^[A-Za-z]:/.test(parsed.path)) {
+      const parsed = normalizeRelativePath(String(rawDraft).trim(), { allowEmpty: true });
+      if (!parsed.ok) {
         return fail('invalidTargetSubdir');
       }
       return okSet(parsed.path);

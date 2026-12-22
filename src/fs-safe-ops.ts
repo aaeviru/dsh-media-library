@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { normalizePath } from './domain/paths.ts';
+import { joinContainedPath, normalizeAbsolutePath } from './domain/paths.ts';
 
 export interface FileFingerprint {
   readonly path: string;
@@ -154,8 +154,8 @@ async function validateBaseDirAndTarget(
     };
   }
 
-  const normBase = normalizePath(path.resolve(baseDir));
-  const normTarget = normalizePath(path.resolve(targetPath));
+  const normBase = normalizeAbsolutePath(path.resolve(baseDir));
+  const normTarget = normalizeAbsolutePath(path.resolve(targetPath));
   if (!normBase.ok || !normTarget.ok) {
     return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: `Target escaped base directory: ${targetPath}` };
   }
@@ -194,7 +194,7 @@ export async function verifyLocalFilesystemContainment(
   let cursor = pre.normBasePath;
   let leafSize: number | undefined;
   for (let i = 0; i < segments.length; i++) {
-    const nextCursor = normalizePath(cursor, segments[i]!);
+    const nextCursor = joinContainedPath(cursor, segments[i]!);
     if (!nextCursor.ok) {
       return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: nextCursor.message };
     }
@@ -236,8 +236,8 @@ export async function verifyLocalFilesystemContainment(
     }
   }
 
-  const normBaseReal = normalizePath(pre.baseReal);
-  const normTargetReal = normalizePath(await fsp.realpath(path.toNamespacedPath(targetPath)));
+  const normBaseReal = normalizeAbsolutePath(pre.baseReal);
+  const normTargetReal = normalizeAbsolutePath(await fsp.realpath(path.toNamespacedPath(targetPath)));
   if (!normBaseReal.ok || !normTargetReal.ok) {
     return {
       ok: false,
@@ -283,7 +283,7 @@ export async function ensureContainedDirectory(
   const segments = pre.rel.split('/').filter(Boolean);
   let cursor = pre.normBasePath;
   for (const seg of segments) {
-    const nextCursor = normalizePath(cursor, seg);
+    const nextCursor = joinContainedPath(cursor, seg);
     if (!nextCursor.ok) {
       return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: nextCursor.message };
     }
@@ -540,7 +540,7 @@ export async function moveToSafeTrash(params: {
   readonly expectedFileSize?: number | undefined;
   readonly onFileChangedMessage?: ((expected: number, actual: number) => string) | undefined;
 }): Promise<MoveToSafeTrashResult> {
-  const trashDirRes = normalizePath(params.baseDir, '.trash');
+  const trashDirRes = joinContainedPath(params.baseDir, '.trash');
   if (!trashDirRes.ok) {
     return { ok: false, code: 'TRASH_MOVE_FAILED', message: trashDirRes.message };
   }
@@ -588,7 +588,7 @@ export async function moveToSafeTrash(params: {
   let lastMoveError: unknown = null;
   for (let attempt = 0; attempt < 5; attempt++) {
     const trashName = buildSafeTrashFilename(leafFilename, stamp, crypto.randomBytes(4).toString('hex'));
-    const trashPathRes = normalizePath(trashDir, trashName);
+    const trashPathRes = joinContainedPath(trashDir, trashName);
     if (!trashPathRes.ok) {
       lastMoveError = new Error(trashPathRes.message);
       break;

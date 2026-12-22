@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { parseIsoYearMonth } from '../domain/catalog-codes.ts';
 import { normalizeTagName } from '../domain/normalize.ts';
-import { normalizePath } from '../domain/paths.ts';
+import { joinRelativePath } from '../domain/paths.ts';
 import type {
   IngestionManifest,
   IngestionTask,
@@ -1163,7 +1163,7 @@ export function IngestionPanel({
                         : (() => {
                             const cleanSubdir = targetSubdir.trim();
                             if (!autoDateSubdir) {
-                              const r = normalizePath(cleanSubdir, selected.filename);
+                              const r = joinRelativePath(cleanSubdir, selected.filename);
                               return r.ok ? r.path : selected.targetRelativePath;
                             }
                             const parsed = parseIsoYearMonth(activeDraft.mediaDate);
@@ -1171,7 +1171,7 @@ export function IngestionPanel({
                             const yyyyMm = parsed
                               ? `${parsed.year}/${parsed.month}`
                               : `${String(now.getFullYear()).padStart(4, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}`;
-                            const r = normalizePath(cleanSubdir, yyyyMm, selected.filename);
+                            const r = joinRelativePath(cleanSubdir, yyyyMm, selected.filename);
                             return r.ok ? r.path : selected.targetRelativePath;
                           })()}
                     </code>

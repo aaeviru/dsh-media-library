@@ -7,7 +7,12 @@ import {
 import { buildMetadataTagRules, type MetadataTagRules, type RawMetadataTagRulesConfig } from '../domain/metadata-tag-rules.ts';
 import { parsePositiveMediaId } from '../domain/normalize.ts';
 import { MetadataFetcher } from '../ingestion/index.ts';
-import { normalizePath } from '../domain/paths.ts';
+import {
+  joinContainedPath,
+  normalizeAbsolutePath,
+  normalizeRelativePath,
+  normalizeUncRoot,
+} from '../domain/paths.ts';
 import type { M1TestMediaItem, MediaRootConfig, SpikeStatus } from '../types.ts';
 
 export const DEFAULT_M1_ROOT_ID = 'nas-main';
@@ -244,10 +249,8 @@ export class MediaPathsConfig {
 
   getIngestionTargetSubdir(): string {
     const rawSubdir = this.getRawIngestionTargetSubdir();
-    const normSubdir = normalizePath(rawSubdir);
-    return normSubdir.ok && !normSubdir.path.startsWith('/') && !/^[A-Za-z]:/.test(normSubdir.path)
-      ? normSubdir.path
-      : rawSubdir;
+    const normSubdir = normalizeRelativePath(rawSubdir, { allowEmpty: true });
+    return normSubdir.ok ? normSubdir.path : rawSubdir;
   }
 
   createMetadataFetcher(): MetadataFetcher {
@@ -281,16 +284,15 @@ export class MediaPathsConfig {
       override?.uncRoot?.trim() ||
       readStringSetting(this.configuredUncRoot).trim() ||
       PLACEHOLDER_UNC_ROOT;
-    const normalizedRoot = normalizePath(rawUncRoot);
-    const activeUncRoot =
-      normalizedRoot.ok && normalizedRoot.path.startsWith('//') ? normalizedRoot.path : rawUncRoot;
+    const normalizedRoot = normalizeUncRoot(rawUncRoot);
+    const activeUncRoot = normalizedRoot.ok ? normalizedRoot.path : rawUncRoot;
 
     const rawTagStudioSourcePath =
       override?.tagstudioCopyPath?.trim() ||
       readStringSetting(this.configuredTagStudioCopyPath).trim() ||
       '';
     const normTagStudioPath = rawTagStudioSourcePath
-      ? normalizePath(rawTagStudioSourcePath)
+      ? normalizeAbsolutePath(rawTagStudioSourcePath)
       : null;
     const defaultTagStudioSourcePath =
       normTagStudioPath && normTagStudioPath.ok ? normTagStudioPath.path : rawTagStudioSourcePath;
@@ -322,16 +324,16 @@ export class MediaPathsConfig {
     const { roots } = this.getEffectiveRootsAndItems();
     const configuredStaging = readStringSetting(this.configuredStagingDir).trim();
     const defaultRoot = roots.find((r) => r.rootId === DEFAULT_M1_ROOT_ID && r.enabled);
-    const normDefaultRoot = defaultRoot ? normalizePath(defaultRoot.canonicalUncRoot.trim()) : null;
+    const normDefaultRoot = defaultRoot ? normalizeAbsolutePath(defaultRoot.canonicalUncRoot.trim()) : null;
     const isPlaceholderUnc =
       !configuredStaging &&
       normDefaultRoot !== null &&
       normDefaultRoot.ok &&
       normDefaultRoot.path === PLACEHOLDER_UNC_ROOT;
     const stagingRes = configuredStaging
-      ? normalizePath(configuredStaging)
+      ? normalizeAbsolutePath(configuredStaging)
       : normDefaultRoot?.ok
-        ? normalizePath(normDefaultRoot.path, 'temp')
+        ? joinContainedPath(normDefaultRoot.path, 'temp')
         : null;
     const stagingDir = stagingRes?.ok ? stagingRes.path : '';
     const displayStagingDir = stagingRes?.ok ? stagingRes.path : configuredStaging;
@@ -366,8 +368,8 @@ export class MediaPathsConfig {
     const fallbackBase =
       defaultRoot?.canonicalUncRoot ?? mediaRoot?.canonicalUncRoot ?? activeUncRoot;
     const stagingRes = configuredStaging
-      ? normalizePath(configuredStaging)
-      : normalizePath(fallbackBase.trim(), 'temp');
+      ? normalizeAbsolutePath(configuredStaging)
+      : joinContainedPath(fallbackBase.trim(), 'temp');
     return stagingRes.ok ? stagingRes.path : `${activeUncRoot}/temp`;
   }
 

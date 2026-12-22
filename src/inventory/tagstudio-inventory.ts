@@ -14,7 +14,7 @@ import {
 } from '../domain/catalog-codes.ts'
 import { normalizeTagName as normalizeLookupKey } from '../domain/normalize.ts'
 import { type FileFingerprint, snapshotFileFingerprint } from '../fs-safe-ops.ts'
-import { normalizePath } from '../domain/paths.ts'
+import { normalizeRelativePath } from '../domain/paths.ts'
 
 export {
   extractCatalogNumber,
@@ -430,13 +430,8 @@ export function compareTagStudioCandidates(
 
         const pathRows = db.prepare('SELECT path FROM entries').all() as Array<{ path: string }>
         for (const r of pathRows) {
-          const norm = normalizePath(String(r.path ?? ''))
-          const isRel =
-            norm.ok &&
-            norm.path.length > 0 &&
-            !norm.path.startsWith('/') &&
-            !/^[A-Za-z]:/.test(norm.path)
-          const topPrefix = isRel
+          const norm = normalizeRelativePath(String(r.path ?? ''))
+          const topPrefix = norm.ok
             ? norm.path.includes('/')
               ? norm.path.slice(0, norm.path.indexOf('/'))
               : '(root-files)'
@@ -962,18 +957,13 @@ export function inventoryTagStudioDatabase(
     for (const row of entryRows) {
       const entryId = Number(row.id)
       const rawPath = String(row.path ?? '')
-      const normPath = normalizePath(rawPath)
-      const isRelative =
-        normPath.ok &&
-        normPath.path.length > 0 &&
-        !normPath.path.startsWith('/') &&
-        !/^[A-Za-z]:/.test(normPath.path)
+      const normPath = normalizeRelativePath(rawPath)
 
-      if (!isRelative) {
+      if (!normPath.ok) {
         unmappedOrInvalidPaths.push({
           entryId,
           rawPath: sanitizeDisplayPath(rawPath, sanitize),
-          reason: !normPath.ok ? normPath.code : 'INVALID_PATH',
+          reason: normPath.code,
         })
       } else {
         const normalizedRel = normPath.path

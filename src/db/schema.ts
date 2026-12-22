@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
-import { normalizePath } from '../domain/paths.ts'
+import { normalizeUncRoot } from '../domain/paths.ts'
 import { APP_VERSION } from '../version.ts'
 
 export const CURRENT_SCHEMA_VERSION = 10
@@ -440,16 +440,16 @@ export const V8_CANONICAL_SLASH_PATHS_MIGRATION: SchemaMigration = {
     for (const row of roots) {
       const raw = String(row.canonical_unc_root)
       const trimmed = raw.trim()
-      let norm = normalizePath(trimmed)
+      let norm = normalizeUncRoot(trimmed)
       if (!norm.ok) {
         // Legacy pre-v8 parseCanonicalUncRoot filtered empty interior segments (e.g. \\NAS\\Media).
         const collapsed = trimmed
           .replace(/\\/g, '/')
           .replace(/^\/\/\?\/unc\//i, '//')
           .replace(/^(\/\/)(.*)$/, (_m, p: string, rest: string) => p + rest.replace(/\/+/g, '/').replace(/\/+$/, ''))
-        norm = normalizePath(collapsed)
+        norm = normalizeUncRoot(collapsed)
       }
-      if (!norm.ok || !norm.path.startsWith('//')) {
+      if (!norm.ok) {
         throw new Error(
           `Schema v8 path normalization aborted: media_roots(${row.id}) has invalid canonical_unc_root "${raw}"`,
         )
