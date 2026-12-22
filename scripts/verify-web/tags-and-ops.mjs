@@ -161,6 +161,7 @@ export async function verifyTagsAndOps({ page }) {
   await page.click('[data-testid="tagmgmt-parent-picker-input"]');
   await page.fill('[data-testid="tagmgmt-parent-picker-input"]', 'M5_Parent');
   await page.waitForSelector('[data-testid="tagmgmt-parent-picker-dropdown"]');
+  await page.locator('[data-testid="tagmgmt-parent-picker-dropdown"] button', { hasText: 'M5_Parent' }).first().waitFor();
   await assertTagPickerGeometry(
     page,
     'TagManagementPanel(ParentPicker)',
@@ -168,7 +169,7 @@ export async function verifyTagsAndOps({ page }) {
     'tagmgmt-parent-picker-dropdown',
     true,
   );
-  await page.keyboard.press('Enter');
+  await page.locator('[data-testid="tagmgmt-parent-picker-dropdown"] button', { hasText: 'M5_Parent' }).first().click();
   await page.click('[data-testid="tagmgmt-parent-add-btn"]');
   await page.locator('[data-testid="tagmgmt-busy"]').waitFor({ state: 'detached' });
   await page.waitForSelector('[data-testid="tagmgmt-message"]');
@@ -194,7 +195,7 @@ export async function verifyTagsAndOps({ page }) {
   await page.click('[data-testid="tagmgmt-parent-picker-input"]');
   await page.fill('[data-testid="tagmgmt-parent-picker-input"]', 'M5_Child');
   await page.waitForSelector('[data-testid="tagmgmt-parent-picker-dropdown"]');
-  await page.keyboard.press('Enter');
+  await page.locator('[data-testid="tagmgmt-parent-picker-dropdown"] button', { hasText: 'M5_Child' }).first().click();
   await page.click('[data-testid="tagmgmt-parent-add-btn"]');
   await page.locator('[data-testid="tagmgmt-busy"]').waitFor({ state: 'detached' });
   const cycleErr = await page.locator('[data-testid="tagmgmt-error"]').innerText();
