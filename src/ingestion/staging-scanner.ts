@@ -54,7 +54,7 @@ async function walkStagingVideosAsync(
     catalogNumber: string | null;
   }>,
 ): Promise<void> {
-  const entries = await fsp.readdir(dir, { withFileTypes: true });
+  const entries = await fsp.readdir(path.toNamespacedPath(dir), { withFileTypes: true });
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue;
@@ -69,7 +69,7 @@ async function walkStagingVideosAsync(
     } else if (entry.isFile()) {
       const ext = path.posix.extname(entry.name).toLowerCase();
       if (!VIDEO_EXTENSIONS.has(ext)) continue;
-      const stat = await fsp.stat(fullPath);
+      const stat = await fsp.stat(path.toNamespacedPath(fullPath));
       const inferredDate = extractIsoDate(entry.name);
       const targetRelRes = autoDateSubdir
         ? normalizePath(targetSubdir, formatAutoDateSubdir(inferredDate, nowDate), entry.name)
@@ -133,7 +133,7 @@ export async function previewStagingPlan(options: {
   const timeoutMs = options.timeoutMs ?? 5000;
 
   try {
-    const stat = await withTimeout(fsp.stat(stagingDir), timeoutMs, `stat(${stagingDir})`);
+    const stat = await withTimeout(fsp.stat(path.toNamespacedPath(stagingDir)), timeoutMs, `stat(${stagingDir})`);
     if (!stat.isDirectory()) {
       return { ok: false, files: [], targetRelativePaths: [], error: `Staging path is not a directory: ${stagingDir}` };
     }

@@ -50,14 +50,14 @@ export const mediaActionResultSchema = z.union([
   z.object({
     ok: z.literal(true),
     mediaId: z.string(),
-    action: z.enum(['open', 'reveal']),
+    action: z.enum(['open', 'reveal', 'probe']),
     resolvedUncPath: z.string(),
     elapsedMs: z.number(),
   }).readonly(),
   z.object({
     ok: z.literal(false),
     mediaId: z.string(),
-    action: z.enum(['open', 'reveal']),
+    action: z.enum(['open', 'reveal', 'probe']),
     code: mediaActionErrorCodeSchema,
     message: z.string(),
     resolvedUncPath: z.string().optional(),
@@ -949,6 +949,8 @@ export const deleteMediaErrorCodeSchema = z.enum([
   'INVALID_RELATIVE_PATH',
   'PATH_TRAVERSAL_REJECTED',
   'FILE_NOT_FOUND',
+  'FILE_EXISTS_ON_DISK',
+  'NAS_OFFLINE_OR_TIMEOUT',
   'IN_PROGRESS',
   'READ_ONLY_DEGRADED',
   'TRASH_MOVE_FAILED',
@@ -958,6 +960,7 @@ export type DeleteMediaErrorCode = z.infer<typeof deleteMediaErrorCodeSchema>;
 export const deleteMediaInputSchema = z.strictObject({
   mediaId: z.string(),
   expectedRevision: z.number(),
+  purgeMissing: z.boolean().optional(),
 }).readonly();
 export type DeleteMediaInput = z.infer<typeof deleteMediaInputSchema>;
 
@@ -969,6 +972,7 @@ export const deleteMediaResultSchema = z.object({
   deletedTagCount: z.number().optional(),
   trashRelativePath: z.string().optional(),
   fileSize: z.number().optional(),
+  purgedMissing: z.boolean().optional(),
   mutationId: z.number().optional(),
 }).readonly();
 export type DeleteMediaResult = z.infer<typeof deleteMediaResultSchema>;
@@ -1368,7 +1372,7 @@ export const archiveAndBlacklistTagResultSchema = z.union([
 export type ArchiveAndBlacklistTagResult = z.infer<typeof archiveAndBlacklistTagResultSchema>;
 
 // ---------------------------------------------------------------------------
-// Single-source Remote RPC contract registry (all 54 @Remote methods)
+// Single-source Remote RPC contract registry (all 55 @Remote methods)
 // ---------------------------------------------------------------------------
 
 export interface RemoteParamContract<S extends ZodType = ZodType> {
@@ -1436,14 +1440,19 @@ export const MEDIA_LIBRARY_REMOTE_CONTRACT = {
     param: { name: 'mediaId', description: 'Registered media item identifier.', schema: mediaIdSchema, tsType: 'string' },
     result: { schema: mediaActionResultSchema, tsType: 'MediaActionResult' },
   },
+  probeMedia: {
+    description: 'Probe whether an allowlisted media item exists on disk and refresh its indexed/missing status without launching the player.',
+    param: { name: 'mediaId', description: 'Registered media item identifier.', schema: mediaIdSchema, tsType: 'string' },
+    result: { schema: mediaActionResultSchema, tsType: 'MediaActionResult' },
+  },
   moveMedia: {
     description: 'Move a single indexed video file to a non-empty subdirectory under its allowlisted media root.',
     param: { name: 'input', description: 'Media id, target subdirectory under root, and expected revision.', schema: moveMediaInputSchema, tsType: 'MoveMediaInput' },
     result: { schema: moveMediaResultSchema, tsType: 'MoveMediaResult' },
   },
   deleteMedia: {
-    description: 'Soft-delete a single indexed video file into <root>/.trash and remove its catalog record and bound tags.',
-    param: { name: 'input', description: 'Media id and expected revision.', schema: deleteMediaInputSchema, tsType: 'DeleteMediaInput' },
+    description: 'Soft-delete a single indexed video file into <root>/.trash (or purge an already-missing catalog record when purgeMissing is true).',
+    param: { name: 'input', description: 'Media id, expected revision, and optional purgeMissing flag.', schema: deleteMediaInputSchema, tsType: 'DeleteMediaInput' },
     result: { schema: deleteMediaResultSchema, tsType: 'DeleteMediaResult' },
   },
   createTag: {

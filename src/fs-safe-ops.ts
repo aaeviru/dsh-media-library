@@ -48,32 +48,60 @@ export interface IngestionFileOps {
   removeFile(filePath: string): void | Promise<void>;
 }
 
+/**
+ * Build a `.trash` filename capped to `maxBytes` UTF-8 bytes (default 240, safely under
+ * ext4/btrfs/NTFS 255-byte/char limits) without splitting multi-byte characters or losing extension.
+ */
+export function buildSafeTrashFilename(
+  leafFilename: string,
+  stamp: string,
+  randHex: string,
+  maxBytes = 240,
+): string {
+  const rawExt = path.posix.extname(leafFilename);
+  const ext = Buffer.byteLength(rawExt, 'utf8') <= 64 ? rawExt : '';
+  const stem = leafFilename.slice(0, leafFilename.length - ext.length);
+  const suffix = `.${stamp}-${randHex}${ext}`;
+  const maxStemBytes = Math.max(1, maxBytes - Buffer.byteLength(suffix, 'utf8'));
+
+  let usedBytes = 0;
+  let truncated = '';
+  for (const ch of stem) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (usedBytes + chBytes > maxStemBytes) break;
+    truncated += ch;
+    usedBytes += chBytes;
+  }
+  const safeStem = truncated.replace(/[ .]+$/g, '') || 'file';
+  return `${safeStem}${suffix}`;
+}
+
 export const defaultIngestionFileOps: IngestionFileOps = {
   exists: async p => {
-    try { await fsp.stat(p); return true; }
+    try { await fsp.stat(path.toNamespacedPath(p)); return true; }
     catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw err;
     }
   },
-  statSize: async p => (await fsp.stat(p)).size,
+  statSize: async p => (await fsp.stat(path.toNamespacedPath(p))).size,
   sha256: async p => {
     const hash = crypto.createHash('sha256');
-    for await (const chunk of fs.createReadStream(p)) hash.update(chunk);
+    for await (const chunk of fs.createReadStream(path.toNamespacedPath(p))) hash.update(chunk);
     return hash.digest('hex');
   },
   readRange: async (p, offset, length) => {
-    const handle = await fsp.open(p, 'r');
+    const handle = await fsp.open(path.toNamespacedPath(p), 'r');
     try {
       const buffer = Buffer.allocUnsafe(length);
       const { bytesRead } = await handle.read(buffer, 0, length, offset);
       return buffer.subarray(0, bytesRead);
     } finally { await handle.close(); }
   },
-  ensureDir: async d => { await fsp.mkdir(d, { recursive: true }); },
-  rename: (src, dest) => fsp.rename(src, dest),
-  copyFile: (src, dest) => fsp.copyFile(src, dest, fs.constants.COPYFILE_EXCL),
-  removeFile: p => fsp.rm(p, { force: true }),
+  ensureDir: async d => { await fsp.mkdir(path.toNamespacedPath(d), { recursive: true }); },
+  rename: (src, dest) => fsp.rename(path.toNamespacedPath(src), path.toNamespacedPath(dest)),
+  copyFile: (src, dest) => fsp.copyFile(path.toNamespacedPath(src), path.toNamespacedPath(dest), fs.constants.COPYFILE_EXCL),
+  removeFile: p => fsp.rm(path.toNamespacedPath(p), { force: true }),
 };
 
 export async function verifyLocalFilesystemContainment(
@@ -82,27 +110,40 @@ export async function verifyLocalFilesystemContainment(
   expectFile: boolean,
 ): Promise<
   | { readonly ok: true; readonly fileSize?: number }
-  | { readonly ok: false; readonly code: 'FILE_NOT_FOUND' | 'PATH_TRAVERSAL_REJECTED'; readonly message: string }
+  | {
+      readonly ok: false;
+      readonly code: 'FILE_NOT_FOUND' | 'PATH_TRAVERSAL_REJECTED';
+      readonly message: string;
+      readonly rootUnavailable?: boolean;
+    }
 > {
   let baseReal: string;
   try {
-    const baseStat = await fsp.lstat(baseDir);
+    const baseStat = await fsp.lstat(path.toNamespacedPath(baseDir));
     if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
       return {
         ok: false,
         code: 'PATH_TRAVERSAL_REJECTED',
         message: 'Base directory must be a real directory, not a symlink.',
+        rootUnavailable: true,
       };
     }
-    baseReal = await fsp.realpath(baseDir);
+    baseReal = await fsp.realpath(path.toNamespacedPath(baseDir));
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { ok: false, code: 'FILE_NOT_FOUND', message: `Base directory not found: ${baseDir}` };
+    const errno = (err as NodeJS.ErrnoException)?.code;
+    if (errno === 'ENOENT') {
+      return {
+        ok: false,
+        code: 'FILE_NOT_FOUND',
+        message: `Base directory not found: ${baseDir} (${errno})`,
+        rootUnavailable: true,
+      };
     }
     return {
       ok: false,
       code: 'PATH_TRAVERSAL_REJECTED',
-      message: `Unable to validate base directory: ${err instanceof Error ? err.message : String(err)}`,
+      message: `Unable to validate base directory (${errno || 'ERROR'}): ${err instanceof Error ? err.message : String(err)}`,
+      rootUnavailable: true,
     };
   }
 
@@ -132,15 +173,16 @@ export async function verifyLocalFilesystemContainment(
     cursor = nextCursor.path;
     let st: fs.Stats;
     try {
-      st = await fsp.lstat(cursor);
+      st = await fsp.lstat(path.toNamespacedPath(cursor));
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { ok: false, code: 'FILE_NOT_FOUND', message: `Target file not found: ${targetPath}` };
+      const errno = (err as NodeJS.ErrnoException)?.code;
+      if (errno === 'ENOENT') {
+        return { ok: false, code: 'FILE_NOT_FOUND', message: `Target file not found: ${targetPath} (${errno})` };
       }
       return {
         ok: false,
         code: 'PATH_TRAVERSAL_REJECTED',
-        message: `Cannot inspect path segment: ${err instanceof Error ? err.message : String(err)}`,
+        message: `Cannot inspect path segment (${errno || 'ERROR'}): ${err instanceof Error ? err.message : String(err)}`,
       };
     }
     if (st.isSymbolicLink()) {
@@ -167,7 +209,7 @@ export async function verifyLocalFilesystemContainment(
   }
 
   const normBaseReal = normalizePath(baseReal);
-  const normTargetReal = normalizePath(await fsp.realpath(targetPath));
+  const normTargetReal = normalizePath(await fsp.realpath(path.toNamespacedPath(targetPath)));
   if (!normBaseReal.ok || !normTargetReal.ok) {
     return {
       ok: false,
@@ -204,7 +246,7 @@ export async function ensureContainedDirectory(
   }
 
   try {
-    const baseStat = await fsp.lstat(baseDir);
+    const baseStat = await fsp.lstat(path.toNamespacedPath(baseDir));
     if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) {
       return {
         ok: false,
@@ -212,15 +254,16 @@ export async function ensureContainedDirectory(
         message: 'Base directory must be a real directory, not a symlink.',
       };
     }
-    await fsp.realpath(baseDir);
+    await fsp.realpath(path.toNamespacedPath(baseDir));
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { ok: false, code: 'FILE_NOT_FOUND', message: `Base directory not found: ${baseDir}` };
+    const errno = (err as NodeJS.ErrnoException)?.code;
+    if (errno === 'ENOENT') {
+      return { ok: false, code: 'FILE_NOT_FOUND', message: `Base directory not found: ${baseDir} (${errno})` };
     }
     return {
       ok: false,
       code: 'PATH_TRAVERSAL_REJECTED',
-      message: `Unable to validate base directory: ${err instanceof Error ? err.message : String(err)}`,
+      message: `Unable to validate base directory (${errno || 'ERROR'}): ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 
@@ -248,13 +291,14 @@ export async function ensureContainedDirectory(
     cursor = nextCursor.path;
     let st: fs.Stats | null = null;
     try {
-      st = await fsp.lstat(cursor);
+      st = await fsp.lstat(path.toNamespacedPath(cursor));
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      const errno = (err as NodeJS.ErrnoException)?.code;
+      if (errno !== 'ENOENT') {
         return {
           ok: false,
           code: 'PATH_TRAVERSAL_REJECTED',
-          message: `Cannot inspect path segment: ${err instanceof Error ? err.message : String(err)}`,
+          message: `Cannot inspect path segment (${errno || 'ERROR'}): ${err instanceof Error ? err.message : String(err)}`,
         };
       }
     }
@@ -278,10 +322,10 @@ export async function ensureContainedDirectory(
     }
 
     try {
-      await fsp.mkdir(cursor);
+      await fsp.mkdir(path.toNamespacedPath(cursor));
     } catch (mkdirErr) {
       if ((mkdirErr as NodeJS.ErrnoException).code === 'EEXIST') {
-        const raced = await fsp.lstat(cursor);
+        const raced = await fsp.lstat(path.toNamespacedPath(cursor));
         if (raced.isSymbolicLink() || !raced.isDirectory()) {
           return {
             ok: false,
@@ -302,7 +346,7 @@ export async function ensureContainedDirectory(
 /**
  * Move `srcPath` to `destPath` without overwriting any existing entry (including dangling symlinks).
  * On real filesystems, prefers atomic `link` + `unlink` (which fails with EEXIST on any collision),
- * falling back to `lstat(ENOENT)` + `rename` only when the filesystem does not support hardlinks.
+ * falling back to `lstat(ENOENT)` + `rename` on any other error returned by SMB/Windows filesystems.
  */
 export async function moveFileNoOverwrite(
   srcPath: string,
@@ -321,13 +365,15 @@ export async function moveFileNoOverwrite(
     }
   }
 
+  const osSrc = path.toNamespacedPath(srcPath);
+  const osDest = path.toNamespacedPath(destPath);
   try {
-    await fsp.link(srcPath, destPath);
+    await fsp.link(osSrc, osDest);
     try {
-      await fsp.unlink(srcPath);
+      await fsp.unlink(osSrc);
       return { ok: true };
     } catch (unlinkErr) {
-      await fsp.unlink(destPath).catch(() => undefined);
+      await fsp.unlink(osDest).catch(() => undefined);
       return { ok: false, collision: false, error: unlinkErr };
     }
   } catch (linkErr) {
@@ -335,11 +381,8 @@ export async function moveFileNoOverwrite(
     if (code === 'EEXIST') {
       return { ok: false, collision: true, error: linkErr };
     }
-    if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EXDEV') {
-      return { ok: false, collision: false, error: linkErr };
-    }
     try {
-      await fsp.lstat(destPath);
+      await fsp.lstat(osDest);
       return { ok: false, collision: true, error: new Error(`Destination already exists: ${destPath}`) };
     } catch (lstatErr) {
       if ((lstatErr as NodeJS.ErrnoException)?.code !== 'ENOENT') {
@@ -347,7 +390,7 @@ export async function moveFileNoOverwrite(
       }
     }
     try {
-      await fsp.rename(srcPath, destPath);
+      await fsp.rename(osSrc, osDest);
       return { ok: true };
     } catch (renameErr) {
       return { ok: false, collision: false, error: renameErr };

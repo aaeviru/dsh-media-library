@@ -47,7 +47,7 @@ export async function defaultUncFileProbe(
 ): Promise<FileProbeResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const statPromise = fs.promises.stat(resolvedUncPath);
+    const statPromise = fs.promises.stat(path.toNamespacedPath(resolvedUncPath));
     const timeoutPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         const timeoutErr = new Error(
@@ -161,6 +161,10 @@ export class NativeMediaActions {
 
   async revealMedia(mediaId: string): Promise<MediaActionResult> {
     return this.executeMediaAction('reveal', mediaId);
+  }
+
+  async probeMedia(mediaId: string): Promise<MediaActionResult> {
+    return this.executeMediaAction('probe', mediaId);
   }
 
   async openStagingFile(input: OpenStagingFileInput): Promise<MediaActionResult> {
@@ -319,7 +323,7 @@ export class NativeMediaActions {
   }
 
   private async executeMediaAction(
-    action: 'open' | 'reveal',
+    action: 'open' | 'reveal' | 'probe',
     mediaId: string,
   ): Promise<MediaActionResult> {
     const startMs = Date.now();
@@ -433,6 +437,16 @@ export class NativeMediaActions {
     }
 
     this.lifecycle.persistMediaStatusIfInDb(target.numericDbId, 'indexed');
+
+    if (action === 'probe') {
+      return {
+        ok: true,
+        mediaId: target.mediaId,
+        action: 'probe',
+        resolvedUncPath,
+        elapsedMs: Date.now() - startMs,
+      };
+    }
 
     try {
       if (action === 'open') {

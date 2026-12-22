@@ -195,6 +195,15 @@ export class MediaLibraryRemote extends TypertRemoteService {
   }
 
   /**
+   * Probe whether an allowlisted media item exists on disk and refresh its indexed/missing status without launching the player.
+   * @param mediaId - Registered media item identifier.
+   */
+  @Remote('probeMedia')
+  async probeMedia(mediaId: string): Promise<MediaActionResult> {
+    return this.spikeService.probeMedia(mediaId);
+  }
+
+  /**
    * Move a single indexed video file to a non-empty subdirectory under its allowlisted media root.
    */
   @Remote('moveMedia')

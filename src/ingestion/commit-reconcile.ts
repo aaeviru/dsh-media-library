@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  buildSafeTrashFilename,
   defaultIngestionFileOps,
   ensureContainedDirectory,
   moveFileNoOverwrite,
@@ -865,8 +866,6 @@ export async function softDeleteStagingFile(
   }
 
   const basename = path.posix.basename(sourcePath);
-  const ext = path.posix.extname(basename);
-  const stem = basename.slice(0, basename.length - ext.length);
   const stamp = nowFn().toISOString().replace(/[:.]/g, '-');
 
   let trashPath = '';
@@ -874,7 +873,7 @@ export async function softDeleteStagingFile(
   let moved = false;
   let lastMoveError: unknown = null;
   for (let attempt = 0; attempt < 5; attempt++) {
-    const trashName = `${stem}.${stamp}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+    const trashName = buildSafeTrashFilename(basename, stamp, crypto.randomBytes(4).toString('hex'));
     const trashPathRes = normalizePath(trashDir, trashName);
     if (!trashPathRes.ok) {
       lastMoveError = new Error(trashPathRes.message);
