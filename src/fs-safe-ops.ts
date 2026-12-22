@@ -432,6 +432,56 @@ export async function checkExistingTarget(
   }
 }
 
+export type InspectContainedFileResult =
+  | { readonly ok: true; readonly present: true; readonly fileSize: number }
+  | { readonly ok: true; readonly present: false }
+  | {
+      readonly ok: false;
+      readonly code: 'FILE_NOT_FOUND' | 'PATH_TRAVERSAL_REJECTED';
+      readonly message: string;
+      readonly rootUnavailable?: boolean;
+    };
+
+/**
+ * Inspect whether `targetPath` is a contained regular file inside `baseDir` or genuinely absent.
+ * Unlike `stat`-based `exists()`, distinguishes real absence (`lstat` ENOENT under a valid baseDir)
+ * from symlinks, dangling symlinks, non-files, or an unavailable base directory (all rejected).
+ */
+export async function inspectContainedFile(
+  baseDir: string,
+  targetPath: string,
+  fileOps: IngestionFileOps,
+  includeFileSize = true,
+): Promise<InspectContainedFileResult> {
+  if (fileOps === defaultIngestionFileOps) {
+    const check = await verifyLocalFilesystemContainment(baseDir, targetPath, true);
+    if (check.ok) {
+      return {
+        ok: true,
+        present: true,
+        fileSize: includeFileSize ? (check.fileSize ?? (await fileOps.statSize(targetPath))) : 0,
+      };
+    }
+    if (check.code === 'FILE_NOT_FOUND' && !check.rootUnavailable) {
+      return { ok: true, present: false };
+    }
+    return {
+      ok: false,
+      code: check.code,
+      message: check.message,
+      ...(check.rootUnavailable ? { rootUnavailable: true } : {}),
+    };
+  }
+  if (!(await fileOps.exists(targetPath))) {
+    return { ok: true, present: false };
+  }
+  return {
+    ok: true,
+    present: true,
+    fileSize: includeFileSize ? await fileOps.statSize(targetPath) : 0,
+  };
+}
+
 export type VerifySourceFileResult =
   | { readonly ok: true; readonly fileSize: number }
   | {
@@ -452,25 +502,12 @@ export async function verifySourceFile(
   fileOps: IngestionFileOps,
   includeFileSize: boolean,
 ): Promise<VerifySourceFileResult> {
-  if (fileOps === defaultIngestionFileOps) {
-    const srcCheck = await verifyLocalFilesystemContainment(baseDir, sourcePath, true);
-    if (!srcCheck.ok) {
-      return {
-        ok: false,
-        code: srcCheck.code,
-        message: srcCheck.message,
-        ...(srcCheck.rootUnavailable ? { rootUnavailable: true } : {}),
-      };
-    }
-    return {
-      ok: true,
-      fileSize: includeFileSize ? (srcCheck.fileSize ?? (await fileOps.statSize(sourcePath))) : 0,
-    };
-  }
-  if (!(await fileOps.exists(sourcePath))) {
+  const inspected = await inspectContainedFile(baseDir, sourcePath, fileOps, includeFileSize);
+  if (!inspected.ok) return inspected;
+  if (!inspected.present) {
     return { ok: false, code: 'FILE_NOT_FOUND', message: missingLabel };
   }
-  return { ok: true, fileSize: includeFileSize ? await fileOps.statSize(sourcePath) : 0 };
+  return { ok: true, fileSize: inspected.fileSize };
 }
 
 export type MoveToSafeTrashResult =

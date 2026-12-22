@@ -463,7 +463,7 @@ export function runLintRules(repoRoot: string): LintRulesResult {
     ...walkFiles(path.join(repoRoot, 'src', 'ingestion'), (_full, name) => name.endsWith('.ts')),
     ...walkFiles(path.join(repoRoot, 'src', 'mutations'), (_full, name) => name.endsWith('.ts')),
   ];
-  const rawFsMutRe = /\b(?:fileOps\.(?:rename|ensureDir)|(?:fs|fsp)\.(?:rename|renameSync|mkdir|mkdirSync))\s*\(/g;
+  const rawFsMutRe = /\b(?:fileOps\s*\.\s*(?:rename|ensureDir)|(?:fs|fsp)\s*\.\s*(?:rename|renameSync|mkdir|mkdirSync))\s*\(/g;
   for (const file of safeFsTargets) {
     const relPath = rel(file);
     const content = fs.readFileSync(file, 'utf8');

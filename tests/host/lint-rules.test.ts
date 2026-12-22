@@ -125,7 +125,8 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
         [
           'export async function bad(fileOps: any) {',
           '  await fileOps.ensureDir("/tmp/x");',
-          '  await fileOps.rename("/tmp/a", "/tmp/b");',
+          '  await fileOps',
+          '    .rename("/tmp/a", "/tmp/b");',
           '}',
         ].join('\n') + '\n',
       );

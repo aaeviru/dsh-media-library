@@ -4,9 +4,9 @@ import {
   checkExistingTarget,
   defaultIngestionFileOps,
   ensureContainedDirectory,
+  inspectContainedFile,
   moveFileNoOverwrite,
   moveToSafeTrash,
-  verifyLocalFilesystemContainment,
   verifySourceFile,
   type IngestionFileOps,
 } from '../fs-safe-ops.ts';
@@ -379,7 +379,11 @@ export async function commitIngestionManifest(
     const validatedPaths = validateManifestPaths(manifest, options.stagingDir, true);
     const validatedStagingDir = validatedPaths.stagingDir!;
     options.onPhase?.('validation');
-    const destAlreadyPresent = (await fileOps.exists(destPath)) && (await fileOps.statSize(destPath)) === manifest.fileSize;
+    const destInspect = await inspectContainedFile(canonicalRoot, destPath, fileOps, true);
+    if (!destInspect.ok) {
+      throw new Error(`${destInspect.code}: ${destInspect.message}`);
+    }
+    const destAlreadyPresent = destInspect.present && destInspect.fileSize === manifest.fileSize;
     if (!destAlreadyPresent) {
       const srcCheck = await verifySourceFile(
         validatedStagingDir,
@@ -394,7 +398,7 @@ export async function commitIngestionManifest(
         }
         throw new Error(`${srcCheck.code}: ${srcCheck.message}`);
       }
-      if (await fileOps.exists(destPath)) {
+      if (destInspect.present) {
         throw new Error(`Destination exists with different size: ${destPath}`);
       }
       if (srcCheck.fileSize !== manifest.fileSize) {
@@ -440,32 +444,16 @@ export async function commitIngestionManifest(
       }
 
       options.onPhase?.('validation');
-      if (fileOps === defaultIngestionFileOps) {
-        const destVerify = await verifyLocalFilesystemContainment(canonicalRoot, destPath, true);
-        if (!destVerify.ok || (destVerify.fileSize ?? (await fileOps.statSize(destPath))) !== manifest.fileSize) {
-          throw new Error(`Destination verification failed after move: ${destPath}`);
-        }
-      } else if (!(await fileOps.exists(destPath)) || (await fileOps.statSize(destPath)) !== manifest.fileSize) {
+      const postDest = await inspectContainedFile(canonicalRoot, destPath, fileOps, true);
+      if (!postDest.ok || !postDest.present || postDest.fileSize !== manifest.fileSize) {
         throw new Error(`Destination verification failed after move: ${destPath}`);
       }
     } else {
-      if (fileOps === defaultIngestionFileOps) {
-        const destVerify = await verifyLocalFilesystemContainment(canonicalRoot, destPath, true);
-        if (!destVerify.ok) {
-          throw new Error(`${destVerify.code}: ${destVerify.message}`);
-        }
+      const srcInspect = await inspectContainedFile(validatedStagingDir, manifest.tempPath, fileOps, false);
+      if (!srcInspect.ok) {
+        throw new Error(`${srcInspect.code}: ${srcInspect.message}`);
       }
-      if (await fileOps.exists(manifest.tempPath)) {
-        const srcCheck = await verifySourceFile(
-          validatedStagingDir,
-          manifest.tempPath,
-          `Staging file missing: ${manifest.tempPath}`,
-          fileOps,
-          false,
-        );
-        if (!srcCheck.ok) {
-          throw new Error(`${srcCheck.code}: ${srcCheck.message}`);
-        }
+      if (srcInspect.present) {
         options.onPhase?.('quick_check');
         await checkExistingTarget(fileOps, manifest.tempPath, destPath, manifest.fileSize);
         usedCopyFallback = true;
@@ -597,8 +585,11 @@ export async function reconcileIngestionManifests(
         if (m.reviewDecision !== 'approved') throw new Error('REVIEW_REQUIRED: recovery requires human approval.');
         options.onPhase?.('validation');
         const destPath = resolution.path;
-        const destExists = await fileOps.exists(destPath);
-        if (m.state === 'indexed' && m.indexedMediaId !== null && !destExists) {
+        const destInspect = await inspectContainedFile(resolution.canonicalRoot, destPath, fileOps, true);
+        if (!destInspect.ok) {
+          throw new Error(`${destInspect.code}: ${destInspect.message}`);
+        }
+        if (m.state === 'indexed' && m.indexedMediaId !== null && !destInspect.present) {
           db.prepare(`UPDATE media_files SET status = 'missing' WHERE id = ?`).run(m.indexedMediaId);
           db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(
             'INDEXED_BUT_MISSING: destination missing.',
@@ -608,11 +599,15 @@ export async function reconcileIngestionManifests(
           indexedButMissingMarked += 1;
           continue;
         }
-        validateManifestPaths(m, options.stagingDir, true);
-        if (!destExists || (await fileOps.statSize(destPath)) !== m.fileSize) {
+        const validatedPaths = validateManifestPaths(m, options.stagingDir, true);
+        if (!destInspect.present || destInspect.fileSize !== m.fileSize) {
           throw new Error('Destination missing or size mismatched; recovery remains unresolved.');
         }
-        const sourceExists = await fileOps.exists(m.tempPath);
+        const srcInspect = await inspectContainedFile(validatedPaths.stagingDir!, m.tempPath, fileOps, false);
+        if (!srcInspect.ok) {
+          throw new Error(`${srcInspect.code}: ${srcInspect.message}`);
+        }
+        const sourceExists = srcInspect.present;
         if (sourceExists) {
           options.onPhase?.('quick_check');
           await checkExistingTarget(fileOps, m.tempPath, destPath, m.fileSize);
