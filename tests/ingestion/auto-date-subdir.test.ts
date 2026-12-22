@@ -17,7 +17,7 @@ import {
   scanStagingDirectory,
   type IngestionFileOps,
 } from '../../src/ingestion/index.ts';
-import { normalizePath } from '../../src/domain/paths.ts';
+import { joinRelativePath, normalizeRelativePath } from '../../src/domain/paths.ts';
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts';
 import type { MediaRootConfig } from '../../src/types.ts';
 import { APP_VERSION } from '../../src/version.ts';
@@ -72,32 +72,32 @@ describe('Auto YYYY/MM Ingestion Target Folder (Issue #69 B1..B5)', () => {
     // Auto enabled + valid media_date + non-empty subdir
     const parsed2024 = parseIsoYearMonth('2024-08-15')!;
     assert.deepEqual(
-      normalizePath('ingested', `${parsed2024.year}/${parsed2024.month}`, 'FC2-PPV-1234567.mp4'),
+      joinRelativePath('ingested', `${parsed2024.year}/${parsed2024.month}`, 'FC2-PPV-1234567.mp4'),
       { ok: true, path: 'ingested/2024/08/FC2-PPV-1234567.mp4' },
     );
 
     // Auto enabled + missing/invalid media_date -> fallback to now YYYY/MM
     const fallbackYm = `${String(fixedNow.getFullYear()).padStart(4, '0')}/${String(fixedNow.getMonth() + 1).padStart(2, '0')}`;
     assert.deepEqual(
-      normalizePath('ingested', fallbackYm, 'FC2-PPV-1234567.mp4'),
+      joinRelativePath('ingested', fallbackYm, 'FC2-PPV-1234567.mp4'),
       { ok: true, path: 'ingested/2026/11/FC2-PPV-1234567.mp4' },
     );
 
     // Auto enabled + empty targetSubdir -> YYYY/MM/<filename>
     const parsed2023 = parseIsoYearMonth('2023-02-28')!;
     assert.deepEqual(
-      normalizePath('', `${parsed2023.year}/${parsed2023.month}`, 'FC2-PPV-1234567.mp4'),
+      joinRelativePath('', `${parsed2023.year}/${parsed2023.month}`, 'FC2-PPV-1234567.mp4'),
       { ok: true, path: '2023/02/FC2-PPV-1234567.mp4' },
     );
 
-    // Auto disabled -> flat layout via normalizePath
+    // Auto disabled -> flat layout via joinRelativePath
     assert.deepEqual(
-      normalizePath('ingested', 'FC2-PPV-1234567.mp4'),
+      joinRelativePath('ingested', 'FC2-PPV-1234567.mp4'),
       { ok: true, path: 'ingested/FC2-PPV-1234567.mp4' },
     );
-    assert.deepEqual(normalizePath('   '.trim()), { ok: true, path: '' });
-    assert.equal(normalizePath('incoming /'.trim()).ok, false);
-    assert.equal(normalizePath('../ incoming/'.trim()).ok, false);
+    assert.deepEqual(normalizeRelativePath('   '.trim(), { allowEmpty: true }), { ok: true, path: '' });
+    assert.equal(normalizeRelativePath('incoming /'.trim(), { allowEmpty: true }).ok, false);
+    assert.equal(normalizeRelativePath('../ incoming/'.trim(), { allowEmpty: true }).ok, false);
   });
 
   it('B1/B2/B3/B4: hot-reloads volatile toggle via SpikeService, solidifies on review/commit, and auto-creates YYYY/MM dir', async () => {
@@ -272,11 +272,11 @@ describe('Auto YYYY/MM Ingestion Target Folder (Issue #69 B1..B5)', () => {
         assert.equal(unvalidatedRev.code, 'INVALID_INPUT');
         assert.equal(getIngestionManifestById(db, m.id)?.targetRelativePath, 'ingested/2026/11/RETRY-777.mp4');
 
-        // Idempotent double-normalization check via normalizePath
-        const once = normalizePath(' incoming/sub '.trim());
+        // Idempotent double-normalization check via normalizeRelativePath
+        const once = normalizeRelativePath(' incoming/sub '.trim());
         assert.equal(once.ok, true);
         if (once.ok) {
-          assert.deepEqual(normalizePath(once.path), { ok: true, path: 'incoming/sub' });
+          assert.deepEqual(normalizeRelativePath(once.path), { ok: true, path: 'incoming/sub' });
         }
 
         // Transition to 'failed' with November destination frozen

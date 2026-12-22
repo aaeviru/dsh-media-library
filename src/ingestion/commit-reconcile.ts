@@ -13,7 +13,9 @@ import {
 import { abort, runMutation } from '../mutations/transaction.ts';
 import { resolveOrCreateCustomTag } from '../mutations/tag-write-helpers.ts';
 import {
-  normalizePath,
+  joinContainedPath,
+  joinRelativePath,
+  normalizeAbsolutePath,
   normalizeRelativePath,
   resolveMediaRootPath,
   VIDEO_EXTENSIONS,
@@ -41,11 +43,11 @@ function validateManifestPaths(
   stagingDir?: string,
   requireStagingDir = false,
 ): { readonly stagingDir: string | null } {
-  const normTemp = normalizePath(manifest.tempPath);
+  const normTemp = normalizeAbsolutePath(manifest.tempPath);
   let resolvedStagingDir: string | null = null;
   if (requireStagingDir || stagingDir !== undefined) {
     const cleanStaging = stagingDir?.trim() ?? '';
-    const normStaging = cleanStaging ? normalizePath(cleanStaging) : null;
+    const normStaging = cleanStaging ? normalizeAbsolutePath(cleanStaging) : null;
     if (!normStaging || !normStaging.ok || !normStaging.path) {
       throw new Error(
         'PATH_TRAVERSAL_REJECTED: Host staging directory is not configured; refusing file operation. Configure stagingDir and rescan.',
@@ -64,7 +66,7 @@ function validateManifestPaths(
       );
     }
   }
-  const normTarget = normalizePath(manifest.targetRelativePath);
+  const normTarget = normalizeRelativePath(manifest.targetRelativePath);
   if (
     !normTarget.ok ||
     !normTemp.ok ||
@@ -301,8 +303,8 @@ export async function commitIngestionManifest(
       };
     }
     const computedRes = (options.autoDateSubdir ?? true)
-      ? normalizePath(subdirRes.path, formatAutoDateSubdir(manifest.mediaDate, nowDate), manifest.filename)
-      : normalizePath(subdirRes.path, manifest.filename);
+      ? joinRelativePath(subdirRes.path, formatAutoDateSubdir(manifest.mediaDate, nowDate), manifest.filename)
+      : joinRelativePath(subdirRes.path, manifest.filename);
     if (!computedRes.ok || !computedRes.path) {
       const msg = computedRes.ok ? 'Relative target path must be non-empty.' : computedRes.message;
       db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(msg, ts, manifest.id);
@@ -673,7 +675,7 @@ export async function softDeleteStagingFile(
   if (!rawStaging) {
     return { ok: false, code: 'INVALID_UNC_ROOT', message: 'Staging directory is not configured.' };
   }
-  const normStaging = normalizePath(rawStaging);
+  const normStaging = normalizeAbsolutePath(rawStaging);
   if (!normStaging.ok || !normStaging.path) {
     return {
       ok: false,
@@ -707,7 +709,7 @@ export async function softDeleteStagingFile(
         message: `Manifest #${manifestFromId.id} is already indexed and cannot be deleted from staging.`,
       };
     }
-    const normTemp = normalizePath(manifestFromId.tempPath);
+    const normTemp = normalizeAbsolutePath(manifestFromId.tempPath);
     if (
       !normTemp.ok ||
       !normTemp.path.startsWith(stagingPrefix) ||
@@ -733,7 +735,7 @@ export async function softDeleteStagingFile(
         message: `PATH_TRAVERSAL_REJECTED: Rejected staging relative path '${options.relativePath}': must be a relative video file inside stagingDir.`,
       };
     }
-    const joined = normalizePath(stagingDir, options.relativePath);
+    const joined = joinContainedPath(stagingDir, options.relativePath);
     if (
       !joined.ok ||
       !joined.path.startsWith(stagingPrefix) ||
@@ -773,7 +775,7 @@ export async function softDeleteStagingFile(
   const matchingManifests = allManifestRows
     .map(mapManifestRow)
     .filter((m) => {
-      const normM = normalizePath(m.tempPath);
+      const normM = normalizeAbsolutePath(m.tempPath);
       return normM.ok && normM.path === sourcePath;
     });
 
@@ -796,7 +798,7 @@ export async function softDeleteStagingFile(
     )
     .all() as Array<{ id: number; relative_path: string; canonical_unc_root: string }>;
   for (const row of mediaRows) {
-    const mediaAbs = normalizePath(row.canonical_unc_root.trim(), row.relative_path);
+    const mediaAbs = joinContainedPath(row.canonical_unc_root.trim(), row.relative_path);
     if (mediaAbs.ok && mediaAbs.path === sourcePath) {
       return {
         ok: false,

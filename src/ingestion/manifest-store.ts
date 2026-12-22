@@ -12,7 +12,9 @@ import { normalizeLabel } from '../mutations/transaction.ts';
 import { VALID_TAG_KINDS } from '../mutations/tag-groups.ts';
 import { findActiveTagByNameOrAlias } from '../mutations/tag-write-helpers.ts';
 import {
-  normalizePath,
+  joinContainedPath,
+  joinRelativePath,
+  normalizeAbsolutePath,
   normalizeRelativePath,
   resolveMediaRootPath,
   VIDEO_EXTENSIONS,
@@ -179,7 +181,7 @@ export async function ensureManifestForStagingFile(
   const now = nowDate.toISOString();
 
   const cleanStaging = options.stagingDir?.trim() ?? '';
-  const normStaging = cleanStaging ? normalizePath(cleanStaging) : null;
+  const normStaging = cleanStaging ? normalizeAbsolutePath(cleanStaging) : null;
   if (!normStaging || !normStaging.ok || !normStaging.path) {
     throw new Error('PATH_TRAVERSAL_REJECTED: Host staging directory is not configured; configure stagingDir and rescan.');
   }
@@ -190,7 +192,7 @@ export async function ensureManifestForStagingFile(
     if (!options.relativePath.trim()) {
       throw new Error(`PATH_TRAVERSAL_REJECTED: Rejected staging relative path '${options.relativePath}': must be a relative video file inside stagingDir.`);
     }
-    const joined = normalizePath(normStaging.path, options.relativePath);
+    const joined = joinContainedPath(normStaging.path, options.relativePath);
     if (
       !joined.ok ||
       !joined.path.startsWith(stagingPrefix) ||
@@ -201,7 +203,7 @@ export async function ensureManifestForStagingFile(
     }
     tempPath = joined.path;
   } else if (options.tempPath) {
-    const normTemp = normalizePath(options.tempPath);
+    const normTemp = normalizeAbsolutePath(options.tempPath);
     if (
       !normTemp.ok ||
       !normTemp.path.startsWith(stagingPrefix) ||
@@ -226,8 +228,8 @@ export async function ensureManifestForStagingFile(
   const autoDateSubdir = options.autoDateSubdir ?? true;
   const inferredDate = extractIsoDate(filename);
   const targetRelRes = autoDateSubdir
-    ? normalizePath(cleanSubdir, formatAutoDateSubdir(inferredDate, nowDate), filename)
-    : normalizePath(cleanSubdir, filename);
+    ? joinRelativePath(cleanSubdir, formatAutoDateSubdir(inferredDate, nowDate), filename)
+    : joinRelativePath(cleanSubdir, filename);
   if (!targetRelRes.ok || !targetRelRes.path) {
     throw new Error(targetRelRes.ok ? 'Relative target path must be non-empty.' : targetRelRes.message);
   }
@@ -289,14 +291,14 @@ export async function ensureManifestForStagingFile(
     let effectiveTargetRel = mapped.targetRelativePath;
     if (!pathFrozen) {
       const nextTargetRes = autoDateSubdir
-        ? normalizePath(cleanSubdir, formatAutoDateSubdir(mapped.mediaDate ?? inferredDate, nowDate), filename)
-        : normalizePath(cleanSubdir, filename);
+        ? joinRelativePath(cleanSubdir, formatAutoDateSubdir(mapped.mediaDate ?? inferredDate, nowDate), filename)
+        : joinRelativePath(cleanSubdir, filename);
       if (nextTargetRes.ok) {
         effectiveTargetRel = nextTargetRes.path;
       }
     }
     const effectiveSourceId = `staging:${effectiveTargetRel}:${fileSize}`;
-    const normMappedTemp = normalizePath(mapped.tempPath);
+    const normMappedTemp = normalizeAbsolutePath(mapped.tempPath);
     const mappedTempNorm = normMappedTemp.ok ? normMappedTemp.path : mapped.tempPath;
     const tempChanged = mappedTempNorm !== tempPath;
     const targetChanged =
@@ -731,8 +733,8 @@ export function reviewIngestionManifest(
       };
     }
     const computedRes = (targetOptions.autoDateSubdir ?? true)
-      ? normalizePath(subdirRes.path, formatAutoDateSubdir(nextDate, nowDate), manifest.filename)
-      : normalizePath(subdirRes.path, manifest.filename);
+      ? joinRelativePath(subdirRes.path, formatAutoDateSubdir(nextDate, nowDate), manifest.filename)
+      : joinRelativePath(subdirRes.path, manifest.filename);
     if (!computedRes.ok || !computedRes.path) {
       return {
         ok: false,

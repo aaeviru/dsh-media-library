@@ -14,7 +14,12 @@ import { extractCatalogNumber, extractIsoDate } from '../domain/catalog-codes.ts
 import { normalizeTagName as normalizeLookupKey } from '../domain/normalize.ts'
 import type { FileFingerprint } from '../fs-safe-ops.ts'
 import { withReadOnlySqlite } from '../inventory/tagstudio-inventory.ts'
-import { normalizePath } from '../domain/paths.ts'
+import {
+  joinContainedPath,
+  normalizeAbsolutePath,
+  normalizeRelativePath,
+  normalizeUncRoot,
+} from '../domain/paths.ts'
 
 export interface TagStudioImportOptions {
   readonly sourceDbPath: string
@@ -273,9 +278,9 @@ function prepareScopedForceReimport(
   // 1. Collect incoming non-sidecar normalized relative paths under `rootId` to detect collisions with non-TagStudio rows.
   const incomingPaths = new Set<string>()
   for (const entry of sourceEntries) {
-    const normRel = normalizePath(String(entry.path ?? ''))
-    if (!normRel.ok || normRel.path.length === 0 || normRel.path.startsWith('/') || /^[A-Za-z]:/.test(normRel.path)) continue
-    const uncRes = normalizePath(canonicalUncRoot, normRel.path)
+    const normRel = normalizeRelativePath(String(entry.path ?? ''))
+    if (!normRel.ok) continue
+    const uncRes = joinContainedPath(canonicalUncRoot, normRel.path)
     if (!uncRes.ok) continue
     const filename = path.posix.basename(normRel.path)
     const ext =
@@ -295,7 +300,7 @@ function prepareScopedForceReimport(
     .all(rootId) as Array<{ relative_path: string }>
   for (const row of nonTagStudioRows) {
     const rel = String(row.relative_path)
-    const normRow = normalizePath(rel)
+    const normRow = normalizeRelativePath(rel)
     if (incomingPaths.has(normRow.ok ? normRow.path : rel)) {
       throw new Error(
         `FORCE_REIMPORT_REFUSED: Cannot safely force re-import root "${rootId}": incoming TagStudio path "${rel}" collides with an existing non-TagStudio media entry.`,
@@ -493,9 +498,9 @@ export async function importTagStudioDatabase(
   const mode = options.mode
   const rootId = (options.rootId ?? 'nas-main').trim()
   const rootName = (options.rootName ?? 'Synology NAS Media').trim()
-  const rootNorm = normalizePath((options.canonicalUncRoot ?? '//NAS/Media').trim())
-  if (!rootNorm.ok || !rootNorm.path.startsWith('//')) {
-    throw new Error(`Invalid canonicalUncRoot: ${rootNorm.ok ? `must be a UNC root: ${options.canonicalUncRoot}` : rootNorm.message}`)
+  const rootNorm = normalizeUncRoot((options.canonicalUncRoot ?? '//NAS/Media').trim())
+  if (!rootNorm.ok) {
+    throw new Error(`Invalid canonicalUncRoot: ${rootNorm.message}`)
   }
   const canonicalUncRoot = rootNorm.path
   const sanitize = options.sanitizeReport ?? false
@@ -971,24 +976,23 @@ export async function importTagStudioDatabase(
       for (const entry of sourceSnapshot.entries) {
         const srcEntryId = Number(entry.id)
         const rawPath = String(entry.path ?? '')
-        const normRel = normalizePath(rawPath)
+        const normRel = normalizeRelativePath(rawPath)
 
-        if (
-          !normRel.ok ||
-          normRel.path.length === 0 ||
-          normRel.path.startsWith('/') ||
-          /^[A-Za-z]:/.test(normRel.path)
-        ) {
+        if (!normRel.ok) {
+          const reason =
+            rawPath === '' || normalizeAbsolutePath(rawPath).ok
+              ? 'INVALID_RELATIVE_PATH'
+              : normRel.code
           unmappedEntryIdSet.add(srcEntryId)
           unmappedEntries.push({
             sourceEntryId: srcEntryId,
             rawPath: maskPathForSanitizedReport(rawPath, sanitize),
-            reason: !normRel.ok ? normRel.code : 'INVALID_RELATIVE_PATH',
+            reason,
           })
           continue
         }
 
-        const uncResolution = normalizePath(canonicalUncRoot, normRel.path)
+        const uncResolution = joinContainedPath(canonicalUncRoot, normRel.path)
         if (!uncResolution.ok) {
           unmappedEntryIdSet.add(srcEntryId)
           unmappedEntries.push({

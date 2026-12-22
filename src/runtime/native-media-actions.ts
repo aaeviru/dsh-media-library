@@ -6,7 +6,7 @@ import {
 } from '@deepseek-ai/dsh-native-command';
 import { openMediaLibraryDatabase } from '../db/schema.ts';
 import { parsePositiveMediaId } from '../domain/normalize.ts';
-import { normalizePath, resolveMediaRootPath, VIDEO_EXTENSIONS } from '../domain/paths.ts';
+import { joinContainedPath, resolveMediaRootPath, VIDEO_EXTENSIONS } from '../domain/paths.ts';
 import type {
   MediaActionErrorCode,
   MediaActionResult,
@@ -185,7 +185,7 @@ export class NativeMediaActions {
     const stagingPrefix = staging.stagingDir.endsWith('/')
       ? staging.stagingDir
       : `${staging.stagingDir}/`;
-    const joined = rawRel.trim().length > 0 ? normalizePath(staging.stagingDir, rawRel) : null;
+    const joined = rawRel.trim().length > 0 ? joinContainedPath(staging.stagingDir, rawRel) : null;
     const ext = joined?.ok ? path.posix.extname(joined.path).toLowerCase() : '';
     if (
       !joined ||

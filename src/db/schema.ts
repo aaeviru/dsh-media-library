@@ -2,7 +2,9 @@ import { existsSync, mkdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
-import { normalizePath } from '../domain/paths.ts'
+import { isNetworkSharePath, normalizeUncRoot } from '../domain/paths.ts'
+
+export { isNetworkSharePath }
 import { APP_VERSION } from '../version.ts'
 
 export const CURRENT_SCHEMA_VERSION = 10
@@ -47,14 +49,6 @@ export interface ResolveLocalDatabasePathOptions {
   readonly dbPath?: string | undefined
   readonly dshHome?: string | undefined
   readonly pluginPackageDir?: string | undefined
-}
-
-/**
- * Check if a raw path string points to a Windows UNC or POSIX network share (`\\server\share` or `//server/share`).
- */
-export function isNetworkSharePath(rawPath: string): boolean {
-  const trimmed = rawPath.trim()
-  return trimmed.startsWith('\\\\') || trimmed.startsWith('//')
 }
 
 function isSubPathOf(candidatePath: string, parentDirPath: string): boolean {
@@ -440,16 +434,16 @@ export const V8_CANONICAL_SLASH_PATHS_MIGRATION: SchemaMigration = {
     for (const row of roots) {
       const raw = String(row.canonical_unc_root)
       const trimmed = raw.trim()
-      let norm = normalizePath(trimmed)
+      let norm = normalizeUncRoot(trimmed)
       if (!norm.ok) {
         // Legacy pre-v8 parseCanonicalUncRoot filtered empty interior segments (e.g. \\NAS\\Media).
         const collapsed = trimmed
           .replace(/\\/g, '/')
           .replace(/^\/\/\?\/unc\//i, '//')
           .replace(/^(\/\/)(.*)$/, (_m, p: string, rest: string) => p + rest.replace(/\/+/g, '/').replace(/\/+$/, ''))
-        norm = normalizePath(collapsed)
+        norm = normalizeUncRoot(collapsed)
       }
-      if (!norm.ok || !norm.path.startsWith('//')) {
+      if (!norm.ok) {
         throw new Error(
           `Schema v8 path normalization aborted: media_roots(${row.id}) has invalid canonical_unc_root "${raw}"`,
         )

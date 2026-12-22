@@ -4,7 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { normalizePath } from '../../src/domain/paths.ts';
+import {
+  joinContainedPath,
+  joinRelativePath,
+  normalizeAbsolutePath,
+  normalizeRelativePath,
+  normalizeUncRoot,
+} from '../../src/domain/paths.ts';
 import {
   DEFAULT_M1_ROOT_ID,
   MediaLibrarySpikeService,
@@ -13,55 +19,55 @@ import {
 } from '../../src/spike-service.ts';
 import type { MediaRootConfig } from '../../src/types.ts';
 
-describe('Unified Pure Path Normalization & Containment (Issue #84)', () => {
+describe('Kind-Specific Pure Path Normalization & Containment (Issue #84 / #143)', () => {
   it('normalizes UNC roots (including extended \\\\?\\UNC\\), Windows drives, POSIX absolute, and relative paths to /', () => {
     // UNC roots & subpaths
-    assert.deepEqual(normalizePath('\\\\SynologyNAS\\MediaLibrary\\'), {
+    assert.deepEqual(normalizeUncRoot('\\\\SynologyNAS\\MediaLibrary\\'), {
       ok: true,
       path: '//SynologyNAS/MediaLibrary',
     });
-    assert.deepEqual(normalizePath('\\\\192.168.50.10\\video\\sub_library'), {
+    assert.deepEqual(normalizeUncRoot('\\\\192.168.50.10\\video\\sub_library'), {
       ok: true,
       path: '//192.168.50.10/video/sub_library',
     });
-    assert.deepEqual(normalizePath('\\\\?\\UNC\\SynologyNAS\\MediaLibrary'), {
+    assert.deepEqual(normalizeUncRoot('\\\\?\\UNC\\SynologyNAS\\MediaLibrary'), {
       ok: true,
       path: '//SynologyNAS/MediaLibrary',
     });
-    assert.deepEqual(normalizePath('//?/unc/SynologyNAS/MediaLibrary/'), {
+    assert.deepEqual(normalizeUncRoot('//?/unc/SynologyNAS/MediaLibrary/'), {
       ok: true,
       path: '//SynologyNAS/MediaLibrary',
     });
 
     // Windows drive roots & subpaths (preserves original case)
-    assert.deepEqual(normalizePath('C:\\'), { ok: true, path: 'C:/' });
-    assert.deepEqual(normalizePath('c:\\Media\\Sub\\'), { ok: true, path: 'c:/Media/Sub' });
-    assert.deepEqual(normalizePath('D:/Data/', '2026\\clip.mp4'), {
+    assert.deepEqual(normalizeAbsolutePath('C:\\'), { ok: true, path: 'C:/' });
+    assert.deepEqual(normalizeAbsolutePath('c:\\Media\\Sub\\'), { ok: true, path: 'c:/Media/Sub' });
+    assert.deepEqual(joinContainedPath('D:/Data/', '2026\\clip.mp4'), {
       ok: true,
       path: 'D:/Data/2026/clip.mp4',
     });
-    assert.deepEqual(normalizePath('C:/', 'clip.mp4'), { ok: true, path: 'C:/clip.mp4' });
+    assert.deepEqual(joinContainedPath('C:/', 'clip.mp4'), { ok: true, path: 'C:/clip.mp4' });
 
     // POSIX absolute roots & subpaths
-    assert.deepEqual(normalizePath('/'), { ok: true, path: '/' });
-    assert.deepEqual(normalizePath('/tmp/staging/'), { ok: true, path: '/tmp/staging' });
-    assert.deepEqual(normalizePath('/tmp/staging/', 'sub\\clip.mp4'), {
+    assert.deepEqual(normalizeAbsolutePath('/'), { ok: true, path: '/' });
+    assert.deepEqual(normalizeAbsolutePath('/tmp/staging/'), { ok: true, path: '/tmp/staging' });
+    assert.deepEqual(joinContainedPath('/tmp/staging/', 'sub\\clip.mp4'), {
       ok: true,
       path: '/tmp/staging/sub/clip.mp4',
     });
-    assert.deepEqual(normalizePath('/', 'tmp', 'clip.mp4'), { ok: true, path: '/tmp/clip.mp4' });
+    assert.deepEqual(joinContainedPath('/', 'tmp', 'clip.mp4'), { ok: true, path: '/tmp/clip.mp4' });
 
     // Relative paths & empty first part (optional subdir)
-    assert.deepEqual(normalizePath(''), { ok: true, path: '' });
-    assert.deepEqual(normalizePath('', '2026/12', 'clip.mp4'), {
+    assert.deepEqual(normalizeRelativePath('', { allowEmpty: true }), { ok: true, path: '' });
+    assert.deepEqual(joinRelativePath('', '2026/12', 'clip.mp4'), {
       ok: true,
       path: '2026/12/clip.mp4',
     });
-    assert.deepEqual(normalizePath('ingested\\2026'), { ok: true, path: 'ingested/2026' });
+    assert.deepEqual(normalizeRelativePath('ingested\\2026'), { ok: true, path: 'ingested/2026' });
   });
 
   it('joins UNC roots and relative paths with strict containment and preserves original case & raw spaces', () => {
-    const joined = normalizePath(
+    const joined = joinContainedPath(
       '\\\\SynologyNAS\\MediaLibrary',
       '2026\\动画归档\\part 1, scene 2 [1080p].mkv',
     );
@@ -70,9 +76,9 @@ describe('Unified Pure Path Normalization & Containment (Issue #84)', () => {
       path: '//SynologyNAS/MediaLibrary/2026/动画归档/part 1, scene 2 [1080p].mkv',
     });
 
-    const plain = normalizePath('//SynologyNAS/MediaLibrary', 'clip.mp4');
-    const leadingSpace = normalizePath('//SynologyNAS/MediaLibrary', ' clip.mp4');
-    const nestedSpaces = normalizePath('//SynologyNAS/MediaLibrary', ' folder\\ clip.mp4 ');
+    const plain = joinContainedPath('//SynologyNAS/MediaLibrary', 'clip.mp4');
+    const leadingSpace = joinContainedPath('//SynologyNAS/MediaLibrary', ' clip.mp4');
+    const nestedSpaces = joinContainedPath('//SynologyNAS/MediaLibrary', ' folder\\ clip.mp4 ');
     assert.deepEqual(plain, { ok: true, path: '//SynologyNAS/MediaLibrary/clip.mp4' });
     assert.deepEqual(leadingSpace, { ok: true, path: '//SynologyNAS/MediaLibrary/ clip.mp4' });
     assert.deepEqual(nestedSpaces, { ok: true, path: '//SynologyNAS/MediaLibrary/ folder/ clip.mp4 ' });
@@ -80,58 +86,98 @@ describe('Unified Pure Path Normalization & Containment (Issue #84)', () => {
   });
 
   it('rejects 0 args, non-strings, NUL bytes, malformed UNC/empty/whitespace segments, drive-relative, and traversal', () => {
-    assert.equal(normalizePath().ok, false);
-    assert.equal(normalizePath(null as unknown as string).ok, false);
-    assert.equal(normalizePath('a', 123 as unknown as string).ok, false);
+    assert.equal(joinRelativePath().ok, false);
+    assert.equal(joinContainedPath('//SynologyNAS/Media').ok, false);
+    assert.equal(normalizeAbsolutePath(null as unknown as string).ok, false);
+    assert.equal(joinRelativePath('a', 123 as unknown as string).ok, false);
 
-    const invalidCases: ReadonlyArray<readonly string[]> = [
-      ['   '],
-      ['//'],
-      ['//SynologyNAS'],
-      ['//SynologyNAS/'],
-      ['///SynologyNAS/Share'],
-      ['//?/UNC'],
-      ['//?/UNC/'],
-      ['//?/UNC/OnlyServer'],
-      ['//?/UNC//Server/Share'],
-      ['//?/C:/Media'],
-      ['\\\\?\\C:\\Media'],
-      ['//./PhysicalDrive0'],
-      ['//SynologyNAS/C:/Media'],
-      ['//SynologyNAS//Media'],
-      ['//SynologyNAS/Media//'],
-      ['//SynologyNAS/   /Media'],
-      ['C://a'],
-      ['C:/a//b'],
-      ['/a//b'],
-      ['a//b'],
-      ['a/'],
-      ['a/   /b'],
-      ['//SynologyNAS/Media\0Library'],
-      ['', ''],
-      ['ingested', '', 'clip.mp4'],
+    const invalidAbsoluteCases: readonly string[] = [
+      '',
+      '   ',
+      'relative/path',
+      '//',
+      '//SynologyNAS',
+      '//SynologyNAS/',
+      '///SynologyNAS/Share',
+      '//?/UNC',
+      '//?/UNC/',
+      '//?/UNC/OnlyServer',
+      '//?/UNC//Server/Share',
+      '//?/C:/Media',
+      '\\\\?\\C:\\Media',
+      '//./PhysicalDrive0',
+      '//SynologyNAS/C:/Media',
+      '//SynologyNAS//Media',
+      '//SynologyNAS/Media//',
+      '//SynologyNAS/   /Media',
+      'C://a',
+      'C:/a//b',
+      '/a//b',
+      '//SynologyNAS/Media\0Library',
+    ];
+    for (const raw of invalidAbsoluteCases) {
+      const res = normalizeAbsolutePath(raw);
+      assert.equal(res.ok, false, `Expected INVALID_PATH for absolute: ${JSON.stringify(raw)}`);
+      if (!res.ok) assert.equal(res.code, 'INVALID_PATH', `Expected INVALID_PATH for absolute: ${JSON.stringify(raw)}`);
+    }
+
+    const invalidRelativeCases: readonly string[] = [
+      '',
+      '   ',
+      'a//b',
+      'a/',
+      'a/   /b',
+    ];
+    for (const raw of invalidRelativeCases) {
+      const res = normalizeRelativePath(raw);
+      assert.equal(res.ok, false, `Expected INVALID_PATH for relative: ${JSON.stringify(raw)}`);
+      if (!res.ok) assert.equal(res.code, 'INVALID_PATH', `Expected INVALID_PATH for relative: ${JSON.stringify(raw)}`);
+    }
+
+    const invalidJoinCases: ReadonlyArray<readonly [string, ...string[]]> = [
       ['//SynologyNAS/Media', ''],
       ['//SynologyNAS/Media', '   '],
       ['//SynologyNAS/Media', 'movies\\bad\0file.mkv'],
       ['//SynologyNAS/Media', 'movies\\\\double-slash.mkv'],
       ['//SynologyNAS/Media', 'movies/'],
     ];
-    for (const args of invalidCases) {
-      const res = normalizePath(...args);
-      assert.equal(res.ok, false, `Expected INVALID_PATH for: ${JSON.stringify(args)}`);
-      if (!res.ok) assert.equal(res.code, 'INVALID_PATH', `Expected INVALID_PATH for: ${JSON.stringify(args)}`);
+    for (const [base, ...parts] of invalidJoinCases) {
+      const res = joinContainedPath(base, ...parts);
+      assert.equal(res.ok, false, `Expected INVALID_PATH for join: ${JSON.stringify([base, ...parts])}`);
+      if (!res.ok) assert.equal(res.code, 'INVALID_PATH', `Expected INVALID_PATH for join: ${JSON.stringify([base, ...parts])}`);
+    }
+    assert.equal(joinRelativePath('', '').ok, false);
+    assert.equal(joinRelativePath('ingested', '', 'clip.mp4').ok, false);
+
+    const traversalAbsoluteCases: readonly string[] = [
+      'C:',
+      'C:foo',
+      '//SynologyNAS/../OtherShare',
+      '//SynologyNAS/./Media',
+      'C:/../escape',
+      '/tmp/../etc',
+    ];
+    for (const raw of traversalAbsoluteCases) {
+      const res = normalizeAbsolutePath(raw);
+      assert.equal(res.ok, false, `Expected PATH_TRAVERSAL_REJECTED for: ${JSON.stringify(raw)}`);
+      if (!res.ok) assert.equal(res.code, 'PATH_TRAVERSAL_REJECTED', `Expected PATH_TRAVERSAL_REJECTED for: ${JSON.stringify(raw)}`);
     }
 
-    const traversalCases: ReadonlyArray<readonly string[]> = [
-      ['C:'],
-      ['C:foo'],
-      ['//SynologyNAS/../OtherShare'],
-      ['//SynologyNAS/./Media'],
-      ['C:/../escape'],
-      ['/tmp/../etc'],
-      ['.'],
-      ['..'],
-      ['a/../b'],
+    const traversalRelativeCases: readonly string[] = [
+      '.',
+      '..',
+      'a/../b',
+      '/etc/passwd',
+      'C:/Windows/System32',
+      '\\\\EvilServer\\Share\\a.mkv',
+    ];
+    for (const raw of traversalRelativeCases) {
+      const res = normalizeRelativePath(raw);
+      assert.equal(res.ok, false, `Expected PATH_TRAVERSAL_REJECTED for relative: ${JSON.stringify(raw)}`);
+      if (!res.ok) assert.equal(res.code, 'PATH_TRAVERSAL_REJECTED', `Expected PATH_TRAVERSAL_REJECTED for relative: ${JSON.stringify(raw)}`);
+    }
+
+    const traversalJoinCases: ReadonlyArray<readonly [string, ...string[]]> = [
       ['//SynologyNAS/Media', '..\\secret.mkv'],
       ['//SynologyNAS/Media', 'movies\\..\\..\\OtherShare\\secret.mkv'],
       ['//SynologyNAS/Media', '.\\movies\\a.mkv'],
@@ -140,17 +186,17 @@ describe('Unified Pure Path Normalization & Containment (Issue #84)', () => {
       ['//SynologyNAS/Media', '\\\\EvilServer\\Share\\payload.mkv'],
       ['//SynologyNAS/Media', 'C:\\Windows\\System32\\cmd.exe'],
       ['//SynologyNAS/Media', 'Z:movies\\a.mkv'],
-      ['', '/etc/passwd'],
-      ['', 'C:/Windows/System32'],
-      ['', '\\\\EvilServer\\Share\\a.mkv'],
     ];
-    for (const args of traversalCases) {
-      const res = normalizePath(...args);
-      assert.equal(res.ok, false, `Expected PATH_TRAVERSAL_REJECTED for: ${JSON.stringify(args)}`);
+    for (const [base, ...parts] of traversalJoinCases) {
+      const res = joinContainedPath(base, ...parts);
+      assert.equal(res.ok, false, `Expected PATH_TRAVERSAL_REJECTED for join: ${JSON.stringify([base, ...parts])}`);
       if (!res.ok) {
-        assert.equal(res.code, 'PATH_TRAVERSAL_REJECTED', `Expected PATH_TRAVERSAL_REJECTED for: ${JSON.stringify(args)}`);
+        assert.equal(res.code, 'PATH_TRAVERSAL_REJECTED', `Expected PATH_TRAVERSAL_REJECTED for join: ${JSON.stringify([base, ...parts])}`);
       }
     }
+    assert.equal(joinRelativePath('', '/etc/passwd').ok, false);
+    assert.equal(joinRelativePath('', 'C:/Windows/System32').ok, false);
+    assert.equal(joinRelativePath('', '\\\\EvilServer\\Share\\a.mkv').ok, false);
   });
 
   it('rejects unmapped, disabled, and traversal targets via MediaLibrarySpikeService', async () => {
