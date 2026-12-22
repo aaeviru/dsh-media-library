@@ -6,7 +6,7 @@ import {
 } from '@deepseek-ai/dsh-native-command';
 import { openMediaLibraryDatabase } from '../db/schema.ts';
 import { parsePositiveMediaId } from '../domain/normalize.ts';
-import { normalizePath } from '../domain/paths.ts';
+import { normalizePath, resolveMediaRootPath, VIDEO_EXTENSIONS } from '../domain/paths.ts';
 import type {
   MediaActionErrorCode,
   MediaActionResult,
@@ -133,8 +133,6 @@ export function classifyFsError(
   };
 }
 
-const STAGING_VIDEO_EXTENSIONS = new Set(['.avi', '.mkv', '.mp4', '.mov', '.wmv', '.m4v', '.ts']);
-
 export interface NativeMediaActionsOptions {
   readonly config: MediaPathsConfig;
   readonly lifecycle: DatabaseLifecycle;
@@ -194,7 +192,7 @@ export class NativeMediaActions {
       !joined.ok ||
       !joined.path.startsWith(stagingPrefix) ||
       joined.path.length <= stagingPrefix.length ||
-      !STAGING_VIDEO_EXTENSIONS.has(ext)
+      !VIDEO_EXTENSIONS.has(ext)
     ) {
       return {
         ok: false,
@@ -361,59 +359,26 @@ export class NativeMediaActions {
       };
     }
 
-    const rootConfig = target.roots.find((r) => r.rootId === target.rootId);
-    let resolveErr: { code: MediaActionErrorCode; message: string } | null = null;
-    let resolvedUncPath = '';
-    if (!rootConfig) {
-      resolveErr = { code: 'UNMAPPED_ROOT', message: `Unknown media root ID: ${target.rootId}` };
-    } else if (!rootConfig.enabled) {
-      resolveErr = {
-        code: 'DISABLED_ROOT',
-        message: `Media root '${target.rootId}' (${rootConfig.label}) is currently disabled.`,
-      };
-    } else {
-      const normRoot = normalizePath(rootConfig.canonicalUncRoot.trim());
-      if (!normRoot.ok || !normRoot.path.startsWith('//')) {
-        resolveErr = {
-          code: 'INVALID_UNC_ROOT',
-          message: normRoot.ok
-            ? `Root path must start with a UNC prefix: ${rootConfig.canonicalUncRoot}`
-            : normRoot.message,
-        };
-      } else if (!target.relativePath || target.relativePath.trim().length === 0) {
-        resolveErr = {
-          code: 'INVALID_RELATIVE_PATH',
-          message: 'Relative media path must be non-empty and must not contain NUL bytes.',
-        };
-      } else {
-        const joined = normalizePath(normRoot.path, target.relativePath);
-        if (!joined.ok) {
-          resolveErr = {
-            code:
-              joined.code === 'PATH_TRAVERSAL_REJECTED'
-                ? 'PATH_TRAVERSAL_REJECTED'
-                : 'INVALID_RELATIVE_PATH',
-            message: joined.message,
-          };
-        } else {
-          resolvedUncPath = joined.path;
-        }
-      }
-    }
-
-    if (resolveErr) {
-      if (['UNMAPPED_ROOT', 'DISABLED_ROOT', 'INVALID_UNC_ROOT'].includes(resolveErr.code)) {
+    const resolved = resolveMediaRootPath({
+      roots: target.roots,
+      rootId: target.rootId,
+      relativePath: target.relativePath,
+      emptyRelativeMessage: 'Relative media path must be non-empty and must not contain NUL bytes.',
+    });
+    if (!resolved.ok) {
+      if (['UNMAPPED_ROOT', 'DISABLED_ROOT', 'INVALID_UNC_ROOT'].includes(resolved.code)) {
         this.lifecycle.persistMediaStatusIfInDb(target.numericDbId, 'unmapped');
       }
       return {
         ok: false,
         mediaId: target.mediaId,
         action,
-        code: resolveErr.code,
-        message: resolveErr.message,
+        code: resolved.code,
+        message: resolved.message,
         elapsedMs: Date.now() - startMs,
       };
     }
+    const resolvedUncPath = resolved.path;
 
     const probe = await this.fileProbe(resolvedUncPath, this.config.getProbeTimeoutMs());
     if (!probe.ok) {

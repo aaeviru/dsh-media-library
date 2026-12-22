@@ -11,7 +11,12 @@ import {
 import { normalizeLabel } from '../mutations/transaction.ts';
 import { VALID_TAG_KINDS } from '../mutations/tag-groups.ts';
 import { findActiveTagByNameOrAlias } from '../mutations/tag-write-helpers.ts';
-import { normalizePath } from '../domain/paths.ts';
+import {
+  normalizePath,
+  normalizeRelativePath,
+  resolveMediaRootPath,
+  VIDEO_EXTENSIONS,
+} from '../domain/paths.ts';
 import { evaluateManifestPerformers, normalizePerformerName } from '../performers/performer-service.ts';
 import type {
   FetchedMetadataCandidate,
@@ -28,7 +33,7 @@ import { resolveStructuredWriterKind } from './providers/shared.ts';
 import { type MetadataFetcher, parseFc2Code, resolveMetadataLookupRoute } from './metadata-fetcher.ts';
 import { findManifestTask } from './task-queue.ts';
 
-export const VIDEO_EXTENSIONS = new Set(['.avi', '.mkv', '.mp4', '.mov', '.wmv', '.m4v', '.ts']);
+export { VIDEO_EXTENSIONS };
 
 export function formatAutoDateSubdir(mediaDate: string | null | undefined, now: Date): string {
   const parsed = parseIsoYearMonth(mediaDate);
@@ -210,9 +215,12 @@ export async function ensureManifestForStagingFile(
     throw new Error('PATH_TRAVERSAL_REJECTED: Either relativePath or Host-resolved tempPath is required.');
   }
   const filename = path.posix.basename(tempPath);
-  const subdirRes = normalizePath(options.targetSubdir.trim());
-  if (!subdirRes.ok || subdirRes.path.startsWith('/') || /^[A-Za-z]:/.test(subdirRes.path)) {
-    throw new Error(subdirRes.ok ? `Target subdirectory must be a relative path: ${options.targetSubdir}` : subdirRes.message);
+  const subdirRes = normalizeRelativePath(options.targetSubdir.trim(), {
+    allowEmpty: true,
+    label: 'Target subdirectory',
+  });
+  if (!subdirRes.ok) {
+    throw new Error(subdirRes.message);
   }
   const cleanSubdir = subdirRes.path;
   const autoDateSubdir = options.autoDateSubdir ?? true;
@@ -225,26 +233,20 @@ export async function ensureManifestForStagingFile(
   }
   const targetRel = targetRelRes.path;
 
-  const activeRoot = options.roots.find((r) => r.rootId === options.targetRootId);
-  if (!activeRoot) {
-    throw new Error(`Unknown media root ID: ${options.targetRootId}`);
+  const rootResolved = resolveMediaRootPath({
+    roots: options.roots,
+    rootId: options.targetRootId,
+    relativePath: targetRel,
+  });
+  if (!rootResolved.ok) {
+    throw new Error(rootResolved.message);
   }
-  if (!activeRoot.enabled) {
-    throw new Error(`Media root '${options.targetRootId}' (${activeRoot.label}) is currently disabled.`);
-  }
-  const normRoot = normalizePath(activeRoot.canonicalUncRoot.trim());
-  if (!normRoot.ok || !normRoot.path.startsWith('//')) {
-    throw new Error(normRoot.ok ? `Root path must start with a UNC prefix: ${activeRoot.canonicalUncRoot}` : normRoot.message);
-  }
-  const check = normalizePath(normRoot.path, targetRel);
-  if (!check.ok) {
-    throw new Error(check.message);
-  }
+  const activeRoot = rootResolved.root;
 
   db.prepare(
     `INSERT OR IGNORE INTO media_roots (id, name, canonical_unc_root, enabled, created_at)
      VALUES (?, ?, ?, ?, ?)`,
-  ).run(activeRoot.rootId, activeRoot.label, normRoot.path, activeRoot.enabled ? 1 : 0, now);
+  ).run(activeRoot.rootId, activeRoot.label, rootResolved.canonicalRoot, activeRoot.enabled ? 1 : 0, now);
 
   if (!(await fileOps.exists(tempPath))) {
     throw new Error(`Staging file not found: ${tempPath}`);
@@ -717,14 +719,15 @@ export function reviewIngestionManifest(
         message: 'Host roots allowlist is required when recomputing target_relative_path during review.',
       };
     }
-    const subdirRes = normalizePath((targetOptions.targetSubdir ?? '').trim());
-    if (!subdirRes.ok || subdirRes.path.startsWith('/') || /^[A-Za-z]:/.test(subdirRes.path)) {
+    const subdirRes = normalizeRelativePath((targetOptions.targetSubdir ?? '').trim(), {
+      allowEmpty: true,
+      label: 'Target subdirectory',
+    });
+    if (!subdirRes.ok) {
       return {
         ok: false,
         code: 'INVALID_INPUT',
-        message: subdirRes.ok
-          ? `INVALID_PATH: Target subdirectory must be a relative path: ${targetOptions.targetSubdir}`
-          : `${subdirRes.code}: ${subdirRes.message}`,
+        message: `${subdirRes.code}: ${subdirRes.message}`,
       };
     }
     const computedRes = (targetOptions.autoDateSubdir ?? true)
@@ -737,24 +740,17 @@ export function reviewIngestionManifest(
         message: computedRes.ok ? 'INVALID_RELATIVE_PATH: Relative target path must be non-empty.' : `${computedRes.code}: ${computedRes.message}`,
       };
     }
-    const rootConfig = targetOptions.roots.find((r) => r.rootId === manifest.targetRootId);
-    if (!rootConfig) {
-      return { ok: false, code: 'INVALID_INPUT', message: `UNMAPPED_ROOT: Unknown media root ID: ${manifest.targetRootId}` };
-    }
-    if (!rootConfig.enabled) {
-      return { ok: false, code: 'INVALID_INPUT', message: `DISABLED_ROOT: Media root '${manifest.targetRootId}' (${rootConfig.label}) is currently disabled.` };
-    }
-    const normRoot = normalizePath(rootConfig.canonicalUncRoot.trim());
-    if (!normRoot.ok || !normRoot.path.startsWith('//')) {
+    const rootResolved = resolveMediaRootPath({
+      roots: targetOptions.roots,
+      rootId: manifest.targetRootId,
+      relativePath: computedRes.path,
+    });
+    if (!rootResolved.ok) {
       return {
         ok: false,
         code: 'INVALID_INPUT',
-        message: normRoot.ok ? `INVALID_UNC_ROOT: Root path must start with a UNC prefix: ${rootConfig.canonicalUncRoot}` : `INVALID_UNC_ROOT: ${normRoot.message}`,
+        message: `${rootResolved.code}: ${rootResolved.message}`,
       };
-    }
-    const check = normalizePath(normRoot.path, computedRes.path);
-    if (!check.ok) {
-      return { ok: false, code: 'INVALID_INPUT', message: `${check.code}: ${check.message}` };
     }
     nextTargetRelativePath = computedRes.path;
   }

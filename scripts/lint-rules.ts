@@ -167,6 +167,70 @@ function stripCommentsPreservingLines(source: string): string {
 }
 
 /**
+ * Strip JS/TS comments AND blank out string/template/regex literals while preserving newlines.
+ * Used by architecture gates so comments and prose strings never trigger false positives.
+ */
+function stripCommentsAndLiteralsPreservingLines(source: string): string {
+  let out = '';
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (ch === '/' && next === '/') {
+      while (i < source.length && source[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+        out += source[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      if (i < source.length) {
+        out += '  ';
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === '/' && next !== '/' && next !== '*' && canStartRegexLiteral(out)) {
+      const end = scanRegexLiteralEnd(source, i);
+      if (end !== -1) {
+        out += ' '.repeat(end - i);
+        i = end;
+        continue;
+      }
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      let j = i + 1;
+      while (j < source.length) {
+        if (source[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (source[j] === quote) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      for (let m = i; m < j; m++) {
+        out += source[m] === '\n' ? '\n' : ' ';
+      }
+      i = j;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/**
  * Strip JS/TS comments while preserving newline positions, and blank out string/template contents
  * except for quoted object property keys `'tempPath'`, `"tempPath"`, `'uncPath'`, `"uncPath"`
  * (even when whitespace or comments appear before `:`). Blanking all other quoted keys ensures
@@ -393,6 +457,27 @@ export function runLintRules(repoRoot: string): LintRulesResult {
     });
   }
 
+  // 3. Safe FS Gate (Issue #143 B5): src/ingestion/ and src/mutations/ must route directory creation
+  //    and file renames through src/fs-safe-ops.ts (ensureContainedDirectory / moveFileNoOverwrite / moveToSafeTrash).
+  const safeFsTargets = [
+    ...walkFiles(path.join(repoRoot, 'src', 'ingestion'), (_full, name) => name.endsWith('.ts')),
+    ...walkFiles(path.join(repoRoot, 'src', 'mutations'), (_full, name) => name.endsWith('.ts')),
+  ];
+  const rawFsMutRe = /\b(?:fileOps\.(?:rename|ensureDir)|(?:fs|fsp)\.(?:rename|renameSync|mkdir|mkdirSync))\s*\(/g;
+  for (const file of safeFsTargets) {
+    const relPath = rel(file);
+    const content = fs.readFileSync(file, 'utf8');
+    const codeOnly = stripCommentsAndLiteralsPreservingLines(content);
+    rawFsMutRe.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = rawFsMutRe.exec(codeOnly)) !== null) {
+      const lineNo = lineNumberAt(codeOnly, match.index);
+      violations.push(
+        `${relPath}:${lineNo} Safe FS Gate violation (Issue #143): route '${match[0].slice(0, -1)}' through src/fs-safe-ops.ts instead of raw rename/mkdir`,
+      );
+    }
+  }
+
   return { ok: violations.length === 0, violations };
 }
 
@@ -403,5 +488,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     console.error('Static lint rules gate failed:\n' + res.violations.join('\n'));
     process.exit(1);
   }
-  console.log('Static lint rules gate passed (0 hardcoded colors, 0 native <select>, 0 client UNC/RPC raw paths, 0 machine paths).');
+  console.log('Static lint rules gate passed (0 hardcoded colors, 0 native <select>, 0 client UNC/RPC raw paths, 0 machine paths, 0 Safe FS Gate violations).');
 }
