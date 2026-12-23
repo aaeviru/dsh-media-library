@@ -9,20 +9,27 @@ import type {
   ArchiveAndBlacklistTagInput,
   ArchiveAndBlacklistTagResult,
   ClearTagBlacklistResult,
+  MutationErrorCode,
   RemoveTagBlacklistInput,
   RemoveTagBlacklistResult,
   TagBlacklistEntry,
 } from '../types.ts'
-import { hasTopTagGroupsTable } from './tag-groups.ts'
 import {
-  abort,
   assertNotArchived,
   assertTagRevision,
   bumpTagRevision,
   requireTag,
   runMutation,
+  unpinTopTagGroupIfPresent,
   type RunMutationOptions,
 } from './transaction.ts'
+
+function toBlacklistErrorCode(
+  code: MutationErrorCode,
+): 'INVALID_INPUT' | 'READ_ONLY_DEGRADED' | 'INTERNAL_ERROR' {
+  if (code === 'INVALID_INPUT' || code === 'READ_ONLY_DEGRADED') return code
+  return 'INTERNAL_ERROR'
+}
 
 export const LEGACY_BLACKLIST_META_KEY = 'legacy_blacklist_imported_value'
 
@@ -123,7 +130,7 @@ export function addTagBlacklistEntries(
   )
 
   if (!outcome.ok) {
-    return { ok: false, code: 'INVALID_INPUT', message: outcome.message }
+    return { ok: false, code: toBlacklistErrorCode(outcome.code), message: outcome.message }
   }
   return {
     ok: true,
@@ -161,9 +168,6 @@ export function removeTagBlacklistEntry(
           .run(normKey)
         removedCount = Number(res.changes)
       }
-      if (!hasId && !normKey) {
-        abort('INVALID_INPUT', 'Either a valid id or rawName is required.')
-      }
       return {
         payload: hasId ? { id: input.id, removedCount } : { rawName, normalizedName: normKey, removedCount },
         result: {
@@ -176,7 +180,7 @@ export function removeTagBlacklistEntry(
   )
 
   if (!outcome.ok) {
-    return { ok: false, code: 'INVALID_INPUT', message: outcome.message }
+    return { ok: false, code: toBlacklistErrorCode(outcome.code), message: outcome.message }
   }
   return {
     ok: true,
@@ -207,7 +211,11 @@ export function clearTagBlacklist(
   )
 
   if (!outcome.ok) {
-    return { ok: false, code: 'READ_ONLY_DEGRADED', message: outcome.message }
+    return {
+      ok: false,
+      code: outcome.code === 'READ_ONLY_DEGRADED' ? 'READ_ONLY_DEGRADED' : 'INTERNAL_ERROR',
+      message: outcome.message,
+    }
   }
   return {
     ok: true,
@@ -304,9 +312,7 @@ export function archiveAndBlacklistTag(
       }
 
       env.db.prepare('UPDATE tags SET archived_at = ? WHERE id = ?').run(env.now, tag.id)
-      if (hasTopTagGroupsTable(env.db)) {
-        env.db.prepare('DELETE FROM top_tag_groups WHERE tag_id = ?').run(tag.id)
-      }
+      unpinTopTagGroupIfPresent(env.db, tag.id)
       const revision = bumpTagRevision(env, tag.id)
 
       let addedToBlacklist = false

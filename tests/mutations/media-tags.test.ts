@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { archiveTag, removeAutomatedMediaTags, setMediaTags } from '../../src/mutations/index.ts'
+import {
+  archiveTag,
+  assertMediaRevision,
+  bumpMediaRevision,
+  parseTagIds,
+  removeAutomatedMediaTags,
+  requireMedia,
+  runMutation,
+  setMediaTags,
+  setTagTopGroup,
+  unpinTopTagGroupIfPresent,
+} from '../../src/mutations/index.ts'
 import { openSeededDb } from './helpers.ts'
 
 function mediaRevision(s: { db: import('node:sqlite').DatabaseSync }, id: number): number {
@@ -145,5 +156,54 @@ describe('Batch media tag mutations (Issue #5 B3)', () => {
     assert.deepEqual(left.map(r => [r.tag_id, r.source]), [[t1, 'manual'], [t3, 'ingestion']])
     const bad = removeAutomatedMediaTags(s.db, { actor: 'manual' as never, mediaIds: [m!], tagIds: [t1] })
     assert.equal(!bad.ok && bad.code, 'INVALID_INPUT')
+  })
+
+  it('Issue #146 B4: symmetric media transaction helpers validate ids/revisions, bump revision, parseTagIds, and unpin top groups', async () => {
+    const s = await openSeededDb()
+    const [m] = s.media(1)
+    const rootTag = s.tag('PinnedCat')
+    assert.equal(setTagTopGroup(s.db, { tagId: rootTag, expectedRevision: 1, pinned: true }).ok, true)
+
+    const loaded = requireMedia(s.db, String(m))
+    assert.equal(loaded.id, m)
+    assert.equal(loaded.revision, 1)
+    assertMediaRevision(loaded, 1)
+
+    const badId = runMutation(s.db, 'test.media', (env) => {
+      requireMedia(env.db, 'not-a-number')
+      return { payload: {}, result: {} }
+    })
+    assert.equal(!badId.ok && badId.code, 'INVALID_INPUT')
+
+    const missing = runMutation(s.db, 'test.media', (env) => {
+      requireMedia(env.db, 999999)
+      return { payload: {}, result: {} }
+    })
+    assert.equal(!missing.ok && missing.code, 'MEDIA_NOT_FOUND')
+
+    const conflict = runMutation(s.db, 'test.media', (env) => {
+      const row = requireMedia(env.db, m!)
+      assertMediaRevision(row, 99)
+      return { payload: {}, result: {} }
+    })
+    assert.equal(!conflict.ok && conflict.code, 'REVISION_CONFLICT')
+
+    const bumped = runMutation(s.db, 'test.media', (env) => {
+      const rev = bumpMediaRevision(env.db, m!)
+      const unpinned = unpinTopTagGroupIfPresent(env.db, rootTag)
+      return { payload: {}, result: { rev, unpinned } }
+    })
+    assert.equal(bumped.ok, true)
+    assert.equal(bumped.rev, 2)
+    assert.equal(bumped.unpinned, true)
+    assert.equal(unpinTopTagGroupIfPresent(s.db, rootTag), false)
+
+    assert.deepEqual(parseTagIds([2, 1, 2], 'ids'), [2, 1])
+    assert.deepEqual(parseTagIds(undefined, 'ids'), [])
+    const badTagIds = runMutation(s.db, 'test.tags', () => {
+      parseTagIds([0], 'ids')
+      return { payload: {}, result: {} }
+    })
+    assert.equal(!badTagIds.ok && badTagIds.code, 'INVALID_INPUT')
   })
 })

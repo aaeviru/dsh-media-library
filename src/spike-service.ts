@@ -1,5 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import type { DatabaseSync } from 'node:sqlite';
+import { hasTable } from './db/introspect.ts';
 import {
   applyMediaBackfill, buildBackfillDraftFromMetadata,
   createBackfillMetadataProvider, prepareBackfillLookup,
@@ -378,10 +379,7 @@ export class MediaLibrarySpikeService {
   }
 
   private hasBlacklistTables(db: DatabaseSync): boolean {
-    const rows = db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('metadata_tag_blacklist', 'app_meta')")
-      .all() as Array<{ name: string }>;
-    return rows.length === 2;
+    return hasTable(db, 'metadata_tag_blacklist') && hasTable(db, 'app_meta');
   }
 
   private readUnsyncedLegacyBlacklistEntries(db: DatabaseSync, legacyRaw: string | undefined): string[] {

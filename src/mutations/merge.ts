@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { hasTable } from '../db/introspect.ts'
+import { loadParentEdges, wouldFormCycle, type ParentEdge } from '../db/tag-graph.ts'
 import type {
   MergePreviewResult,
   MergePreviewSuccess,
@@ -6,8 +8,6 @@ import type {
   MergeTagsResult,
   PreviewMergeInput,
 } from '../types.ts'
-import { hasTopTagGroupsTable } from './tag-groups.ts'
-import { loadParentEdges, wouldFormCycle, type ParentEdge } from './tag-hierarchy.ts'
 import {
   abort,
   assertNotArchived,
@@ -16,6 +16,7 @@ import {
   requireTag,
   runMutation,
   toMutationError,
+  unpinTopTagGroupIfPresent,
   type RunMutationOptions,
   type TagRow,
 } from './transaction.ts'
@@ -33,12 +34,6 @@ interface MergePlan {
   readonly newEdges: ReadonlyArray<{ tagId: number; parentId: number }>
   readonly edgesDeduped: number
   readonly wouldCreateCycle: boolean
-}
-
-function hasTable(db: DatabaseSync, tableName: string): boolean {
-  return Boolean(
-    db.prepare(`SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?`).get(tableName),
-  )
 }
 
 function count(db: DatabaseSync, sql: string, ...params: number[]): number {
@@ -250,9 +245,7 @@ export function mergeTags(db: DatabaseSync, input: MergeTagsInput, options?: Run
       }
 
       env.db.prepare('UPDATE tags SET archived_at = ?, merged_into_id = ? WHERE id = ?').run(env.now, A, B)
-      if (hasTopTagGroupsTable(env.db)) {
-        env.db.prepare('DELETE FROM top_tag_groups WHERE tag_id = ?').run(B)
-      }
+      unpinTopTagGroupIfPresent(env.db, B)
       const sourceRevision = bumpTagRevision(env, B)
       const targetRevision = bumpTagRevision(env, A)
 

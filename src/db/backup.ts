@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { snapshotFileFingerprint } from '../fs-safe-ops.ts'
+import { assertSqliteIdentifier, hasTable } from './introspect.ts'
 import {
   type DatabaseHealthCheckResult,
   isNetworkSharePath,
@@ -9,17 +10,29 @@ import {
   runDatabaseHealthChecks,
 } from './schema.ts'
 
-export interface DatabaseTableCounts {
-  readonly schemaVersions: number
-  readonly mediaRoots: number
-  readonly mediaFiles: number
-  readonly tags: number
-  readonly tagAliases: number
-  readonly tagParents: number
-  readonly mediaTags: number
-  readonly mediaTextFields: number
-  readonly importRuns: number
-  readonly legacyIds: number
+export const OWNED_DATABASE_TABLES = {
+  schemaVersions: 'schema_versions',
+  mediaRoots: 'media_roots',
+  mediaFiles: 'media_files',
+  tags: 'tags',
+  tagAliases: 'tag_aliases',
+  tagParents: 'tag_parents',
+  mediaTags: 'media_tags',
+  mediaTextFields: 'media_text_fields',
+  importRuns: 'import_runs',
+  legacyIds: 'legacy_ids',
+  mutationLog: 'mutation_log',
+  ingestionManifests: 'ingestion_manifests',
+  ingestionTasks: 'ingestion_tasks',
+  performerAliases: 'performer_aliases',
+  performerReviewQueue: 'performer_review_queue',
+  topTagGroups: 'top_tag_groups',
+  metadataTagBlacklist: 'metadata_tag_blacklist',
+  appMeta: 'app_meta',
+} as const
+
+export type DatabaseTableCounts = {
+  readonly [K in keyof typeof OWNED_DATABASE_TABLES]: number
 }
 
 export interface BackupVerificationResult {
@@ -41,45 +54,30 @@ export interface RestoreVerificationResult {
 }
 
 function countTableRows(db: DatabaseSync, tableName: string): number {
-  const exists = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
-    .get(tableName) as { 1: number } | undefined
-  if (!exists) return 0
-  const row = db.prepare(`SELECT COUNT(*) AS cnt FROM "${tableName}"`).get() as { cnt: number }
+  if (!hasTable(db, tableName)) return 0
+  const safeName = assertSqliteIdentifier(tableName)
+  const row = db.prepare(`SELECT COUNT(*) AS cnt FROM "${safeName}"`).get() as { cnt: number }
   return Number(row.cnt)
 }
 
 /**
- * Collect exact row counts for all owned media-library tables.
+ * Collect exact row counts for all owned media-library tables (V1-V10).
  */
 export function collectDatabaseTableCounts(db: DatabaseSync): DatabaseTableCounts {
-  return {
-    schemaVersions: countTableRows(db, 'schema_versions'),
-    mediaRoots: countTableRows(db, 'media_roots'),
-    mediaFiles: countTableRows(db, 'media_files'),
-    tags: countTableRows(db, 'tags'),
-    tagAliases: countTableRows(db, 'tag_aliases'),
-    tagParents: countTableRows(db, 'tag_parents'),
-    mediaTags: countTableRows(db, 'media_tags'),
-    mediaTextFields: countTableRows(db, 'media_text_fields'),
-    importRuns: countTableRows(db, 'import_runs'),
-    legacyIds: countTableRows(db, 'legacy_ids'),
+  const counts = {} as Record<keyof DatabaseTableCounts, number>
+  for (const [key, tableName] of Object.entries(OWNED_DATABASE_TABLES) as Array<
+    [keyof DatabaseTableCounts, string]
+  >) {
+    counts[key] = countTableRows(db, tableName)
   }
+  return counts
 }
 
 export function areTableCountsEqual(a: DatabaseTableCounts, b: DatabaseTableCounts): boolean {
-  return (
-    a.schemaVersions === b.schemaVersions &&
-    a.mediaRoots === b.mediaRoots &&
-    a.mediaFiles === b.mediaFiles &&
-    a.tags === b.tags &&
-    a.tagAliases === b.tagAliases &&
-    a.tagParents === b.tagParents &&
-    a.mediaTags === b.mediaTags &&
-    a.mediaTextFields === b.mediaTextFields &&
-    a.importRuns === b.importRuns &&
-    a.legacyIds === b.legacyIds
-  )
+  for (const key of Object.keys(OWNED_DATABASE_TABLES) as Array<keyof DatabaseTableCounts>) {
+    if (a[key] !== b[key]) return false
+  }
+  return true
 }
 
 /**

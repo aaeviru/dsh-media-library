@@ -365,6 +365,199 @@ function hasForbiddenPayloadKey(objectBody: string): boolean {
   return false;
 }
 
+interface ExtractedModuleImport {
+  readonly specifier: string;
+  readonly isTypeOnly: boolean;
+  readonly index: number;
+}
+
+/**
+ * Extract static `import ... from '...'`, `export ... from '...'`, side-effect `import '...'`,
+ * and dynamic `import('...')` specifiers from comment-stripped JS/TS source while ignoring string/regex literals.
+ */
+function extractModuleImports(source: string): ExtractedModuleImport[] {
+  const noComments = stripCommentsPreservingLines(source);
+  const imports: ExtractedModuleImport[] = [];
+
+  const readStringLiteral = (
+    startIdx: number,
+    allowStaticTemplate = false,
+  ): { readonly value: string; readonly end: number } | null => {
+    const quote = noComments[startIdx];
+    if (quote !== "'" && quote !== '"' && !(allowStaticTemplate && quote === '`')) return null;
+    let j = startIdx + 1;
+    while (j < noComments.length) {
+      if (noComments[j] === '\\') {
+        j += 2;
+        continue;
+      }
+      if (quote === '`' && noComments[j] === '$' && noComments[j + 1] === '{') {
+        return null;
+      }
+      if (noComments[j] === quote) {
+        return { value: noComments.slice(startIdx + 1, j), end: j + 1 };
+      }
+      j++;
+    }
+    return null;
+  };
+
+  let i = 0;
+  let prefixForRegex = '';
+  while (i < noComments.length) {
+    const ch = noComments[i]!;
+    // Skip regex literals so tokens inside regexes cannot spoof import/export.
+    if (ch === '/' && canStartRegexLiteral(prefixForRegex)) {
+      const end = scanRegexLiteralEnd(noComments, i);
+      if (end !== -1) {
+        prefixForRegex += ' ';
+        i = end;
+        continue;
+      }
+    }
+    // Skip ordinary/template string literals.
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      let j = i + 1;
+      while (j < noComments.length) {
+        if (noComments[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (noComments[j] === quote) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      prefixForRegex += ' ';
+      i = j;
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      const wordStart = i;
+      while (i < noComments.length && /[A-Za-z0-9_$]/.test(noComments[i]!)) i++;
+      const word = noComments.slice(wordStart, i);
+
+      // Ignore property accesses like `obj.import(...)` or `obj.export`.
+      let prevIdx = wordStart - 1;
+      while (prevIdx >= 0 && (noComments[prevIdx] === ' ' || noComments[prevIdx] === '\t')) prevIdx--;
+      const isProperty = prevIdx >= 0 && noComments[prevIdx] === '.';
+
+      if (!isProperty && (word === 'import' || word === 'export')) {
+        let k = skipWhitespaceAndComments(noComments, i);
+        // Dynamic import('...') or static template import(`...`)
+        if (word === 'import' && noComments[k] === '(') {
+          const argStart = skipWhitespaceAndComments(noComments, k + 1);
+          const lit = readStringLiteral(argStart, true);
+          if (lit) {
+            imports.push({ specifier: lit.value, isTypeOnly: false, index: wordStart });
+            i = lit.end;
+            prefixForRegex += ' ';
+            continue;
+          }
+        }
+
+        // Side-effect import '...'
+        if (word === 'import' && (noComments[k] === "'" || noComments[k] === '"')) {
+          const lit = readStringLiteral(k);
+          if (lit) {
+            imports.push({ specifier: lit.value, isTypeOnly: false, index: wordStart });
+            i = lit.end;
+            prefixForRegex += ' ';
+            continue;
+          }
+        }
+
+        // Static `import [type] ... from '...'` or `export [type] { ... } / * [as ns] from '...'`
+        let isTypeOnly = false;
+        const typeMatch = /^type(?=\s+(?:\{|\*|[A-Za-z_$]))/.exec(noComments.slice(k));
+        if (typeMatch) {
+          isTypeOnly = true;
+          k = skipWhitespaceAndComments(noComments, k + 4);
+        }
+
+        const readFromSpecifier = (pos: number): number => {
+          const fromPos = skipWhitespaceAndComments(noComments, pos);
+          if (!/^from(?![A-Za-z0-9_$])/.test(noComments.slice(fromPos))) return -1;
+          const specStart = skipWhitespaceAndComments(noComments, fromPos + 4);
+          const lit = readStringLiteral(specStart);
+          if (!lit) return -1;
+          imports.push({ specifier: lit.value, isTypeOnly, index: wordStart });
+          return lit.end;
+        };
+
+        if (word === 'export') {
+          if (noComments[k] === '*') {
+            let afterStar = skipWhitespaceAndComments(noComments, k + 1);
+            if (/^as(?![A-Za-z0-9_$])/.test(noComments.slice(afterStar))) {
+              afterStar = skipWhitespaceAndComments(noComments, afterStar + 2);
+              while (afterStar < noComments.length && /[A-Za-z0-9_$]/.test(noComments[afterStar]!)) afterStar++;
+            }
+            const end = readFromSpecifier(afterStar);
+            if (end !== -1) i = end;
+          } else if (noComments[k] === '{') {
+            const closeIdx = findBalancedBlockEnd(noComments, k);
+            if (closeIdx !== -1) {
+              const end = readFromSpecifier(closeIdx + 1);
+              if (end !== -1) i = end;
+            }
+          }
+        } else {
+          // `import` clause: scan until matching `from '...'`, stopping at `;` or a statement boundary.
+          let braceDepth = 0;
+          let cursor = k;
+          while (cursor < noComments.length) {
+            const c = noComments[cursor]!;
+            if (c === '{') {
+              braceDepth++;
+              cursor++;
+              continue;
+            }
+            if (c === '}') {
+              braceDepth = Math.max(0, braceDepth - 1);
+              cursor++;
+              continue;
+            }
+            if (braceDepth === 0 && c === ';') break;
+            if (braceDepth === 0 && /[A-Za-z_$]/.test(c)) {
+              const kwStart = cursor;
+              while (cursor < noComments.length && /[A-Za-z0-9_$]/.test(noComments[cursor]!)) cursor++;
+              const kw = noComments.slice(kwStart, cursor);
+              if (kw === 'from') {
+                const specStart = skipWhitespaceAndComments(noComments, cursor);
+                const lit = readStringLiteral(specStart);
+                if (lit) {
+                  imports.push({ specifier: lit.value, isTypeOnly, index: wordStart });
+                  i = lit.end;
+                }
+                break;
+              }
+              continue;
+            }
+            cursor++;
+          }
+        }
+      }
+
+      prefixForRegex += word;
+      continue;
+    }
+
+    prefixForRegex += ch;
+    i++;
+  }
+
+  return imports;
+}
+
+const FORBIDDEN_LAYER_TARGETS: Readonly<Record<string, ReadonlySet<string>>> = {
+  db: new Set(['mutations', 'search', 'ingestion', 'backfill', 'performers', 'runtime', 'client']),
+  search: new Set(['mutations', 'ingestion', 'backfill', 'performers', 'runtime', 'client']),
+  mutations: new Set(['search', 'client']),
+};
+
 /**
  * Run deterministic zero-dependency static lint rules against `repoRoot` (Issue #28).
  */
@@ -478,6 +671,54 @@ export function runLintRules(repoRoot: string): LintRulesResult {
     }
   }
 
+  // 4. Layer Dependency Gate (Issue #146 B6): enforce acyclic lower-layer import direction across
+  //    src/domain/, src/db/, src/search/, and src/mutations/.
+  const layerDirs = ['domain', 'db', 'search', 'mutations'] as const;
+  for (const sourceLayer of layerDirs) {
+    const layerFiles = walkFiles(
+      path.join(repoRoot, 'src', sourceLayer),
+      (_full, name) => name.endsWith('.ts') || name.endsWith('.tsx'),
+    );
+    for (const file of layerFiles) {
+      const relPath = rel(file);
+      const content = fs.readFileSync(file, 'utf8');
+      for (const imp of extractModuleImports(content)) {
+        const lineNo = lineNumberAt(content, imp.index);
+        if (sourceLayer === 'domain') {
+          // Strict allowlist for src/domain/: ONLY same-layer relative imports or type-only src/types.ts.
+          if (!imp.specifier.startsWith('.')) {
+            violations.push(
+              `${relPath}:${lineNo} Layer Dependency Gate violation (Issue #146): src/domain/ must remain pure and cannot import '${imp.specifier}'`,
+            );
+            continue;
+          }
+          const targetRel = rel(path.resolve(path.dirname(file), imp.specifier));
+          const isSameDomain = targetRel.startsWith('src/domain/');
+          const isTypeOnlyTypes =
+            imp.isTypeOnly && (targetRel === 'src/types.ts' || targetRel === 'src/types');
+          if (!isSameDomain && !isTypeOnlyTypes) {
+            violations.push(
+              `${relPath}:${lineNo} Layer Dependency Gate violation (Issue #146): src/domain/ cannot import '${imp.specifier}' (${targetRel})`,
+            );
+          }
+          continue;
+        }
+
+        if (!imp.specifier.startsWith('.')) continue;
+        const targetRel = rel(path.resolve(path.dirname(file), imp.specifier));
+        const targetMatch = /^src\/([^/]+)\//.exec(targetRel);
+        if (!targetMatch) continue;
+        const targetLayer = targetMatch[1]!;
+        const forbidden = FORBIDDEN_LAYER_TARGETS[sourceLayer];
+        if (forbidden?.has(targetLayer)) {
+          violations.push(
+            `${relPath}:${lineNo} Layer Dependency Gate violation (Issue #146): src/${sourceLayer}/ cannot import from src/${targetLayer}/ ('${imp.specifier}')`,
+          );
+        }
+      }
+    }
+  }
+
   return { ok: violations.length === 0, violations };
 }
 
@@ -488,5 +729,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     console.error('Static lint rules gate failed:\n' + res.violations.join('\n'));
     process.exit(1);
   }
-  console.log('Static lint rules gate passed (0 hardcoded colors, 0 native <select>, 0 client UNC/RPC raw paths, 0 machine paths, 0 Safe FS Gate violations).');
+  console.log('Static lint rules gate passed (0 hardcoded colors, 0 native <select>, 0 client UNC/RPC raw paths, 0 machine paths, 0 Safe FS Gate violations, 0 Layer Dependency Gate violations).');
 }

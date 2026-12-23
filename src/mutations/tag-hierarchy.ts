@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { loadParentEdges, wouldFormCycle, type ParentEdge } from '../db/tag-graph.ts'
 import type { TagMutationResult, TagParentInput } from '../types.ts'
 import {
   abort,
@@ -10,49 +11,7 @@ import {
   type RunMutationOptions,
 } from './transaction.ts'
 
-export interface ParentEdge {
-  readonly tagId: number
-  readonly parentId: number
-}
-
-/** Load all `tag_parents` edges (`child -> parent`). */
-export function loadParentEdges(db: DatabaseSync): ParentEdge[] {
-  const rows = db.prepare('SELECT tag_id, parent_tag_id FROM tag_parents').all() as Array<{
-    tag_id: number
-    parent_tag_id: number
-  }>
-  return rows.map((row) => ({
-    tagId: Number(row.tag_id),
-    parentId: Number(row.parent_tag_id),
-  }))
-}
-
-/**
- * Shared DAG cycle check used by `mergeTags` and `addTagParent`.
- * Returns true iff `startNodeId` can reach itself along `tagId -> parentId` edges.
- */
-export function wouldFormCycle(edges: readonly ParentEdge[], startNodeId: number): boolean {
-  const parents = new Map<number, number[]>()
-  for (const edge of edges) {
-    if (edge.tagId === edge.parentId && edge.tagId === startNodeId) {
-      return true
-    }
-    const list = parents.get(edge.tagId) ?? []
-    list.push(edge.parentId)
-    parents.set(edge.tagId, list)
-  }
-
-  const seen = new Set<number>()
-  const stack = [...(parents.get(startNodeId) ?? [])]
-  while (stack.length > 0) {
-    const id = stack.pop()!
-    if (id === startNodeId) return true
-    if (seen.has(id)) continue
-    seen.add(id)
-    stack.push(...(parents.get(id) ?? []))
-  }
-  return false
-}
+export { loadParentEdges, wouldFormCycle, type ParentEdge }
 
 /**
  * `B2`: attach `parentTagId` as a direct parent of `tagId` inside a single write transaction.

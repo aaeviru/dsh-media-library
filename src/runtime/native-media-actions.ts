@@ -4,6 +4,7 @@ import {
   openNativeAssociatedPath,
   revealNativePath,
 } from '@deepseek-ai/dsh-native-command';
+import { hasTable } from '../db/introspect.ts';
 import { openMediaLibraryDatabase } from '../db/schema.ts';
 import { parsePositiveMediaId } from '../domain/normalize.ts';
 import { joinContainedPath, resolveMediaRootPath, VIDEO_EXTENSIONS } from '../domain/paths.ts';
@@ -254,10 +255,7 @@ export class NativeMediaActions {
     if (numericId !== null && fs.existsSync(this.lifecycle.localDatabasePath)) {
       const { db } = openMediaLibraryDatabase({ dbPath: this.lifecycle.localDatabasePath });
       try {
-        const tableExists = db
-          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_files'")
-          .get();
-        if (tableExists) {
+        if (hasTable(db, 'media_files')) {
           const row = db
             .prepare(
               `SELECT

@@ -1,11 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { hasTable } from '../db/introspect.ts'
+import {
+  isNormalTagKind,
+  isStructuralTagKind,
+  listTopTagGroups,
+  VALID_TAG_KINDS,
+} from '../db/tag-graph.ts'
 import type {
   ReorderTopTagGroupsInput,
   ReorderTopTagGroupsResult,
   SetTagTopGroupInput,
   TagKind,
   TagMutationResult,
-  TopTagGroup,
   UpdateTagKindInput,
 } from '../types.ts'
 import {
@@ -15,217 +21,14 @@ import {
   bumpTagRevision,
   requireTag,
   runMutation,
+  unpinTopTagGroupIfPresent,
   type RunMutationOptions,
 } from './transaction.ts'
 
-export const VALID_TAG_KINDS: ReadonlySet<TagKind> = new Set<TagKind>([
-  'builtin',
-  'custom',
-  'performer',
-  'seller',
-  'studio',
-  'series',
-])
-
-export function isStructuralTagKind(kind: string): boolean {
-  return kind === 'performer' || kind === 'seller' || kind === 'studio'
-}
-
-export function isNormalTagKind(kind: string): boolean {
-  return !isStructuralTagKind(kind)
-}
+export { isNormalTagKind, isStructuralTagKind, listTopTagGroups, VALID_TAG_KINDS }
 
 export function hasTopTagGroupsTable(db: DatabaseSync): boolean {
-  return Boolean(
-    db.prepare(`SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'top_tag_groups'`).get(),
-  )
-}
-
-function hasArchivedAtColumn(db: DatabaseSync): boolean {
-  const cols = db.prepare(`PRAGMA table_info("tags")`).all() as Array<{ name: string }>
-  return cols.some((c) => String(c.name) === 'archived_at')
-}
-
-function loadActiveChildren(db: DatabaseSync, hasArchivedAt: boolean): Map<number, number[]> {
-  const map = new Map<number, number[]>()
-  const rows = db
-    .prepare(
-      `SELECT tp.parent_tag_id, tp.tag_id
-       FROM tag_parents tp
-       JOIN tags p ON p.id = tp.parent_tag_id
-       JOIN tags c ON c.id = tp.tag_id
-       ${hasArchivedAt ? 'WHERE p.archived_at IS NULL AND c.archived_at IS NULL' : ''}`,
-    )
-    .all() as Array<{ parent_tag_id: number; tag_id: number }>
-  for (const row of rows) {
-    const pid = Number(row.parent_tag_id)
-    const list = map.get(pid) ?? []
-    list.push(Number(row.tag_id))
-    map.set(pid, list)
-  }
-  return map
-}
-
-function collectClosure(rootId: number, activeChildren: Map<number, number[]>): Set<number> {
-  const seen = new Set<number>([rootId])
-  const queue = [rootId]
-  while (queue.length > 0) {
-    const cur = queue.shift()!
-    for (const childId of activeChildren.get(cur) ?? []) {
-      if (!seen.has(childId)) {
-        seen.add(childId)
-        queue.push(childId)
-      }
-    }
-  }
-  return seen
-}
-
-/**
- * List ordered top-level tag display groups (structural kind groups + user-pinned category parent tags).
- * Gracefully degrades to the 2 built-in structural groups on pre-v9 databases.
- */
-export function listTopTagGroups(db: DatabaseSync): TopTagGroup[] {
-  const hasArchivedAt = hasArchivedAtColumn(db)
-  const activeFilter = hasArchivedAt ? 'archived_at IS NULL' : '1 = 1'
-  const performerCount = Number(
-    (
-      db
-        .prepare(`SELECT COUNT(*) AS c FROM tags WHERE kind = 'performer' AND ${activeFilter}`)
-        .get() as { c: number }
-    ).c,
-  )
-  const sellerStudioCount = Number(
-    (
-      db
-        .prepare(`SELECT COUNT(*) AS c FROM tags WHERE kind IN ('seller', 'studio') AND ${activeFilter}`)
-        .get() as { c: number }
-    ).c,
-  )
-
-  if (!hasTopTagGroupsTable(db)) {
-    return [
-      {
-        groupKey: 'kind:performer',
-        type: 'kind',
-        position: 0,
-        colorSlot: 0,
-        kindGroup: 'performer',
-        tagId: null,
-        tagName: null,
-        tagCount: performerCount,
-      },
-      {
-        groupKey: 'kind:seller_studio',
-        type: 'kind',
-        position: 1,
-        colorSlot: 0,
-        kindGroup: 'seller_studio',
-        tagId: null,
-        tagName: null,
-        tagCount: sellerStudioCount,
-      },
-    ]
-  }
-
-  const rows = db
-    .prepare(
-      `SELECT
-         g.group_key,
-         g.position,
-         g.color_slot,
-         g.tag_id,
-         t.name AS tag_name,
-         t.kind AS tag_kind,
-         ${hasArchivedAt ? 't.archived_at' : 'NULL AS archived_at'}
-       FROM top_tag_groups g
-       LEFT JOIN tags t ON t.id = g.tag_id
-       ORDER BY g.position ASC, g.group_key ASC`,
-    )
-    .all() as Array<{
-    group_key: string
-    position: number
-    color_slot: number
-    tag_id: number | null
-    tag_name: string | null
-    tag_kind: string | null
-    archived_at: string | null
-  }>
-
-  const activeCategoryRows = rows.filter(
-    (r) =>
-      r.tag_id !== null &&
-      r.tag_name !== null &&
-      r.archived_at === null &&
-      isNormalTagKind(String(r.tag_kind ?? 'custom')),
-  )
-
-  let activeChildren: Map<number, number[]> | null = null
-  let activeNormalIds: Set<number> | null = null
-  if (activeCategoryRows.length > 0) {
-    activeChildren = loadActiveChildren(db, hasArchivedAt)
-    const normalRows = db
-      .prepare(`SELECT id FROM tags WHERE kind NOT IN ('performer', 'seller', 'studio') AND ${activeFilter}`)
-      .all() as Array<{ id: number }>
-    activeNormalIds = new Set(normalRows.map((r) => Number(r.id)))
-  }
-
-  const result: TopTagGroup[] = []
-  let position = 0
-  for (const row of rows) {
-    const key = String(row.group_key)
-    if (key === 'kind:performer') {
-      result.push({
-        groupKey: key,
-        type: 'kind',
-        position: position++,
-        colorSlot: 0,
-        kindGroup: 'performer',
-        tagId: null,
-        tagName: null,
-        tagCount: performerCount,
-      })
-      continue
-    }
-    if (key === 'kind:seller_studio') {
-      result.push({
-        groupKey: key,
-        type: 'kind',
-        position: position++,
-        colorSlot: 0,
-        kindGroup: 'seller_studio',
-        tagId: null,
-        tagName: null,
-        tagCount: sellerStudioCount,
-      })
-      continue
-    }
-    if (
-      row.tag_id !== null &&
-      row.tag_name !== null &&
-      row.archived_at === null &&
-      isNormalTagKind(String(row.tag_kind ?? 'custom'))
-    ) {
-      const tagId = Number(row.tag_id)
-      const closure = collectClosure(tagId, activeChildren!)
-      let count = 0
-      for (const id of closure) {
-        if (activeNormalIds!.has(id)) count += 1
-      }
-      result.push({
-        groupKey: key,
-        type: 'category',
-        position: position++,
-        colorSlot: Number(row.color_slot) % 5,
-        kindGroup: null,
-        tagId,
-        tagName: String(row.tag_name),
-        tagCount: count,
-      })
-    }
-  }
-
-  return result
+  return hasTable(db, 'top_tag_groups')
 }
 
 /**
@@ -255,9 +58,7 @@ export function updateTagKind(
 
       if (isStructuralTagKind(toKind)) {
         env.db.prepare('UPDATE tags SET kind = ?, is_category = 0 WHERE id = ?').run(toKind, tag.id)
-        if (hasTopTagGroupsTable(env.db)) {
-          env.db.prepare('DELETE FROM top_tag_groups WHERE tag_id = ?').run(tag.id)
-        }
+        unpinTopTagGroupIfPresent(env.db, tag.id)
       } else {
         env.db.prepare('UPDATE tags SET kind = ? WHERE id = ?').run(toKind, tag.id)
       }

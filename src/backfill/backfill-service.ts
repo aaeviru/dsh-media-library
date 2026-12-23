@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { hasTable } from '../db/introspect.ts';
 import {
   extractBackfillRouteFromMedia,
   parseIsoYearMonth,
@@ -111,10 +112,7 @@ function makeEmptyFetchError(params: {
 }
 
 function hasMediaFilesTable(db: DatabaseSync): boolean {
-  const row = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_files'")
-    .get();
-  return row !== undefined;
+  return hasTable(db, 'media_files');
 }
 
 export function prepareBackfillLookup(

@@ -1307,7 +1307,7 @@ export const addTagBlacklistResultSchema = z.union([
   }).readonly(),
   z.object({
     ok: z.literal(false),
-    code: z.enum(['INVALID_INPUT', 'READ_ONLY_DEGRADED']),
+    code: z.enum(['INVALID_INPUT', 'READ_ONLY_DEGRADED', 'INTERNAL_ERROR']),
     message: z.string(),
   }).readonly(),
 ]);
@@ -1327,7 +1327,7 @@ export const removeTagBlacklistResultSchema = z.union([
   }).readonly(),
   z.object({
     ok: z.literal(false),
-    code: z.enum(['INVALID_INPUT', 'READ_ONLY_DEGRADED']),
+    code: z.enum(['INVALID_INPUT', 'READ_ONLY_DEGRADED', 'INTERNAL_ERROR']),
     message: z.string(),
   }).readonly(),
 ]);
@@ -1341,7 +1341,7 @@ export const clearTagBlacklistResultSchema = z.union([
   }).readonly(),
   z.object({
     ok: z.literal(false),
-    code: z.literal('READ_ONLY_DEGRADED'),
+    code: z.enum(['READ_ONLY_DEGRADED', 'INTERNAL_ERROR']),
     message: z.string(),
   }).readonly(),
 ]);

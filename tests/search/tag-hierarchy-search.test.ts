@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { addTagParent, archiveTag, restoreTag } from '../../src/mutations/index.ts'
-import { searchMediaInDatabase } from '../../src/search/search-repository.ts'
+import { addTagParent, archiveTag, restoreTag, setTagTopGroup } from '../../src/mutations/index.ts'
+import {
+  listTagsInDatabase,
+  searchMediaInDatabase,
+  validateIsoDateBound,
+} from '../../src/search/search-repository.ts'
 import { openSeededDb } from '../mutations/helpers.ts'
 
 describe('M5-A (#125) transitive active-descendant search & 100k performance', () => {
@@ -189,5 +193,82 @@ describe('M5-A (#125) transitive active-descendant search & 100k performance', (
       res499.elapsedMs < 1000,
       `Expected < 1000ms for 100k wide-499 zero-match transitive search, got ${res499.elapsedMs}ms`,
     )
+  })
+
+  it('Issue #146 B5: validateIsoDateBound rejects non-existent calendar dates like 2025-02-30 and accepts valid leap dates', () => {
+    assert.equal(validateIsoDateBound('2024-02-29', 'dateFrom'), '2024-02-29')
+    assert.equal(validateIsoDateBound('2025-12-31', 'dateTo'), '2025-12-31')
+    assert.throws(() => validateIsoDateBound('2025-02-30', 'dateFrom'), /Invalid dateFrom/)
+    assert.throws(() => validateIsoDateBound('2025-02-29', 'dateFrom'), /Invalid dateFrom/)
+    assert.throws(() => validateIsoDateBound('2025-04-31', 'dateTo'), /Invalid dateTo/)
+  })
+
+  it('Issue #146 B2: listTagsInDatabase handles >500 descendants under cat:<id> and other via CTE fallback', async () => {
+    const s = await openSeededDb()
+    const root = s.tag('HugeCategory')
+    const outside = s.tag('OutsideOther')
+    assert.equal(setTagTopGroup(s.db, { tagId: root, expectedRevision: 1, pinned: true }).ok, true)
+
+    s.db.exec('BEGIN IMMEDIATE;')
+    const insTag = s.db.prepare(
+      `INSERT INTO tags (name, normalized_name, created_at, updated_at) VALUES (?, ?, 'now', 'now')`,
+    )
+    const insEdge = s.db.prepare(`INSERT INTO tag_parents (tag_id, parent_tag_id) VALUES (?, ?)`)
+    for (let i = 1; i <= 520; i++) {
+      const cid = Number(insTag.run(`HugeChild_${String(i).padStart(3, '0')}`, `hugechild_${String(i).padStart(3, '0')}`).lastInsertRowid)
+      insEdge.run(cid, root)
+    }
+    s.db.exec('COMMIT;')
+
+    const inCat = listTagsInDatabase(s.db, { topGroupKey: `cat:${root}`, query: 'hugechild_520', limit: 50 })
+    assert.deepEqual(inCat.tags.map((t) => t.name), ['HugeChild_520'])
+
+    const inOther = listTagsInDatabase(s.db, { topGroupKey: 'other', limit: 50 })
+    assert.deepEqual(inOther.tags.map((t) => t.id), [outside])
+  })
+
+  it('Issue #146 B2: searchMediaInDatabase and listTagsInDatabase load full tag_parents graph at most once when categories are pinned', async () => {
+    const s = await openSeededDb()
+    const root = s.tag('PinnedRoot')
+    const leaf = s.tag('LeafUnderRoot')
+    assert.equal(addTagParent(s.db, { tagId: leaf, parentTagId: root, expectedRevision: 1 }).ok, true)
+    assert.equal(setTagTopGroup(s.db, { tagId: root, expectedRevision: 1, pinned: true }).ok, true)
+
+    const [mLeaf] = s.media(1)
+    s.assoc(mLeaf!, leaf)
+
+    const origPrepare = s.db.prepare.bind(s.db)
+    let tagParentsSqls: string[] = []
+    ;(s.db as unknown as { prepare: typeof s.db.prepare }).prepare = ((sql: string) => {
+      if (/\btag_parents\b/i.test(sql)) {
+        tagParentsSqls.push(sql)
+      }
+      return origPrepare(sql)
+    }) as typeof s.db.prepare
+
+    try {
+      // Page has only leaf tag while category is pinned: hydrateMediaTagsMap must reuse activeChildrenMap (1 query total, not 2).
+      const searchRes = searchMediaInDatabase(s.db, { limit: 10 })
+      assert.equal(searchRes.items.length, 1)
+      assert.equal(searchRes.items[0]?.tags[0]?.topGroupKey, `cat:${root}`)
+      assert.equal(
+        tagParentsSqls.length,
+        1,
+        `Expected hydrateMediaTagsMap to touch tag_parents at most once, got ${tagParentsSqls.length}:\n${tagParentsSqls.join('\n---\n')}`,
+      )
+
+      // listTagsInDatabase must load full active children map at most once (reused for activeDescendantCount).
+      tagParentsSqls = []
+      const tagsRes = listTagsInDatabase(s.db, { limit: 50 })
+      const fullGraphScans = tagParentsSqls.filter((sql) => /FROM tag_parents tp\s+JOIN tags p[\s\S]*JOIN tags c/i.test(sql))
+      assert.equal(tagsRes.tags.find((t) => t.id === root)?.activeDescendantCount, 1)
+      assert.equal(
+        fullGraphScans.length,
+        1,
+        `Expected listTagsInDatabase to run full tag_parents graph load once, got ${fullGraphScans.length}`,
+      )
+    } finally {
+      ;(s.db as unknown as { prepare: typeof s.db.prepare }).prepare = origPrepare
+    }
   })
 })

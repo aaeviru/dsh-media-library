@@ -3,26 +3,14 @@ import { parsePositiveMediaId } from '../domain/normalize.ts'
 import type { MutationItemFailure, SetMediaTagsInput, SetMediaTagsResult } from '../types.ts'
 import {
   abort,
-  isPositiveInteger,
+  bumpMediaRevision,
   MAX_BATCH_MEDIA,
-  MAX_BATCH_TAGS,
   MutationAbort,
+  parseTagIds,
   runMutation,
   toMutationError,
   type RunMutationOptions,
 } from './transaction.ts'
-
-function parseTagIds(raw: unknown, what: string): number[] {
-  if (raw === undefined) return []
-  if (!Array.isArray(raw)) abort('INVALID_INPUT', `${what} must be an array`)
-  if (raw.length > MAX_BATCH_TAGS) abort('INVALID_INPUT', `${what} has more than ${MAX_BATCH_TAGS} entries`)
-  const ids: number[] = []
-  for (const id of raw) {
-    if (!isPositiveInteger(id)) abort('INVALID_INPUT', `${what} contains an invalid tag id: ${String(id)}`)
-    if (!ids.includes(id)) ids.push(id)
-  }
-  return ids
-}
 
 /**
  * `B3`: add and/or remove tags on up to `MAX_BATCH_MEDIA` media items in ONE transaction.
@@ -175,14 +163,16 @@ export function removeAutomatedMediaTags(
       let removed = 0
       let skipped = 0
       for (const mediaId of input.mediaIds) {
+        let mediaChanged = false
         for (const tagId of input.tagIds) {
           if (Number(del.run(mediaId, tagId, input.actor).changes) > 0) {
             removed++
-            env.db.prepare('UPDATE media_files SET revision = revision + 1 WHERE id = ?').run(mediaId)
+            mediaChanged = true
           } else if (present.get(mediaId, tagId)) {
             skipped++
           }
         }
+        if (mediaChanged) bumpMediaRevision(env.db, mediaId)
       }
       return {
         payload: { actor: input.actor, mediaIds: input.mediaIds, tagIds: input.tagIds, removed, skipped },

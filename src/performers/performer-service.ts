@@ -1,6 +1,7 @@
 import { normalizePerformerName } from '../domain/normalize.ts';
 export { normalizePerformerName } from '../domain/normalize.ts';
 import type { DatabaseSync } from 'node:sqlite';
+import { hasColumn, hasTable } from '../db/introspect.ts';
 import {
   abort,
   assertNotArchived,
@@ -476,15 +477,11 @@ function buildNormalTagPreview(db: DatabaseSync, rawTagsJson: string): NormalTag
 }
 
 function tableExists(db: DatabaseSync, tableName: string): boolean {
-  const row = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
-    .get(tableName);
-  return row !== undefined;
+  return hasTable(db, tableName);
 }
 
 function tableHasColumn(db: DatabaseSync, tableName: string, columnName: string): boolean {
-  const rows = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
-  return rows.some((row) => String(row.name) === columnName);
+  return hasColumn(db, tableName, columnName);
 }
 
 type PerformerRuleClassification =

@@ -151,4 +151,83 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('enforces Layer Dependency Gate: blocks upward/cycle/node:* imports across domain, db, search, and mutations (Issue #146 B6)', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lint-layers-'));
+    try {
+      for (const dir of ['domain', 'db', 'search', 'mutations', 'client']) {
+        fs.mkdirSync(path.join(tmpDir, 'src', dir), { recursive: true });
+      }
+
+      // Allowed imports: domain -> domain + type-only types.ts; db -> domain/fs-safe-ops; search -> domain/db; mutations -> domain/db.
+      // Includes ASI local `export { x }` right before `import type` and string literals mentioning imports.
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'domain', 'ok.ts'),
+        [
+          "import { helper } from './helper.ts';",
+          'export { helper }',
+          "import type { MediaRootConfig } from '../types.ts';",
+          '// import fs from "node:fs";',
+          'export const prose = "import fs from \'node:fs\'";',
+          'export type T = MediaRootConfig;',
+          'export const x = helper;',
+        ].join('\n') + '\n',
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'db', 'ok.ts'),
+        "import { x } from '../domain/ok.ts';\nexport const y = x;\n",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'search', 'ok.ts'),
+        "import { y } from '../db/ok.ts';\nexport const z = y;\n",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'mutations', 'ok.ts'),
+        "import { y } from '../db/ok.ts';\nexport const m = y;\n",
+      );
+
+      const cleanRes = runLintRules(tmpDir);
+      assert.equal(cleanRes.ok, true, `Expected clean layer fixtures to pass, got:\n${cleanRes.violations.join('\n')}`);
+
+      // Inject 9 distinct layer violations (including bare builtins, external packages, and static template dynamic imports).
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'domain', 'bad.ts'),
+        [
+          "import fs from 'node:fs';",
+          "import legacyFs from 'fs';",
+          "import { z } from 'zod';",
+          "import { y } from '../db/ok.ts';",
+          'export const dyn = () => import(`node:path`);',
+          'export const bad = [fs, legacyFs, z, y, dyn];',
+        ].join('\n') + '\n',
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'db', 'bad.ts'),
+        "import { m } from '../mutations/ok.ts';\nexport const bad = m;\n",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'search', 'bad.ts'),
+        [
+          "import { m } from '../mutations/ok.ts';",
+          "export { x } from '../client/ok.ts';",
+          'export const bad = m;',
+        ].join('\n') + '\n',
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'mutations', 'bad.ts'),
+        "import { z } from '../search/ok.ts';\nexport const bad = z;\n",
+      );
+
+      const res = runLintRules(tmpDir);
+      assert.equal(res.ok, false);
+      const layerViolations = res.violations.filter((v) => v.includes('Layer Dependency Gate'));
+      assert.equal(
+        layerViolations.length,
+        9,
+        `Expected 9 Layer Dependency Gate violations, got:\n${res.violations.join('\n')}`,
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

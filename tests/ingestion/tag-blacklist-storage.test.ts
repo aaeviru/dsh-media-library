@@ -388,4 +388,33 @@ describe('SQLite metadata_tag_blacklist storage & RPC service (#136)', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   })
+
+  it('Issue #146 B4: propagates INTERNAL_ERROR instead of masking DB failures as INVALID_INPUT or READ_ONLY_DEGRADED', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-blacklist-err-'))
+    const dbPath = path.join(tmpDir, 'library.sqlite3')
+    try {
+      const { db } = openMediaLibraryDatabase({ dbPath })
+      try {
+        await migrateDatabase(db, { dbPath })
+        // Trigger a genuine runMutation failure (foreign_keys disabled) without breaking input validation.
+        db.exec('PRAGMA foreign_keys = OFF;')
+
+        const addRes = addTagBlacklistEntries(db, ['ValidTag'])
+        assert.equal(addRes.ok, false)
+        assert.equal(addRes.code, 'INTERNAL_ERROR')
+
+        const remRes = removeTagBlacklistEntry(db, { rawName: 'ValidTag' })
+        assert.equal(remRes.ok, false)
+        assert.equal(remRes.code, 'INTERNAL_ERROR')
+
+        const clearRes = clearTagBlacklist(db)
+        assert.equal(clearRes.ok, false)
+        assert.equal(clearRes.code, 'INTERNAL_ERROR')
+      } finally {
+        db.close()
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
 })

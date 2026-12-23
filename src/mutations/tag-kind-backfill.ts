@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { expandActiveTagDescendants } from '../search/search-repository.ts'
+import { hasColumn, hasTable } from '../db/introspect.ts'
+import { expandActiveTagDescendants, VALID_TAG_KINDS } from '../db/tag-graph.ts'
 import type {
   ApplyBulkTagKindBackfillInput,
   ApplyBulkTagKindBackfillResult,
@@ -11,7 +12,6 @@ import type {
   PreviewBulkTagKindBackfillInput,
   TagKind,
 } from '../types.ts'
-import { hasTopTagGroupsTable, VALID_TAG_KINDS } from './tag-groups.ts'
 import {
   abort,
   assertNotArchived,
@@ -30,17 +30,6 @@ const BULK_TARGET_KINDS: ReadonlySet<BulkTagKindBackfillTargetKind> = new Set([
 ])
 
 const QUERY_CHUNK_SIZE = 500
-
-function hasTable(db: DatabaseSync, tableName: string): boolean {
-  return Boolean(
-    db.prepare(`SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?`).get(tableName),
-  )
-}
-
-function hasArchivedAtColumn(db: DatabaseSync): boolean {
-  const cols = db.prepare(`PRAGMA table_info("tags")`).all() as Array<{ name: string }>
-  return cols.some((c) => String(c.name) === 'archived_at')
-}
 
 interface RawCandidateTagRow {
   readonly id: number
@@ -136,7 +125,7 @@ function computeBulkTagKindBackfillPlan(
   input: PreviewBulkTagKindBackfillInput,
 ): BulkTagKindBackfillPreviewSuccess {
   const { source, targetKind, includeNonCustom } = normalizeAndValidateSourceInput(input)
-  const hasArchivedAt = hasArchivedAtColumn(db)
+  const hasArchivedAt = hasColumn(db, 'tags', 'archived_at')
 
   let parentTagId: number | null = null
   let parentTagName: string | null = null
@@ -163,7 +152,7 @@ function computeBulkTagKindBackfillPlan(
 
   const tagRows = loadTagRowsByIds(db, candidateIds, hasArchivedAt)
   const pinnedTagIds = new Set<number>()
-  if (hasTopTagGroupsTable(db)) {
+  if (hasTable(db, 'top_tag_groups')) {
     const pinnedRows = db
       .prepare('SELECT tag_id FROM top_tag_groups WHERE tag_id IS NOT NULL')
       .all() as Array<{ tag_id: number }>
@@ -284,7 +273,7 @@ function assertExpectedPriorKinds(
   targetKind: BulkTagKindBackfillTargetKind,
 ): void {
   if (expectedPriorKindById.size === 0) return
-  const hasArchivedAt = hasArchivedAtColumn(db)
+  const hasArchivedAt = hasColumn(db, 'tags', 'archived_at')
   const rows = loadTagRowsByIds(db, [...expectedPriorKindById.keys()], hasArchivedAt)
   const rowById = new Map(rows.map((r) => [Number(r.id), r]))
 
@@ -355,7 +344,7 @@ export function applyBulkTagKindBackfill(
           ? livePlan.changes.filter((c) => confirmedSet.has(c.tagId))
           : livePlan.changes
 
-        const hasTopGroups = hasTopTagGroupsTable(env.db)
+        const hasTopGroups = hasTable(env.db, 'top_tag_groups')
         const updateKindStmt = env.db.prepare('UPDATE tags SET kind = ?, is_category = 0 WHERE id = ?')
         const deleteTopGroupStmt = hasTopGroups
           ? env.db.prepare('DELETE FROM top_tag_groups WHERE tag_id = ?')
