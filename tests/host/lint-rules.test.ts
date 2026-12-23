@@ -189,13 +189,16 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
       const cleanRes = runLintRules(tmpDir);
       assert.equal(cleanRes.ok, true, `Expected clean layer fixtures to pass, got:\n${cleanRes.violations.join('\n')}`);
 
-      // Inject 6 distinct layer violations.
+      // Inject 9 distinct layer violations (including bare builtins, external packages, and static template dynamic imports).
       fs.writeFileSync(
         path.join(tmpDir, 'src', 'domain', 'bad.ts'),
         [
           "import fs from 'node:fs';",
+          "import legacyFs from 'fs';",
+          "import { z } from 'zod';",
           "import { y } from '../db/ok.ts';",
-          'export const bad = [fs, y];',
+          'export const dyn = () => import(`node:path`);',
+          'export const bad = [fs, legacyFs, z, y, dyn];',
         ].join('\n') + '\n',
       );
       fs.writeFileSync(
@@ -220,8 +223,8 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
       const layerViolations = res.violations.filter((v) => v.includes('Layer Dependency Gate'));
       assert.equal(
         layerViolations.length,
-        6,
-        `Expected 6 Layer Dependency Gate violations, got:\n${res.violations.join('\n')}`,
+        9,
+        `Expected 9 Layer Dependency Gate violations, got:\n${res.violations.join('\n')}`,
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

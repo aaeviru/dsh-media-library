@@ -379,14 +379,20 @@ function extractModuleImports(source: string): ExtractedModuleImport[] {
   const noComments = stripCommentsPreservingLines(source);
   const imports: ExtractedModuleImport[] = [];
 
-  const readStringLiteral = (startIdx: number): { readonly value: string; readonly end: number } | null => {
+  const readStringLiteral = (
+    startIdx: number,
+    allowStaticTemplate = false,
+  ): { readonly value: string; readonly end: number } | null => {
     const quote = noComments[startIdx];
-    if (quote !== "'" && quote !== '"') return null;
+    if (quote !== "'" && quote !== '"' && !(allowStaticTemplate && quote === '`')) return null;
     let j = startIdx + 1;
     while (j < noComments.length) {
       if (noComments[j] === '\\') {
         j += 2;
         continue;
+      }
+      if (quote === '`' && noComments[j] === '$' && noComments[j + 1] === '{') {
+        return null;
       }
       if (noComments[j] === quote) {
         return { value: noComments.slice(startIdx + 1, j), end: j + 1 };
@@ -441,10 +447,10 @@ function extractModuleImports(source: string): ExtractedModuleImport[] {
 
       if (!isProperty && (word === 'import' || word === 'export')) {
         let k = skipWhitespaceAndComments(noComments, i);
-        // Dynamic import('...')
+        // Dynamic import('...') or static template import(`...`)
         if (word === 'import' && noComments[k] === '(') {
           const argStart = skipWhitespaceAndComments(noComments, k + 1);
-          const lit = readStringLiteral(argStart);
+          const lit = readStringLiteral(argStart, true);
           if (lit) {
             imports.push({ specifier: lit.value, isTypeOnly: false, index: wordStart });
             i = lit.end;
@@ -679,22 +685,21 @@ export function runLintRules(repoRoot: string): LintRulesResult {
       for (const imp of extractModuleImports(content)) {
         const lineNo = lineNumberAt(content, imp.index);
         if (sourceLayer === 'domain') {
-          if (imp.specifier.startsWith('node:')) {
+          // Strict allowlist for src/domain/: ONLY same-layer relative imports or type-only src/types.ts.
+          if (!imp.specifier.startsWith('.')) {
             violations.push(
               `${relPath}:${lineNo} Layer Dependency Gate violation (Issue #146): src/domain/ must remain pure and cannot import '${imp.specifier}'`,
             );
             continue;
           }
-          if (imp.specifier.startsWith('.')) {
-            const targetRel = rel(path.resolve(path.dirname(file), imp.specifier));
-            const isSameDomain = targetRel.startsWith('src/domain/');
-            const isTypeOnlyTypes =
-              imp.isTypeOnly && (targetRel === 'src/types.ts' || targetRel === 'src/types');
-            if (!isSameDomain && !isTypeOnlyTypes) {
-              violations.push(
-                `${relPath}:${lineNo} Layer Dependency Gate violation (Issue #146): src/domain/ cannot import '${imp.specifier}' (${targetRel})`,
-              );
-            }
+          const targetRel = rel(path.resolve(path.dirname(file), imp.specifier));
+          const isSameDomain = targetRel.startsWith('src/domain/');
+          const isTypeOnlyTypes =
+            imp.isTypeOnly && (targetRel === 'src/types.ts' || targetRel === 'src/types');
+          if (!isSameDomain && !isTypeOnlyTypes) {
+            violations.push(
+              `${relPath}:${lineNo} Layer Dependency Gate violation (Issue #146): src/domain/ cannot import '${imp.specifier}' (${targetRel})`,
+            );
           }
           continue;
         }

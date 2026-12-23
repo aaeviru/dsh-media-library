@@ -226,4 +226,49 @@ describe('M5-A (#125) transitive active-descendant search & 100k performance', (
     const inOther = listTagsInDatabase(s.db, { topGroupKey: 'other', limit: 50 })
     assert.deepEqual(inOther.tags.map((t) => t.id), [outside])
   })
+
+  it('Issue #146 B2: searchMediaInDatabase and listTagsInDatabase load full tag_parents graph at most once when categories are pinned', async () => {
+    const s = await openSeededDb()
+    const root = s.tag('PinnedRoot')
+    const leaf = s.tag('LeafUnderRoot')
+    assert.equal(addTagParent(s.db, { tagId: leaf, parentTagId: root, expectedRevision: 1 }).ok, true)
+    assert.equal(setTagTopGroup(s.db, { tagId: root, expectedRevision: 1, pinned: true }).ok, true)
+
+    const [mLeaf] = s.media(1)
+    s.assoc(mLeaf!, leaf)
+
+    const origPrepare = s.db.prepare.bind(s.db)
+    let tagParentsSqls: string[] = []
+    ;(s.db as unknown as { prepare: typeof s.db.prepare }).prepare = ((sql: string) => {
+      if (/\btag_parents\b/i.test(sql)) {
+        tagParentsSqls.push(sql)
+      }
+      return origPrepare(sql)
+    }) as typeof s.db.prepare
+
+    try {
+      // Page has only leaf tag while category is pinned: hydrateMediaTagsMap must reuse activeChildrenMap (1 query total, not 2).
+      const searchRes = searchMediaInDatabase(s.db, { limit: 10 })
+      assert.equal(searchRes.items.length, 1)
+      assert.equal(searchRes.items[0]?.tags[0]?.topGroupKey, `cat:${root}`)
+      assert.equal(
+        tagParentsSqls.length,
+        1,
+        `Expected hydrateMediaTagsMap to touch tag_parents at most once, got ${tagParentsSqls.length}:\n${tagParentsSqls.join('\n---\n')}`,
+      )
+
+      // listTagsInDatabase must load full active children map at most once (reused for activeDescendantCount).
+      tagParentsSqls = []
+      const tagsRes = listTagsInDatabase(s.db, { limit: 50 })
+      const fullGraphScans = tagParentsSqls.filter((sql) => /FROM tag_parents tp\s+JOIN tags p[\s\S]*JOIN tags c/i.test(sql))
+      assert.equal(tagsRes.tags.find((t) => t.id === root)?.activeDescendantCount, 1)
+      assert.equal(
+        fullGraphScans.length,
+        1,
+        `Expected listTagsInDatabase to run full tag_parents graph load once, got ${fullGraphScans.length}`,
+      )
+    } finally {
+      ;(s.db as unknown as { prepare: typeof s.db.prepare }).prepare = origPrepare
+    }
+  })
 })

@@ -71,12 +71,17 @@ function hydrateMediaTagsMap(
   ]
   const descendantCountByTagId = new Map<number, number>()
   if (activePageTagIds.length > 0) {
-    const tagPlaceholders = activePageTagIds.map(() => '?').join(', ')
-    const hasAnyChild = db
-      .prepare(`SELECT 1 AS x FROM tag_parents WHERE parent_tag_id IN (${tagPlaceholders}) LIMIT 1`)
-      .get(...activePageTagIds)
-    if (hasAnyChild) {
-      const activeChildrenMap = topGroupCtx.activeChildrenMap ?? loadActiveChildrenMap(db, hasArchivedAt)
+    let activeChildrenMap = topGroupCtx.activeChildrenMap
+    if (!activeChildrenMap) {
+      const tagPlaceholders = activePageTagIds.map(() => '?').join(', ')
+      const hasAnyChild = db
+        .prepare(`SELECT 1 AS x FROM tag_parents WHERE parent_tag_id IN (${tagPlaceholders}) LIMIT 1`)
+        .get(...activePageTagIds)
+      if (hasAnyChild) {
+        activeChildrenMap = loadActiveChildrenMap(db, hasArchivedAt)
+      }
+    }
+    if (activeChildrenMap) {
       for (const tid of activePageTagIds) {
         const cnt = countActiveDescendants(tid, activeChildrenMap)
         if (cnt > 0) descendantCountByTagId.set(tid, cnt)
