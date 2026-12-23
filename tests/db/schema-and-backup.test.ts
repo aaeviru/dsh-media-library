@@ -8,8 +8,16 @@ import { APP_VERSION } from '../../src/version.ts'
 import {
   collectDatabaseTableCounts,
   createDatabaseBackup,
+  OWNED_DATABASE_TABLES,
   restoreDatabaseFromBackup,
 } from '../../src/db/backup.ts'
+import {
+  assertSqliteIdentifier,
+  getTableColumns,
+  hasColumn,
+  hasTable,
+  listUserTables,
+} from '../../src/db/introspect.ts'
 import {
   CURRENT_SCHEMA_VERSION,
   DEFAULT_MIGRATIONS,
@@ -421,6 +429,87 @@ describe('Local SQLite Schema, Migration Runner & Backup/Restore (Issue #3 B1, B
         { id: 1, relative_path: 'a\\b.mp4' },
         { id: 2, relative_path: 'a/b.mp4' },
       ])
+    } finally {
+      db.close()
+    }
+  })
+
+  it('Issue #146 B3: backup table counts cover 100% of migrated user tables (V1-V10) and preserve V3-V10 rows on restore', async () => {
+    const sourceDbPath = path.join(tempRoot, 'v10-full-coverage', 'library.sqlite3')
+    const backupFilePath = path.join(tempRoot, 'v10-full-coverage', 'snapshot.sqlite3')
+    const restoredDbPath = path.join(tempRoot, 'v10-full-coverage', 'restored.sqlite3')
+    const { db } = openMediaLibraryDatabase({ dbPath: sourceDbPath })
+    try {
+      await migrateDatabase(db, { dbPath: sourceDbPath })
+
+      const userTables = listUserTables(db)
+      const trackedTables = [...Object.values(OWNED_DATABASE_TABLES)].sort()
+      assert.deepEqual(
+        trackedTables,
+        userTables,
+        `OWNED_DATABASE_TABLES must match migrated user tables 1:1`,
+      )
+      assert.equal(hasTable(db, 'metadata_tag_blacklist'), true)
+      assert.equal(hasTable(db, 'nonexistent_table'), false)
+      assert.equal(hasColumn(db, 'tags', 'archived_at'), true)
+      assert.equal(getTableColumns(db, 'app_meta').has('value'), true)
+      assert.throws(() => assertSqliteIdentifier('tags; DROP TABLE tags'), /Invalid SQLite identifier/)
+
+      const countsBeforeSeed = collectDatabaseTableCounts(db)
+      assert.equal(
+        Object.keys(countsBeforeSeed).length,
+        userTables.length,
+        `collectDatabaseTableCounts tracks ${Object.keys(countsBeforeSeed).length} tables, but schema has ${userTables.length} user tables: ${userTables.join(', ')}`,
+      )
+
+      // Seed rows across V3-V10 tables and verify backup + restore preserves exact counts.
+      db.exec(`
+        INSERT INTO media_roots (id, name, canonical_unc_root, enabled, created_at)
+        VALUES ('nas-main', 'NAS', '//NAS/Media', 1, '2026-12-01T00:00:00Z');
+        INSERT INTO media_files (id, root_id, relative_path, filename, extension, status, revision)
+        VALUES (1, 'nas-main', '2026/a.mp4', 'a.mp4', '.mp4', 'indexed', 1);
+        INSERT INTO tags (id, name, normalized_name, kind, created_at, updated_at, revision)
+        VALUES (10, 'ActressA', 'actressa', 'performer', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', 1);
+        INSERT INTO mutation_log (ts, action, payload_json, result)
+        VALUES ('2026-12-01T00:00:00Z', 'tag.create', '{}', 'success');
+        INSERT INTO ingestion_manifests (
+          id, source_id, temp_path, target_root_id, target_relative_path, filename,
+          checksum_sha256, file_size, state, review_decision, created_at, updated_at
+        ) VALUES (
+          1, 'src-1', '//NAS/Media/tmp/a.mp4', 'nas-main', '2026/a.mp4', 'a.mp4',
+          'sha256', 123, 'planned', 'pending', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'
+        );
+        INSERT INTO ingestion_tasks (target_key, op, status, message, started_at)
+        VALUES ('manifest:1', 'fetch', 'succeeded', 'ok', '2026-12-01T00:00:00Z');
+        INSERT INTO performer_aliases (normalized_name, raw_alias, tag_id, policy, note, created_at, updated_at)
+        VALUES ('actressa', 'ActressA', 10, 'auto', '', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+        INSERT INTO performer_review_queue (
+          manifest_id, media_id, raw_name, normalized_name, reason, status, created_at, updated_at
+        ) VALUES (
+          1, NULL, 'UnknownActress', 'unknownactress', 'unknown', 'pending', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'
+        );
+        INSERT INTO metadata_tag_blacklist (raw_name, normalized_name, created_at)
+        VALUES ('SpamTag', 'spamtag', '2026-12-01T00:00:00Z');
+        INSERT INTO app_meta (key, value, updated_at)
+        VALUES ('k1', 'v1', '2026-12-01T00:00:00Z');
+      `)
+
+      const backupRes = await createDatabaseBackup(db, backupFilePath)
+      assert.equal(backupRes.health.ok, true)
+      const countsRecord = backupRes.counts as unknown as Record<string, number>
+      assert.equal(countsRecord.mutationLog, 1)
+      assert.equal(countsRecord.ingestionManifests, 1)
+      assert.equal(countsRecord.ingestionTasks, 1)
+      assert.equal(countsRecord.performerAliases, 1)
+      assert.equal(countsRecord.performerReviewQueue, 1)
+      assert.equal(countsRecord.topTagGroups, 2)
+      assert.equal(countsRecord.metadataTagBlacklist, 1)
+      assert.equal(countsRecord.appMeta, 1)
+
+      const restoreRes = await restoreDatabaseFromBackup(backupFilePath, restoredDbPath)
+      assert.equal(restoreRes.health.ok, true)
+      assert.equal(restoreRes.countsMatch, true)
+      assert.deepEqual(restoreRes.restoredCounts, backupRes.counts)
     } finally {
       db.close()
     }

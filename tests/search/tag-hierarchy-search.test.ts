@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { addTagParent, archiveTag, restoreTag } from '../../src/mutations/index.ts'
-import { searchMediaInDatabase } from '../../src/search/search-repository.ts'
+import { addTagParent, archiveTag, restoreTag, setTagTopGroup } from '../../src/mutations/index.ts'
+import {
+  listTagsInDatabase,
+  searchMediaInDatabase,
+  validateIsoDateBound,
+} from '../../src/search/search-repository.ts'
 import { openSeededDb } from '../mutations/helpers.ts'
 
 describe('M5-A (#125) transitive active-descendant search & 100k performance', () => {
@@ -189,5 +193,37 @@ describe('M5-A (#125) transitive active-descendant search & 100k performance', (
       res499.elapsedMs < 1000,
       `Expected < 1000ms for 100k wide-499 zero-match transitive search, got ${res499.elapsedMs}ms`,
     )
+  })
+
+  it('Issue #146 B5: validateIsoDateBound rejects non-existent calendar dates like 2025-02-30 and accepts valid leap dates', () => {
+    assert.equal(validateIsoDateBound('2024-02-29', 'dateFrom'), '2024-02-29')
+    assert.equal(validateIsoDateBound('2025-12-31', 'dateTo'), '2025-12-31')
+    assert.throws(() => validateIsoDateBound('2025-02-30', 'dateFrom'), /Invalid dateFrom/)
+    assert.throws(() => validateIsoDateBound('2025-02-29', 'dateFrom'), /Invalid dateFrom/)
+    assert.throws(() => validateIsoDateBound('2025-04-31', 'dateTo'), /Invalid dateTo/)
+  })
+
+  it('Issue #146 B2: listTagsInDatabase handles >500 descendants under cat:<id> and other via CTE fallback', async () => {
+    const s = await openSeededDb()
+    const root = s.tag('HugeCategory')
+    const outside = s.tag('OutsideOther')
+    assert.equal(setTagTopGroup(s.db, { tagId: root, expectedRevision: 1, pinned: true }).ok, true)
+
+    s.db.exec('BEGIN IMMEDIATE;')
+    const insTag = s.db.prepare(
+      `INSERT INTO tags (name, normalized_name, created_at, updated_at) VALUES (?, ?, 'now', 'now')`,
+    )
+    const insEdge = s.db.prepare(`INSERT INTO tag_parents (tag_id, parent_tag_id) VALUES (?, ?)`)
+    for (let i = 1; i <= 520; i++) {
+      const cid = Number(insTag.run(`HugeChild_${String(i).padStart(3, '0')}`, `hugechild_${String(i).padStart(3, '0')}`).lastInsertRowid)
+      insEdge.run(cid, root)
+    }
+    s.db.exec('COMMIT;')
+
+    const inCat = listTagsInDatabase(s.db, { topGroupKey: `cat:${root}`, query: 'hugechild_520', limit: 50 })
+    assert.deepEqual(inCat.tags.map((t) => t.name), ['HugeChild_520'])
+
+    const inOther = listTagsInDatabase(s.db, { topGroupKey: 'other', limit: 50 })
+    assert.deepEqual(inOther.tags.map((t) => t.id), [outside])
   })
 })

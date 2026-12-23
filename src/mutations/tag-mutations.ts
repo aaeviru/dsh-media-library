@@ -6,7 +6,6 @@ import type {
   TagMutationResult,
   TagRevisionInput,
 } from '../types.ts'
-import { hasTopTagGroupsTable } from './tag-groups.ts'
 import {
   abort,
   assertNotArchived,
@@ -16,6 +15,7 @@ import {
   normalizeLabel,
   requireTag,
   runMutation,
+  unpinTopTagGroupIfPresent,
   type RunMutationOptions,
 } from './transaction.ts'
 
@@ -140,9 +140,7 @@ export function archiveTag(db: DatabaseSync, input: TagRevisionInput, options?: 
       assertTagRevision(tag, input.expectedRevision)
       assertNotArchived(tag)
       env.db.prepare('UPDATE tags SET archived_at = ? WHERE id = ?').run(env.now, tag.id)
-      if (hasTopTagGroupsTable(env.db)) {
-        env.db.prepare('DELETE FROM top_tag_groups WHERE tag_id = ?').run(tag.id)
-      }
+      unpinTopTagGroupIfPresent(env.db, tag.id)
       const revision = bumpTagRevision(env, tag.id)
       return { payload: { tagId: tag.id, revision }, result: { tagId: tag.id, revision } }
     },
@@ -209,9 +207,7 @@ export function requestTagDeletion(
       if (tag.archived_at === null) {
         env.db.prepare('UPDATE tags SET archived_at = ? WHERE id = ?').run(env.now, tag.id)
       }
-      if (hasTopTagGroupsTable(env.db)) {
-        env.db.prepare('DELETE FROM top_tag_groups WHERE tag_id = ?').run(tag.id)
-      }
+      unpinTopTagGroupIfPresent(env.db, tag.id)
       const revision = bumpTagRevision(env, tag.id)
       return { payload: { tagId: tag.id, revision, archivedInsteadOfDeleted: true }, result: { tagId: tag.id, revision } }
     },

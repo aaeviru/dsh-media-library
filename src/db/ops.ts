@@ -11,6 +11,7 @@ import type {
   MappingReportFormat,
 } from '../types.ts'
 import { createDatabaseBackup } from './backup.ts'
+import { assertSqliteIdentifier, hasTable } from './introspect.ts'
 import { getCurrentSchemaVersion, isNetworkSharePath } from './schema.ts'
 
 export const DEFAULT_DAILY_BACKUP_RETENTION = 14
@@ -207,20 +208,16 @@ export async function createOperationalBackup(options: {
 }
 
 function safeMaxId(db: DatabaseSync, tableName: string): number {
-  const exists = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
-    .get(tableName) as { 1: number } | undefined
-  if (!exists) return 0
-  const row = db.prepare(`SELECT COALESCE(MAX(id), 0) AS maxId FROM "${tableName}"`).get() as { maxId: number }
+  if (!hasTable(db, tableName)) return 0
+  const safeName = assertSqliteIdentifier(tableName)
+  const row = db.prepare(`SELECT COALESCE(MAX(id), 0) AS maxId FROM "${safeName}"`).get() as { maxId: number }
   return Number(row.maxId)
 }
 
 function safeCount(db: DatabaseSync, tableName: string): number {
-  const exists = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
-    .get(tableName) as { 1: number } | undefined
-  if (!exists) return 0
-  const row = db.prepare(`SELECT COUNT(*) AS cnt FROM "${tableName}"`).get() as { cnt: number }
+  if (!hasTable(db, tableName)) return 0
+  const safeName = assertSqliteIdentifier(tableName)
+  const row = db.prepare(`SELECT COUNT(*) AS cnt FROM "${safeName}"`).get() as { cnt: number }
   return Number(row.cnt)
 }
 

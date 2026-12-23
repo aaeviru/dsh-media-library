@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { hasTable } from '../db/introspect.ts';
 import type {
   IngestionPhase,
   IngestionTask,
@@ -70,10 +71,7 @@ export function markInterruptedIngestionTasks(
   now: () => Date = () => new Date(),
   liveTaskIds: readonly number[] = [],
 ): number {
-  const exists = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingestion_tasks'")
-    .get();
-  if (!exists) return 0;
+  if (!hasTable(db, 'ingestion_tasks')) return 0;
   const ts = now().toISOString();
   const info = db
     .prepare(

@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { hasTable } from '../db/introspect.ts'
+import { parsePositiveMediaId } from '../domain/normalize.ts'
 import type { MutationError, MutationErrorCode, MutationItemFailure } from '../types.ts'
 
 /** Hard upper bound for one `setMediaTags` request (`B3`, user-approved). */
@@ -142,6 +144,67 @@ export function bumpTagRevision(env: MutationEnv, tagId: number): number {
   env.db.prepare('UPDATE tags SET revision = revision + 1, updated_at = ? WHERE id = ?').run(env.now, tagId)
   const row = env.db.prepare('SELECT revision FROM tags WHERE id = ?').get(tagId) as { revision: number }
   return Number(row.revision)
+}
+
+export interface MediaRow {
+  readonly id: number
+  readonly revision: number
+  readonly status: string
+}
+
+export function requireMedia(db: DatabaseSync, mediaId: unknown): MediaRow {
+  const numericId = isPositiveInteger(mediaId) ? mediaId : parsePositiveMediaId(mediaId)
+  if (numericId === null) {
+    abort('INVALID_INPUT', `Invalid media id: ${String(mediaId)}`)
+  }
+  const row = db
+    .prepare('SELECT id, revision, status FROM media_files WHERE id = ?')
+    .get(numericId) as MediaRow | undefined
+  if (!row) abort('MEDIA_NOT_FOUND', `Media #${numericId} does not exist`)
+  return {
+    id: Number(row.id),
+    revision: Number(row.revision),
+    status: String(row.status),
+  }
+}
+
+export function assertMediaRevision(media: Pick<MediaRow, 'id' | 'revision'>, expected: unknown): void {
+  if (typeof expected !== 'number' || !Number.isSafeInteger(expected)) {
+    abort('INVALID_INPUT', 'expectedRevision must be an integer')
+  }
+  if (Number(media.revision) !== expected) {
+    abort(
+      'REVISION_CONFLICT',
+      `Media #${media.id} changed (expected revision ${expected}, current ${media.revision}); reload and retry`,
+    )
+  }
+}
+
+/** Bump `media_files.revision` and return the new revision. */
+export function bumpMediaRevision(db: DatabaseSync, mediaId: number): number {
+  db.prepare('UPDATE media_files SET revision = revision + 1 WHERE id = ?').run(mediaId)
+  const row = db.prepare('SELECT revision FROM media_files WHERE id = ?').get(mediaId) as { revision: number }
+  return Number(row.revision)
+}
+
+/** Parse and deduplicate an optional list of positive tag IDs bounded by `MAX_BATCH_TAGS`. */
+export function parseTagIds(raw: unknown, what: string): number[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw)) abort('INVALID_INPUT', `${what} must be an array`)
+  if (raw.length > MAX_BATCH_TAGS) abort('INVALID_INPUT', `${what} has more than ${MAX_BATCH_TAGS} entries`)
+  const ids: number[] = []
+  for (const id of raw) {
+    if (!isPositiveInteger(id)) abort('INVALID_INPUT', `${what} contains an invalid tag id: ${String(id)}`)
+    if (!ids.includes(id)) ids.push(id)
+  }
+  return ids
+}
+
+/** Remove a tag's pinned entry from `top_tag_groups` when the v9+ table exists. */
+export function unpinTopTagGroupIfPresent(db: DatabaseSync, tagId: number): boolean {
+  if (!hasTable(db, 'top_tag_groups')) return false
+  const res = db.prepare('DELETE FROM top_tag_groups WHERE tag_id = ?').run(tagId)
+  return Number(res.changes) > 0
 }
 
 /** Trim and validate a user-supplied tag or alias label; the text stays pure data. */

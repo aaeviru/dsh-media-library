@@ -45,7 +45,17 @@ export {
   LEGACY_BLACKLIST_META_KEY,
 } from './tag-blacklist.ts'
 export { moveIndexedMediaFile, softDeleteIndexedMediaFile } from './media-file-ops.ts'
-export { MAX_BATCH_MEDIA, runMutation, MutationAbort } from './transaction.ts'
+export {
+  MAX_BATCH_MEDIA,
+  runMutation,
+  MutationAbort,
+  requireMedia,
+  assertMediaRevision,
+  bumpMediaRevision,
+  parseTagIds,
+  unpinTopTagGroupIfPresent,
+  type MediaRow,
+} from './transaction.ts'
 export {
   findActiveTagByNameOrAlias,
   resolveOrCreateCustomTag,
