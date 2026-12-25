@@ -155,7 +155,7 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
   it('enforces Layer Dependency Gate: blocks upward/cycle/node:* imports across domain, db, search, and mutations (Issue #146 B6)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lint-layers-'));
     try {
-      for (const dir of ['domain', 'db', 'tags', 'search', 'mutations', 'performers', 'client']) {
+      for (const dir of ['domain', 'db', 'tags', 'search', 'mutations', 'performers', 'runtime', 'client']) {
         fs.mkdirSync(path.join(tmpDir, 'src', dir), { recursive: true });
       }
 
@@ -184,6 +184,10 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
       fs.writeFileSync(
         path.join(tmpDir, 'src', 'search', 'ok.ts'),
         "import { y } from '../db/ok.ts';\nexport const z = y;\n",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'runtime', 'ok.ts'),
+        "import { y } from '../db/ok.ts';\nexport const rt = y;\n",
       );
       fs.writeFileSync(
         path.join(tmpDir, 'src', 'mutations', 'ok.ts'),
@@ -226,6 +230,15 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
         ].join('\n') + '\n',
       );
       fs.writeFileSync(
+        path.join(tmpDir, 'src', 'runtime', 'bad.ts'),
+        [
+          "import { m } from '../mutations/ok.ts';",
+          "import { p } from '../performers/index.ts';",
+          "import { z } from '../search/ok.ts';",
+          'export const bad = [m, p, z];',
+        ].join('\n') + '\n',
+      );
+      fs.writeFileSync(
         path.join(tmpDir, 'src', 'mutations', 'bad.ts'),
         "import { z } from '../search/ok.ts';\nexport const bad = z;\n",
       );
@@ -235,8 +248,8 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
       const layerViolations = res.violations.filter((v) => v.includes('Layer Dependency Gate'));
       assert.equal(
         layerViolations.length,
-        11,
-        `Expected 11 Layer Dependency Gate violations, got:\n${res.violations.join('\n')}`,
+        14,
+        `Expected 14 Layer Dependency Gate violations, got:\n${res.violations.join('\n')}`,
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -17,7 +17,9 @@ import {
   archiveAndBlacklistTag,
   clearTagBlacklist,
   listTagBlacklist,
+  readDegradedTagBlacklist,
   removeTagBlacklistEntry,
+  resolveEffectiveMetadataTagRules,
   syncLegacyConfigBlacklist,
 } from '../../src/mutations/tag-blacklist.ts'
 import { MediaLibrarySpikeService } from '../../src/spike-service.ts'
@@ -410,6 +412,47 @@ describe('SQLite metadata_tag_blacklist storage & RPC service (#136)', () => {
         const clearRes = clearTagBlacklist(db)
         assert.equal(clearRes.ok, false)
         assert.equal(clearRes.code, 'INTERNAL_ERROR')
+      } finally {
+        db.close()
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('Issue #150 B3: readDegradedTagBlacklist and resolveEffectiveMetadataTagRules handle pre-v10 and read-only unsynced legacy configs without writing', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-blacklist-helpers-'))
+    const dbPath = path.join(tmpDir, 'library.sqlite3')
+    try {
+      const { db } = openMediaLibraryDatabase({ dbPath })
+      try {
+        await migrateDatabase(db, { dbPath, migrations: DEFAULT_MIGRATIONS.filter((m) => m.version <= 9) })
+        const preV10 = readDegradedTagBlacklist(db, 'OldNoise, ExtraNoise')
+        assert.deepEqual(preV10.map((e) => e.normalizedName), ['oldnoise', 'extranoise'])
+        assert.ok(preV10.every((e) => e.id < 0))
+
+        await migrateDatabase(db, { dbPath })
+        addTagBlacklistEntries(db, ['DbNoise'])
+
+        // Read-only resolution merges SQLite + unsynced legacy without mutating DB tables
+        const roEntries = readDegradedTagBlacklist(db, 'DbNoise, LegacyOnly')
+        assert.deepEqual(roEntries.map((e) => e.normalizedName), ['dbnoise', 'legacyonly'])
+        const roRules = resolveEffectiveMetadataTagRules(
+          db,
+          { fc2DefaultTags: 'FC2Def', avWikiDefaultTags: '', metadataTagBlacklist: 'LegacyOnly' },
+          { readOnly: true },
+        )
+        assert.equal(roRules.blacklistNormalized.has('dbnoise'), true)
+        assert.equal(roRules.blacklistNormalized.has('legacyonly'), true)
+        assert.equal(listTagBlacklist(db).length, 1, 'readOnly resolution must not write legacy entries into SQLite')
+
+        // Writable resolution syncs legacy into SQLite
+        resolveEffectiveMetadataTagRules(
+          db,
+          { fc2DefaultTags: 'FC2Def', avWikiDefaultTags: '', metadataTagBlacklist: 'LegacyOnly' },
+          { readOnly: false },
+        )
+        assert.equal(listTagBlacklist(db).length, 2)
       } finally {
         db.close()
       }

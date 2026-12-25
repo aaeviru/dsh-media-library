@@ -1,33 +1,25 @@
 import { performance } from 'node:perf_hooks';
 import type { DatabaseSync } from 'node:sqlite';
-import { hasTable } from './db/introspect.ts';
 import {
   applyMediaBackfill, buildBackfillDraftFromMetadata,
-  createBackfillMetadataProvider, prepareBackfillLookup,
+  createBackfillMetadataProvider, extractWriterTagKinds, prepareBackfillLookup,
 } from './backfill/index.ts';
-import {
-  buildMetadataTagRules,
-  isTagBlacklisted,
-  normalizeTagRuleKey,
-  parseTagListConfig,
-  type MetadataTagRules,
-} from './domain/metadata-tag-rules.ts';
 import { parsePositiveMediaId } from './domain/normalize.ts';
-import { resolveStructuredWriterKind } from './ingestion/providers/shared.ts';
 import {
   commitIngestionManifest, defaultIngestionFileOps, ensureManifestForStagingFile,
-  fetchMetadataForManifest, listIngestionManifests, listIngestionTasks,
+  fetchMetadataForManifest, findBackfillPerformerFreezeTask, findManifestTask,
+  findPerformerAliasDeleteFreezeTask, findPerformerReviewFreezeTask, findPerformerRuleFreezeTask,
+  findTagMergeFreezeTask, listIngestionManifests, listIngestionTasks,
   reconcileIngestionManifests, reviewIngestionManifest, scanStagingDirectory,
   softDeleteStagingFile, type IngestionFileOps,
 } from './ingestion/index.ts';
 import {
-  LEGACY_BLACKLIST_META_KEY,
   addAlias, addTagBlacklistEntries, addTagParent, applyBulkTagKindBackfill, archiveAndBlacklistTag,
   archiveTag, clearTagBlacklist, createTag, listTagBlacklist, listTopTagGroups,
-  mergeTags, moveIndexedMediaFile, previewBulkTagKindBackfill, previewMerge, removeAlias,
-  removeTagBlacklistEntry, removeTagParent, renameTag, reorderTopTagGroups, restoreTag,
-  setMediaTags, setTagTopGroup, softDeleteIndexedMediaFile, syncLegacyConfigBlacklist,
-  updateTagKind,
+  mergeTags, moveIndexedMediaFile, previewBulkTagKindBackfill, previewMerge, readDegradedTagBlacklist,
+  removeAlias, removeTagBlacklistEntry, removeTagParent, renameTag, reorderTopTagGroups,
+  resolveEffectiveMetadataTagRules, restoreTag, setMediaTags, setTagTopGroup,
+  softDeleteIndexedMediaFile, syncLegacyConfigBlacklist, updateTagKind,
 } from './mutations/index.ts';
 import { normalizeLabel } from './mutations/transaction.ts';
 import {
@@ -186,7 +178,7 @@ export class MediaLibrarySpikeService {
 
   mergeTags(input: T.MergeTagsInput): Promise<T.MergeTagsResult> {
     return this.lifecycle.withWriteDb((db) => {
-      const active = this.locks.findTagMergeFreezeTask(db, input);
+      const active = findTagMergeFreezeTask(db, input);
       return active
         ? { ok: false, code: 'IN_PROGRESS' as const, message: `Task #${active.id} freezes references to these tags until it finishes.`, failures: [] }
         : mergeTags(db, input);
@@ -302,7 +294,16 @@ export class MediaLibrarySpikeService {
             status: res.ok ? 'succeeded' : 'failed',
             message: res.ok ? `Fetched from ${res.provider}: ${res.title ?? ''}` : `[${res.category}] ${res.reason}`,
           }),
-        }, () => fetchMetadataForManifest(db, manifestId, fetcher, this.now, this.resolveEffectiveMetadataTagRules(db, false)));
+        }, () => fetchMetadataForManifest(
+          db,
+          manifestId,
+          fetcher,
+          this.now,
+          resolveEffectiveMetadataTagRules(db, this.config.getRawMetadataTagRulesConfig(), {
+            readOnly: false,
+            now: this.now,
+          }),
+        ));
       }),
     );
     if (outcome.completed) await this.lifecycle.maybeTriggerDailyAutoBackup();
@@ -313,7 +314,7 @@ export class MediaLibrarySpikeService {
     return this.runStagingGuardedWrite(async (db) => {
       const manifestId = await this.resolveManifestId(db, input);
       if (!manifestId) return { ok: false as const, code: 'INVALID_INPUT' as const, message: 'Either manifestId or relativePath is required.' };
-      const active = this.locks.findManifestFreezeTask(db, manifestId);
+      const active = findManifestTask(db, manifestId);
       if (active) return { ok: false as const, code: 'IN_PROGRESS' as const, message: `Task #${active.id} freezes this Manifest until it finishes.` };
       return reviewIngestionManifest(db, { ...input, manifestId }, this.now, {
         targetSubdir: this.config.getRawIngestionTargetSubdir(),
@@ -379,146 +380,75 @@ export class MediaLibrarySpikeService {
     );
   }
 
-  private hasBlacklistTables(db: DatabaseSync): boolean {
-    return hasTable(db, 'metadata_tag_blacklist') && hasTable(db, 'app_meta');
-  }
-
-  private readUnsyncedLegacyBlacklistEntries(db: DatabaseSync, legacyRaw: string | undefined): string[] {
-    const parsed = parseTagListConfig(legacyRaw);
-    if (parsed.length === 0) return [];
-    const canonicalKeys = [...new Set(parsed.map((name) => normalizeTagRuleKey(name)).filter(Boolean))].sort();
-    if (canonicalKeys.length === 0) return [];
-    const fingerprint = canonicalKeys.join('\n');
-    try {
-      const existing = db
-        .prepare('SELECT value FROM app_meta WHERE key = ?')
-        .get(LEGACY_BLACKLIST_META_KEY) as { value: string } | undefined;
-      if (existing && existing.value === fingerprint) {
-        return [];
-      }
-    } catch {
-      return parsed;
-    }
-    return parsed;
-  }
-
-  private resolveEffectiveMetadataTagRules(db: DatabaseSync, readOnly = false): MetadataTagRules {
+  private async runBlacklistWrite<TResult>(
+    onDegraded: () => TResult,
+    fn: (db: DatabaseSync) => TResult,
+    shouldBackup: (res: TResult) => boolean,
+  ): Promise<TResult> {
+    await this.lifecycle.initialize();
+    if (this.lifecycle.isDegraded()) return onDegraded();
     const rawConfig = this.config.getRawMetadataTagRulesConfig();
-    if (!this.hasBlacklistTables(db)) {
-      return buildMetadataTagRules(rawConfig);
-    }
-    if (!readOnly) {
+    const res = await this.lifecycle.withReadDb((db) => {
       syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
-    }
-    const dbNames = listTagBlacklist(db).map((entry) => entry.rawName);
-    const unsyncedLegacy = readOnly
-      ? this.readUnsyncedLegacyBlacklistEntries(db, rawConfig.metadataTagBlacklist)
-      : [];
-    const combinedBlacklist = [...dbNames, ...unsyncedLegacy].join('\n');
-    return buildMetadataTagRules({
-      fc2DefaultTags: rawConfig.fc2DefaultTags,
-      avWikiDefaultTags: rawConfig.avWikiDefaultTags,
-      metadataTagBlacklist: combinedBlacklist,
+      return fn(db);
     });
+    if (shouldBackup(res)) await this.lifecycle.maybeTriggerDailyAutoBackup();
+    return res;
   }
 
   // --- Scraped-Tag Blacklist (SQLite single source of truth) ---
   async listTagBlacklist(): Promise<T.TagBlacklistEntry[]> {
     await this.lifecycle.initialize();
-    if (this.lifecycle.isDegraded()) {
-      return this.lifecycle.withDegradedReadOnlyDb((db) => {
-        const rawConfig = this.config.getRawMetadataTagRulesConfig();
-        if (!this.hasBlacklistTables(db)) {
-          const legacy = parseTagListConfig(rawConfig.metadataTagBlacklist);
-          return legacy.map((rawName, idx) => ({
-            id: -(idx + 1),
-            rawName,
-            normalizedName: normalizeTagRuleKey(rawName),
-            createdAt: '',
-          }));
-        }
-        const entries = listTagBlacklist(db);
-        const existingKeys = new Set(entries.map((entry) => entry.normalizedName));
-        const unsynced = this.readUnsyncedLegacyBlacklistEntries(db, rawConfig.metadataTagBlacklist);
-        const extras: T.TagBlacklistEntry[] = [];
-        for (const rawName of unsynced) {
-          const norm = normalizeTagRuleKey(rawName);
-          if (!norm || existingKeys.has(norm)) continue;
-          existingKeys.add(norm);
-          extras.push({ id: -(extras.length + 1), rawName, normalizedName: norm, createdAt: '' });
-        }
-        return [...entries, ...extras];
-      });
-    }
     const rawConfig = this.config.getRawMetadataTagRulesConfig();
+    if (this.lifecycle.isDegraded()) {
+      return this.lifecycle.withDegradedReadOnlyDb((db) =>
+        readDegradedTagBlacklist(db, rawConfig.metadataTagBlacklist),
+      );
+    }
     return this.lifecycle.withReadDb((db) => {
       syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
       return listTagBlacklist(db);
     });
   }
 
-  async addTagBlacklistEntries(input: T.AddTagBlacklistInput): Promise<T.AddTagBlacklistResult> {
-    await this.lifecycle.initialize();
-    if (this.lifecycle.isDegraded()) {
-      return { ok: false, code: 'READ_ONLY_DEGRADED', message: this.lifecycle.degradedReason() || 'Database is read-only.' };
-    }
-    const rawConfig = this.config.getRawMetadataTagRulesConfig();
-    const res = await this.lifecycle.withReadDb((db) => {
-      syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
-      return addTagBlacklistEntries(db, input?.names ?? [], { now: this.now });
-    });
-    if (res.ok && res.addedCount > 0) await this.lifecycle.maybeTriggerDailyAutoBackup();
-    return res;
+  addTagBlacklistEntries(input: T.AddTagBlacklistInput): Promise<T.AddTagBlacklistResult> {
+    return this.runBlacklistWrite(
+      () => ({ ok: false, code: 'READ_ONLY_DEGRADED', message: this.lifecycle.degradedReason() || 'Database is read-only.' }),
+      (db) => addTagBlacklistEntries(db, input?.names ?? [], { now: this.now }),
+      (res) => res.ok && res.addedCount > 0,
+    );
   }
 
-  async removeTagBlacklistEntry(input: T.RemoveTagBlacklistInput): Promise<T.RemoveTagBlacklistResult> {
-    await this.lifecycle.initialize();
-    if (this.lifecycle.isDegraded()) {
-      return { ok: false, code: 'READ_ONLY_DEGRADED', message: this.lifecycle.degradedReason() || 'Database is read-only.' };
-    }
-    const rawConfig = this.config.getRawMetadataTagRulesConfig();
-    const res = await this.lifecycle.withReadDb((db) => {
-      syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
-      return removeTagBlacklistEntry(db, input ?? {}, { now: this.now });
-    });
-    if (res.ok && res.removedCount > 0) await this.lifecycle.maybeTriggerDailyAutoBackup();
-    return res;
+  removeTagBlacklistEntry(input: T.RemoveTagBlacklistInput): Promise<T.RemoveTagBlacklistResult> {
+    return this.runBlacklistWrite(
+      () => ({ ok: false, code: 'READ_ONLY_DEGRADED', message: this.lifecycle.degradedReason() || 'Database is read-only.' }),
+      (db) => removeTagBlacklistEntry(db, input ?? {}, { now: this.now }),
+      (res) => res.ok && res.removedCount > 0,
+    );
   }
 
-  async clearTagBlacklist(): Promise<T.ClearTagBlacklistResult> {
-    await this.lifecycle.initialize();
-    if (this.lifecycle.isDegraded()) {
-      return { ok: false, code: 'READ_ONLY_DEGRADED', message: this.lifecycle.degradedReason() || 'Database is read-only.' };
-    }
-    const rawConfig = this.config.getRawMetadataTagRulesConfig();
-    const res = await this.lifecycle.withReadDb((db) => {
-      syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
-      return clearTagBlacklist(db, { now: this.now });
-    });
-    if (res.ok && res.removedCount > 0) await this.lifecycle.maybeTriggerDailyAutoBackup();
-    return res;
+  clearTagBlacklist(): Promise<T.ClearTagBlacklistResult> {
+    return this.runBlacklistWrite(
+      () => ({ ok: false, code: 'READ_ONLY_DEGRADED', message: this.lifecycle.degradedReason() || 'Database is read-only.' }),
+      (db) => clearTagBlacklist(db, { now: this.now }),
+      (res) => res.ok && res.removedCount > 0,
+    );
   }
 
-  async archiveAndBlacklistTag(input: T.ArchiveAndBlacklistTagInput): Promise<T.ArchiveAndBlacklistTagResult> {
-    await this.lifecycle.initialize();
-    if (this.lifecycle.isDegraded()) {
-      return this.lifecycle.makeDegradedMutationError();
-    }
-    const rawConfig = this.config.getRawMetadataTagRulesConfig();
-    const res = await this.lifecycle.withReadDb((db) => {
-      syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
-      return archiveAndBlacklistTag(db, input, { now: this.now });
-    });
-    if (res.ok) await this.lifecycle.maybeTriggerDailyAutoBackup();
-    return res;
+  archiveAndBlacklistTag(input: T.ArchiveAndBlacklistTagInput): Promise<T.ArchiveAndBlacklistTagResult> {
+    return this.runBlacklistWrite(
+      () => this.lifecycle.makeDegradedMutationError(),
+      (db) => archiveAndBlacklistTag(db, input, { now: this.now }),
+      (res) => res.ok,
+    );
   }
 
   // --- Performers & Tag Preview ---
   listPerformerAliases(): Promise<T.PerformerAliasRecord[]> { return this.lifecycle.withReadDb((db) => listPerformerAliases(db)); }
   listPerformerReviewQueue(input?: T.ListPerformerReviewInput): Promise<T.PerformerReviewItem[]> { return this.lifecycle.withReadDb((db) => listPerformerReviewQueue(db, input)); }
-  upsertPerformerAlias(input: T.UpsertPerformerAliasInput): Promise<T.UpsertPerformerAliasResult> { return this.runPerformerWrite((db) => this.locks.findPerformerRuleFreezeTask(db, input.rawAlias), (db) => upsertPerformerAlias(db, input, { now: this.now })); }
-  deletePerformerAlias(input: T.DeletePerformerAliasInput): Promise<T.DeletePerformerAliasResult> { return this.runPerformerWrite((db) => this.locks.findPerformerAliasDeleteFreezeTask(db, input.aliasId), (db) => deletePerformerAlias(db, input, { now: this.now })); }
-  resolvePerformerReview(input: T.ResolvePerformerReviewInput): Promise<T.ResolvePerformerReviewResult> { return this.runPerformerWrite((db) => this.locks.findPerformerReviewFreezeTask(db, input), (db) => resolvePerformerReview(db, input, { now: this.now })); }
+  upsertPerformerAlias(input: T.UpsertPerformerAliasInput): Promise<T.UpsertPerformerAliasResult> { return this.runPerformerWrite((db) => findPerformerRuleFreezeTask(db, input.rawAlias), (db) => upsertPerformerAlias(db, input, { now: this.now })); }
+  deletePerformerAlias(input: T.DeletePerformerAliasInput): Promise<T.DeletePerformerAliasResult> { return this.runPerformerWrite((db) => findPerformerAliasDeleteFreezeTask(db, input.aliasId), (db) => deletePerformerAlias(db, input, { now: this.now })); }
+  resolvePerformerReview(input: T.ResolvePerformerReviewInput): Promise<T.ResolvePerformerReviewResult> { return this.runPerformerWrite((db) => findPerformerReviewFreezeTask(db, input), (db) => resolvePerformerReview(db, input, { now: this.now })); }
   promotePerformerTagToManual(input: T.PromotePerformerTagInput): Promise<T.PromotePerformerTagResult> { return this.runPerformerWrite(null, (db) => promotePerformerTagToManual(db, input, { now: this.now })); }
 
   async previewManifestPerformers(input: T.PreviewManifestPerformersInput): Promise<T.ManifestPerformerPreview> {
@@ -556,9 +486,10 @@ export class MediaLibrarySpikeService {
     if (!prep.ready) return prep.result;
     const lookup = await createBackfillMetadataProvider(this.config.createMetadataFetcher()).lookup(prep.lookupTarget);
     let tagRules = this.config.getMetadataTagRules();
+    const rawConfig = this.config.getRawMetadataTagRulesConfig();
     const result = this.lifecycle.withReadOnlyDb(
       (db) => {
-        tagRules = this.resolveEffectiveMetadataTagRules(db, true);
+        tagRules = resolveEffectiveMetadataTagRules(db, rawConfig, { readOnly: true, now: this.now });
         return buildBackfillDraftFromMetadata(db, prep.mediaId, lookup, prep.resolvedCode, prep.media.revision, tagRules);
       },
       missing,
@@ -568,16 +499,10 @@ export class MediaLibrarySpikeService {
         const oldestKey = this.lastBackfillFetchByMediaId.keys().next().value;
         if (oldestKey !== undefined) this.lastBackfillFetchByMediaId.delete(oldestKey);
       }
-      const writerKind = resolveStructuredWriterKind(result.provider);
-      const writerTagKinds: Record<string, 'seller' | 'studio'> = {};
-      if (writerKind && result.remote.writer && !isTagBlacklisted(result.remote.writer, tagRules)) {
-        const norm = normalizeLabel(result.remote.writer);
-        if (norm) writerTagKinds[norm] = writerKind;
-      }
       this.lastBackfillFetchByMediaId.set(result.media.mediaId, {
         revision: result.media.revision,
         actresses: [...result.remote.actresses],
-        writerTagKinds,
+        writerTagKinds: extractWriterTagKinds(result.provider, result.remote.writer, tagRules),
       });
     }
     return result;
@@ -595,7 +520,7 @@ export class MediaLibrarySpikeService {
     const requiredActresses = recorded && recorded.revision === input?.expectedRevision ? recorded.actresses : undefined;
     const writerTagKinds = recorded && recorded.revision === input?.expectedRevision ? recorded.writerTagKinds : undefined;
     const res = await this.lifecycle.withReadDb((db) => {
-      const active = this.locks.findBackfillPerformerFreezeTask(db, input?.performerDecisions);
+      const active = findBackfillPerformerFreezeTask(db, input?.performerDecisions);
       return active
         ? { ok: false as const, code: 'IN_PROGRESS' as const, message: `Task #${active.id} freezes this performer input.`, failures: [] }
         : applyMediaBackfill(db, input, { now: this.now, requiredActresses, writerTagKinds });

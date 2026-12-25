@@ -1,8 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { hasTable } from '../db/introspect.ts'
 import {
+  buildMetadataTagRules,
   MAX_TAG_RULE_ENTRY_LENGTH,
   normalizeTagRuleKey,
   parseTagListConfig,
+  type MetadataTagRules,
+  type RawMetadataTagRulesConfig,
 } from '../domain/metadata-tag-rules.ts'
 import type {
   AddTagBlacklistResult,
@@ -56,6 +60,87 @@ export function listTagBlacklist(db: DatabaseSync): TagBlacklistEntry[] {
     )
     .all() as unknown as BlacklistRow[]
   return rows.map(toEntry)
+}
+
+function hasBlacklistTables(db: DatabaseSync): boolean {
+  return hasTable(db, 'metadata_tag_blacklist') && hasTable(db, 'app_meta')
+}
+
+function readUnsyncedLegacyBlacklistEntries(db: DatabaseSync, legacyRaw: string | undefined): string[] {
+  const parsed = parseTagListConfig(legacyRaw)
+  if (parsed.length === 0) return []
+  const canonicalKeys = [...new Set(parsed.map((name) => normalizeTagRuleKey(name)).filter(Boolean))].sort()
+  if (canonicalKeys.length === 0) return []
+  const fingerprint = canonicalKeys.join('\n')
+  try {
+    const existing = db
+      .prepare('SELECT value FROM app_meta WHERE key = ?')
+      .get(LEGACY_BLACKLIST_META_KEY) as { value: string } | undefined
+    if (existing && existing.value === fingerprint) {
+      return []
+    }
+  } catch {
+    return parsed
+  }
+  return parsed
+}
+
+/**
+ * Pure read-only blacklist listing for degraded or pre-v10 databases: merges committed SQLite
+ * rows (when present) with any unsynced legacy config entries using negative synthetic IDs.
+ */
+export function readDegradedTagBlacklist(
+  db: DatabaseSync,
+  legacyRaw: string | undefined,
+): TagBlacklistEntry[] {
+  if (!hasBlacklistTables(db)) {
+    const legacy = parseTagListConfig(legacyRaw)
+    return legacy.map((rawName, idx) => ({
+      id: -(idx + 1),
+      rawName,
+      normalizedName: normalizeTagRuleKey(rawName),
+      createdAt: '',
+    }))
+  }
+  const entries = listTagBlacklist(db)
+  const existingKeys = new Set(entries.map((entry) => entry.normalizedName))
+  const unsynced = readUnsyncedLegacyBlacklistEntries(db, legacyRaw)
+  const extras: TagBlacklistEntry[] = []
+  for (const rawName of unsynced) {
+    const norm = normalizeTagRuleKey(rawName)
+    if (!norm || existingKeys.has(norm)) continue
+    existingKeys.add(norm)
+    extras.push({ id: -(extras.length + 1), rawName, normalizedName: norm, createdAt: '' })
+  }
+  return [...entries, ...extras]
+}
+
+/**
+ * Resolve effective `MetadataTagRules` from SQLite `metadata_tag_blacklist` plus default tag config.
+ * When `readOnly` is false, syncs any changed legacy `metadataTagBlacklist` config into SQLite first;
+ * when `readOnly` is true, merges unsynced legacy entries in memory without writing.
+ */
+export function resolveEffectiveMetadataTagRules(
+  db: DatabaseSync,
+  rawConfig: RawMetadataTagRulesConfig,
+  options?: { readonly readOnly?: boolean | undefined; readonly now?: (() => Date) | undefined },
+): MetadataTagRules {
+  if (!hasBlacklistTables(db)) {
+    return buildMetadataTagRules(rawConfig)
+  }
+  const readOnly = Boolean(options?.readOnly)
+  if (!readOnly) {
+    syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: options?.now })
+  }
+  const dbNames = listTagBlacklist(db).map((entry) => entry.rawName)
+  const unsyncedLegacy = readOnly
+    ? readUnsyncedLegacyBlacklistEntries(db, rawConfig.metadataTagBlacklist)
+    : []
+  return buildMetadataTagRules({
+    fc2DefaultTags: rawConfig.fc2DefaultTags,
+    avWikiDefaultTags: rawConfig.avWikiDefaultTags,
+    metadataTagBlacklist: [...dbNames, ...unsyncedLegacy].join('\n'),
+  })
 }
 
 export function addTagBlacklistEntries(

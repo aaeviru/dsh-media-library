@@ -13,6 +13,7 @@ import {
   extractFc2CodeFromMedia,
   extractFc2CodeFromText,
   extractStandardCodeFromText,
+  extractWriterTagKinds,
   parseManualBackfillRoute,
   parseManualFc2Code,
   prepareBackfillLookup,
@@ -1844,6 +1845,14 @@ describe('Issue #89 B2 & B4: Host dual-route AV-WIKI backfill E2E, hot-reload, i
         assert.equal(row2.source, 'manual');
         assert.equal(row2.confidence, null);
         assert.equal(row2.created_at, now);
+
+        // Shared extractWriterTagKinds helper (Issue #150 B3)
+        assert.deepEqual(extractWriterTagKinds('FC2CMADB', ' SellerA '), { sellera: 'seller' });
+        assert.deepEqual(extractWriterTagKinds('AVWIKI', 'StudioOne'), { studioone: 'studio' });
+        assert.deepEqual(extractWriterTagKinds('FC2CMADB', 'SellerA', {
+          defaultTagsBySite: { fc2: [], avwiki: [] },
+          blacklistNormalized: new Set(['sellera']),
+        }), {});
       } finally {
         db.close();
       }

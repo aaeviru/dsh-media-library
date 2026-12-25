@@ -15,11 +15,17 @@ import { cleanMetadataText } from '../../src/ingestion/providers/shared.ts';
 import {
   findManifestTask,
   finishIngestionTask,
+  getIngestionTaskById,
   listIngestionTasks,
   markInterruptedIngestionTasks,
   startIngestionTask,
   updateIngestionPhase,
 } from '../../src/ingestion/task-queue.ts';
+import {
+  findBackfillPerformerFreezeTask,
+  findPerformerRuleFreezeTask,
+  findTagMergeFreezeTask,
+} from '../../src/ingestion/freeze-guards.ts';
 import * as ingestionFacade from '../../src/ingestion/index.ts';
 import * as metadataFetcherFacade from '../../src/ingestion/metadata-fetcher.ts';
 
@@ -133,6 +139,8 @@ describe('Extracted ingestion provider parsers and task queue modules', () => {
       const started = startIngestionTask(db, 'manifest:1', 'commit', 'committing', () => t0);
       assert.equal(started.acquired, true);
       assert.equal(findManifestTask(db, 1)?.id, started.taskId);
+      assert.equal(getIngestionTaskById(db, started.taskId, () => t0)?.op, 'commit');
+      assert.equal(getIngestionTaskById(db, 999999, () => t0), null);
 
       const blocked = startIngestionTask(db, 'reconcile', 'reconcile', 'reconciling', () => t1);
       assert.equal(blocked.acquired, false);
@@ -191,6 +199,36 @@ describe('Extracted ingestion provider parsers and task queue modules', () => {
       assert.equal(typeof metadataFetcherFacade.parseCmadbHtml, 'function');
       assert.equal(typeof metadataFetcherFacade.parsePpvdbHtml, 'function');
       assert.equal(typeof metadataFetcherFacade.parseAvWikiHtml, 'function');
+
+      // Direct unit coverage for extracted domain freeze guards (Issue #150 B1)
+      db.exec(`
+        INSERT INTO media_roots (id, name, canonical_unc_root, enabled, created_at)
+        VALUES ('nas-main', 'NAS', '//NAS/Media', 1, '2026-01-01T00:00:00Z');
+        INSERT INTO tags (id, name, normalized_name, kind, created_at, updated_at, revision)
+        VALUES
+          (10, 'TagOne', 'tagone', 'custom', 'now', 'now', 1),
+          (11, 'TagTwo', 'tagtwo', 'custom', 'now', 'now', 1);
+        INSERT INTO ingestion_manifests (
+          id, source_id, temp_path, target_root_id, target_relative_path, filename,
+          tags_json, actresses_json, checksum_sha256, file_size, state, review_decision, created_at, updated_at
+        ) VALUES (
+          42, 'src:42', '//NAS/Media/temp/a.mp4', 'nas-main', 'ingested/a.mp4', 'a.mp4',
+          '[{"tagId":10,"name":"TagOne"}]', '["Actress Freeze"]', 'sha', 10, 'moving', 'approved', 'now', 'now'
+        );
+      `);
+      const activeMove = startIngestionTask(db, 'manifest:42', 'commit', 'moving 42', () => t1);
+      assert.equal(activeMove.acquired, true);
+      assert.equal(findTagMergeFreezeTask(db, { sourceTagId: 10, targetTagId: 11, expectedSourceRevision: 1, expectedTargetRevision: 1 })?.id, activeMove.taskId);
+      assert.equal(findPerformerRuleFreezeTask(db, '  actress   freeze ')?.id, activeMove.taskId);
+      assert.equal(
+        findBackfillPerformerFreezeTask(db, [{ rawName: 'Actress Freeze', mode: 'bind_existing', tagId: 10, rememberRule: true }])?.id,
+        activeMove.taskId,
+      );
+      assert.equal(
+        findBackfillPerformerFreezeTask(db, [{ rawName: 'Actress Freeze', mode: 'skip' }]),
+        null,
+      );
+      finishIngestionTask(db, activeMove.taskId, 'succeeded', 'done', () => t1);
     } finally {
       db.close();
     }

@@ -247,6 +247,21 @@ export interface ApplyMediaBackfillOptions extends RunMutationOptions {
   readonly writerTagKinds?: Readonly<Record<string, 'seller' | 'studio'>> | undefined;
 }
 
+export function extractWriterTagKinds(
+  provider: string | null | undefined,
+  writer: string | null | undefined,
+  tagRules?: MetadataTagRules,
+): Record<string, 'seller' | 'studio'> {
+  const writerKind = resolveStructuredWriterKind(provider);
+  const trimmedWriter = typeof writer === 'string' ? writer.trim() : '';
+  const writerTagKinds: Record<string, 'seller' | 'studio'> = {};
+  if (writerKind && trimmedWriter && !isTagBlacklisted(trimmedWriter, tagRules)) {
+    const norm = normalizeLabel(trimmedWriter);
+    if (norm) writerTagKinds[norm] = writerKind;
+  }
+  return writerTagKinds;
+}
+
 export function buildBackfillDraftFromMetadata(
   db: DatabaseSync,
   mediaId: string,
@@ -326,15 +341,11 @@ export function buildBackfillDraftFromMetadata(
   const seenRawNorms = new Set<string>();
   const candidateTagPreviews: NormalTagPreviewEntry[] = [];
 
+  const writerTagKinds = extractWriterTagKinds(meta.provider, remoteWriter, tagRules);
   const writerKind = resolveStructuredWriterKind(meta.provider);
-  const writerNorm =
-    writerKind && remoteWriter && !isTagBlacklisted(remoteWriter, tagRules)
-      ? normalizeLabel(remoteWriter)
-      : '';
-  const writerTagKinds: Record<string, 'seller' | 'studio'> = {};
-  if (writerKind && writerNorm) {
-    writerTagKinds[writerNorm] = writerKind;
-  }
+  const writerNorm = writerKind && remoteWriter && !isTagBlacklisted(remoteWriter, tagRules)
+    ? normalizeLabel(remoteWriter)
+    : '';
 
   for (const entry of remotePreviews) {
     const rawNorm = normalizeLabel(entry.rawName);

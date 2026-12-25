@@ -37,6 +37,8 @@ export {
 } from './tag-kind-backfill.ts'
 export {
   listTagBlacklist,
+  readDegradedTagBlacklist,
+  resolveEffectiveMetadataTagRules,
   addTagBlacklistEntries,
   removeTagBlacklistEntry,
   clearTagBlacklist,

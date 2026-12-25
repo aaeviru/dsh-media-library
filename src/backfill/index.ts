@@ -14,6 +14,7 @@ export {
   applyMediaBackfill,
   buildBackfillDraftFromMetadata,
   createBackfillMetadataProvider,
+  extractWriterTagKinds,
   prepareBackfillLookup,
   type BackfillLookupTarget,
   type BackfillMetadataProvider,
