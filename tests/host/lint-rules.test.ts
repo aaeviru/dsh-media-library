@@ -234,8 +234,10 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
         [
           "import { m } from '../mutations/ok.ts';",
           "import { p } from '../performers/index.ts';",
+          "import { b } from '../backfill/index.ts';",
           "import { z } from '../search/ok.ts';",
-          'export const bad = [m, p, z];',
+          "import { c } from '../client/ok.ts';",
+          'export const bad = [m, p, b, z, c];',
         ].join('\n') + '\n',
       );
       fs.writeFileSync(
@@ -248,8 +250,8 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
       const layerViolations = res.violations.filter((v) => v.includes('Layer Dependency Gate'));
       assert.equal(
         layerViolations.length,
-        14,
-        `Expected 14 Layer Dependency Gate violations, got:\n${res.violations.join('\n')}`,
+        16,
+        `Expected 16 Layer Dependency Gate violations, got:\n${res.violations.join('\n')}`,
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

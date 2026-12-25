@@ -66,6 +66,10 @@ export interface SpikeServiceOptions extends Omit<MediaPathsConfigOptions, 'spik
 type CodeWriteError = { readonly ok: false; readonly code: 'READ_ONLY_DEGRADED' | 'IN_PROGRESS'; readonly message: string };
 type FileOpError = CodeWriteError | { readonly ok: false; readonly code: 'PATH_TRAVERSAL_REJECTED'; readonly message: string };
 
+const degradedBlacklistError = (reason: string) => ({
+  ok: false as const, code: 'READ_ONLY_DEGRADED' as const, message: reason,
+});
+
 const hasRawPathField = (input: unknown, fields: readonly ('uncPath' | 'tempPath')[]): boolean =>
   Boolean(input && typeof input === 'object' && fields.some((f) => (input as Record<string, unknown>)[f] !== undefined));
 
@@ -380,67 +384,41 @@ export class MediaLibrarySpikeService {
     );
   }
 
-  private async runBlacklistWrite<TResult>(
-    onDegraded: () => TResult,
+  private runBlacklistWrite<TResult>(
+    onDegraded: (reason: string) => TResult,
     fn: (db: DatabaseSync) => TResult,
     shouldBackup: (res: TResult) => boolean,
   ): Promise<TResult> {
-    await this.lifecycle.initialize();
-    if (this.lifecycle.isDegraded()) return onDegraded();
-    const rawConfig = this.config.getRawMetadataTagRulesConfig();
-    const res = await this.lifecycle.withReadDb((db) => {
-      syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
+    return this.lifecycle.withGuardedWrite({ onDegraded, shouldBackup }, (db) => {
+      syncLegacyConfigBlacklist(db, this.config.getRawMetadataTagRulesConfig().metadataTagBlacklist, { now: this.now });
       return fn(db);
     });
-    if (shouldBackup(res)) await this.lifecycle.maybeTriggerDailyAutoBackup();
-    return res;
   }
 
   // --- Scraped-Tag Blacklist (SQLite single source of truth) ---
   async listTagBlacklist(): Promise<T.TagBlacklistEntry[]> {
     await this.lifecycle.initialize();
-    const rawConfig = this.config.getRawMetadataTagRulesConfig();
+    const legacy = this.config.getRawMetadataTagRulesConfig().metadataTagBlacklist;
     if (this.lifecycle.isDegraded()) {
-      return this.lifecycle.withDegradedReadOnlyDb((db) =>
-        readDegradedTagBlacklist(db, rawConfig.metadataTagBlacklist),
-      );
+      return this.lifecycle.withDegradedReadOnlyDb((db) => readDegradedTagBlacklist(db, legacy));
     }
     return this.lifecycle.withReadDb((db) => {
-      syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: this.now });
+      syncLegacyConfigBlacklist(db, legacy, { now: this.now });
       return listTagBlacklist(db);
     });
   }
 
   addTagBlacklistEntries(input: T.AddTagBlacklistInput): Promise<T.AddTagBlacklistResult> {
-    return this.runBlacklistWrite(
-      () => ({ ok: false, code: 'READ_ONLY_DEGRADED', message: this.lifecycle.degradedReason() || 'Database is read-only.' }),
-      (db) => addTagBlacklistEntries(db, input?.names ?? [], { now: this.now }),
-      (res) => res.ok && res.addedCount > 0,
-    );
+    return this.runBlacklistWrite(degradedBlacklistError, (db) => addTagBlacklistEntries(db, input?.names ?? [], { now: this.now }), (res) => res.ok && res.addedCount > 0);
   }
-
   removeTagBlacklistEntry(input: T.RemoveTagBlacklistInput): Promise<T.RemoveTagBlacklistResult> {
-    return this.runBlacklistWrite(
-      () => ({ ok: false, code: 'READ_ONLY_DEGRADED', message: this.lifecycle.degradedReason() || 'Database is read-only.' }),
-      (db) => removeTagBlacklistEntry(db, input ?? {}, { now: this.now }),
-      (res) => res.ok && res.removedCount > 0,
-    );
+    return this.runBlacklistWrite(degradedBlacklistError, (db) => removeTagBlacklistEntry(db, input ?? {}, { now: this.now }), (res) => res.ok && res.removedCount > 0);
   }
-
   clearTagBlacklist(): Promise<T.ClearTagBlacklistResult> {
-    return this.runBlacklistWrite(
-      () => ({ ok: false, code: 'READ_ONLY_DEGRADED', message: this.lifecycle.degradedReason() || 'Database is read-only.' }),
-      (db) => clearTagBlacklist(db, { now: this.now }),
-      (res) => res.ok && res.removedCount > 0,
-    );
+    return this.runBlacklistWrite(degradedBlacklistError, (db) => clearTagBlacklist(db, { now: this.now }), (res) => res.ok && res.removedCount > 0);
   }
-
   archiveAndBlacklistTag(input: T.ArchiveAndBlacklistTagInput): Promise<T.ArchiveAndBlacklistTagResult> {
-    return this.runBlacklistWrite(
-      () => this.lifecycle.makeDegradedMutationError(),
-      (db) => archiveAndBlacklistTag(db, input, { now: this.now }),
-      (res) => res.ok,
-    );
+    return this.runBlacklistWrite(() => this.lifecycle.makeDegradedMutationError(), (db) => archiveAndBlacklistTag(db, input, { now: this.now }), (res) => res.ok);
   }
 
   // --- Performers & Tag Preview ---

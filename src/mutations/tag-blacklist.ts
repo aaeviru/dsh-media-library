@@ -66,23 +66,24 @@ function hasBlacklistTables(db: DatabaseSync): boolean {
   return hasTable(db, 'metadata_tag_blacklist') && hasTable(db, 'app_meta')
 }
 
-function readUnsyncedLegacyBlacklistEntries(db: DatabaseSync, legacyRaw: string | undefined): string[] {
+function findUnsyncedLegacyBlacklist(
+  db: DatabaseSync,
+  legacyRaw: string | null | undefined,
+): { readonly parsed: string[]; readonly fingerprint: string } | null {
   const parsed = parseTagListConfig(legacyRaw)
-  if (parsed.length === 0) return []
+  if (parsed.length === 0) return null
   const canonicalKeys = [...new Set(parsed.map((name) => normalizeTagRuleKey(name)).filter(Boolean))].sort()
-  if (canonicalKeys.length === 0) return []
+  if (canonicalKeys.length === 0) return null
   const fingerprint = canonicalKeys.join('\n')
   try {
     const existing = db
       .prepare('SELECT value FROM app_meta WHERE key = ?')
       .get(LEGACY_BLACKLIST_META_KEY) as { value: string } | undefined
-    if (existing && existing.value === fingerprint) {
-      return []
-    }
+    if (existing && existing.value === fingerprint) return null
   } catch {
-    return parsed
+    return { parsed, fingerprint }
   }
-  return parsed
+  return { parsed, fingerprint }
 }
 
 /**
@@ -93,18 +94,12 @@ export function readDegradedTagBlacklist(
   db: DatabaseSync,
   legacyRaw: string | undefined,
 ): TagBlacklistEntry[] {
-  if (!hasBlacklistTables(db)) {
-    const legacy = parseTagListConfig(legacyRaw)
-    return legacy.map((rawName, idx) => ({
-      id: -(idx + 1),
-      rawName,
-      normalizedName: normalizeTagRuleKey(rawName),
-      createdAt: '',
-    }))
-  }
-  const entries = listTagBlacklist(db)
+  const hasTables = hasBlacklistTables(db)
+  const entries = hasTables ? listTagBlacklist(db) : []
   const existingKeys = new Set(entries.map((entry) => entry.normalizedName))
-  const unsynced = readUnsyncedLegacyBlacklistEntries(db, legacyRaw)
+  const unsynced = hasTables
+    ? (findUnsyncedLegacyBlacklist(db, legacyRaw)?.parsed ?? [])
+    : parseTagListConfig(legacyRaw)
   const extras: TagBlacklistEntry[] = []
   for (const rawName of unsynced) {
     const norm = normalizeTagRuleKey(rawName)
@@ -117,28 +112,22 @@ export function readDegradedTagBlacklist(
 
 /**
  * Resolve effective `MetadataTagRules` from SQLite `metadata_tag_blacklist` plus default tag config.
- * When `readOnly` is false, syncs any changed legacy `metadataTagBlacklist` config into SQLite first;
- * when `readOnly` is true, merges unsynced legacy entries in memory without writing.
+ * When `readOnly` is false, syncs changed legacy config into SQLite first; when true, merges in memory.
  */
 export function resolveEffectiveMetadataTagRules(
   db: DatabaseSync,
   rawConfig: RawMetadataTagRulesConfig,
   options?: { readonly readOnly?: boolean | undefined; readonly now?: (() => Date) | undefined },
 ): MetadataTagRules {
-  if (!hasBlacklistTables(db)) {
-    return buildMetadataTagRules(rawConfig)
-  }
+  if (!hasBlacklistTables(db)) return buildMetadataTagRules(rawConfig)
   const readOnly = Boolean(options?.readOnly)
-  if (!readOnly) {
-    syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: options?.now })
-  }
+  if (!readOnly) syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: options?.now })
   const dbNames = listTagBlacklist(db).map((entry) => entry.rawName)
   const unsyncedLegacy = readOnly
-    ? readUnsyncedLegacyBlacklistEntries(db, rawConfig.metadataTagBlacklist)
+    ? (findUnsyncedLegacyBlacklist(db, rawConfig.metadataTagBlacklist)?.parsed ?? [])
     : []
   return buildMetadataTagRules({
-    fc2DefaultTags: rawConfig.fc2DefaultTags,
-    avWikiDefaultTags: rawConfig.avWikiDefaultTags,
+    ...rawConfig,
     metadataTagBlacklist: [...dbNames, ...unsyncedLegacy].join('\n'),
   })
 }
@@ -319,22 +308,9 @@ export function syncLegacyConfigBlacklist(
   legacyRawConfig: string | null | undefined,
   options?: RunMutationOptions,
 ): { readonly importedCount: number } {
-  const parsed = parseTagListConfig(legacyRawConfig)
-  if (parsed.length === 0) {
-    return { importedCount: 0 }
-  }
-  const canonicalKeys = [...new Set(parsed.map((name) => normalizeTagRuleKey(name)).filter(Boolean))].sort()
-  if (canonicalKeys.length === 0) {
-    return { importedCount: 0 }
-  }
-  const fingerprint = canonicalKeys.join('\n')
-
-  const existing = db
-    .prepare('SELECT value FROM app_meta WHERE key = ?')
-    .get(LEGACY_BLACKLIST_META_KEY) as { value: string } | undefined
-  if (existing && existing.value === fingerprint) {
-    return { importedCount: 0 }
-  }
+  const pending = findUnsyncedLegacyBlacklist(db, legacyRawConfig)
+  if (!pending) return { importedCount: 0 }
+  const { parsed, fingerprint } = pending
 
   const outcome = runMutation(
     db,

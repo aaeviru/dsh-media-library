@@ -253,13 +253,10 @@ export function extractWriterTagKinds(
   tagRules?: MetadataTagRules,
 ): Record<string, 'seller' | 'studio'> {
   const writerKind = resolveStructuredWriterKind(provider);
-  const trimmedWriter = typeof writer === 'string' ? writer.trim() : '';
-  const writerTagKinds: Record<string, 'seller' | 'studio'> = {};
-  if (writerKind && trimmedWriter && !isTagBlacklisted(trimmedWriter, tagRules)) {
-    const norm = normalizeLabel(trimmedWriter);
-    if (norm) writerTagKinds[norm] = writerKind;
-  }
-  return writerTagKinds;
+  const trimmed = typeof writer === 'string' ? writer.trim() : '';
+  if (!writerKind || !trimmed || isTagBlacklisted(trimmed, tagRules)) return {};
+  const norm = normalizeLabel(trimmed);
+  return norm ? { [norm]: writerKind } : {};
 }
 
 export function buildBackfillDraftFromMetadata(
@@ -342,10 +339,6 @@ export function buildBackfillDraftFromMetadata(
   const candidateTagPreviews: NormalTagPreviewEntry[] = [];
 
   const writerTagKinds = extractWriterTagKinds(meta.provider, remoteWriter, tagRules);
-  const writerKind = resolveStructuredWriterKind(meta.provider);
-  const writerNorm = writerKind && remoteWriter && !isTagBlacklisted(remoteWriter, tagRules)
-    ? normalizeLabel(remoteWriter)
-    : '';
 
   for (const entry of remotePreviews) {
     const rawNorm = normalizeLabel(entry.rawName);
@@ -360,11 +353,8 @@ export function buildBackfillDraftFromMetadata(
       seenMatchedTagIds.add(entry.matchedTagId);
     }
     seenRawNorms.add(rawNorm);
-    const enrichedEntry: NormalTagPreviewEntry =
-      entry.matchedVia === 'new' && writerKind && rawNorm === writerNorm
-        ? { ...entry, kind: writerKind }
-        : entry;
-    candidateTagPreviews.push(enrichedEntry);
+    const writerKind = entry.matchedVia === 'new' ? writerTagKinds[rawNorm] : undefined;
+    candidateTagPreviews.push(writerKind ? { ...entry, kind: writerKind } : entry);
   }
 
   for (const entry of defaultPreviews) {
