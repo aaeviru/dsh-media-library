@@ -1799,6 +1799,10 @@ describe('Issue #89 B2 & B4: Host dual-route AV-WIKI backfill E2E, hot-reload, i
            VALUES (?, ?, 'performer-rule', 1.0, ?)`,
         ).run(mediaIds.fc2PrePopulated, p2Id, now);
 
+        const beforeRow1 = db
+          .prepare('SELECT created_at FROM media_tags WHERE media_id = ? AND tag_id = ?')
+          .get(mediaIds.fc2PrePopulated, tagIds.existingPerformerRule) as { created_at: string };
+
         const res = applyMediaBackfill(db, {
           mediaId: String(mediaIds.fc2PrePopulated),
           expectedRevision: 1,
@@ -1817,24 +1821,29 @@ describe('Issue #89 B2 & B4: Host dual-route AV-WIKI backfill E2E, hot-reload, i
         });
         assert.equal(res.ok, true);
         if (!res.ok) return;
+        assert.equal(res.revision, 2);
 
         const row1 = db
-          .prepare('SELECT source, confidence FROM media_tags WHERE media_id = ? AND tag_id = ?')
+          .prepare('SELECT source, confidence, created_at FROM media_tags WHERE media_id = ? AND tag_id = ?')
           .get(mediaIds.fc2PrePopulated, tagIds.existingPerformerRule) as {
           source: string;
           confidence: number | null;
+          created_at: string;
         };
         assert.equal(row1.source, 'manual');
         assert.equal(row1.confidence, null);
+        assert.equal(row1.created_at, beforeRow1.created_at);
 
         const row2 = db
-          .prepare('SELECT source, confidence FROM media_tags WHERE media_id = ? AND tag_id = ?')
+          .prepare('SELECT source, confidence, created_at FROM media_tags WHERE media_id = ? AND tag_id = ?')
           .get(mediaIds.fc2PrePopulated, p2Id) as {
           source: string;
           confidence: number | null;
+          created_at: string;
         };
         assert.equal(row2.source, 'manual');
         assert.equal(row2.confidence, null);
+        assert.equal(row2.created_at, now);
       } finally {
         db.close();
       }

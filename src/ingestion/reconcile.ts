@@ -93,11 +93,11 @@ export async function reconcileIngestionManifests(
           indexedButMissingMarked += 1;
           continue;
         }
-        const validatedPaths = validateManifestPaths(m, options.stagingDir, true);
+        const validatedPaths = validateManifestPaths(m, options.stagingDir);
         if (!destInspect.present || destInspect.fileSize !== m.fileSize) {
           throw new Error('Destination missing or size mismatched; recovery remains unresolved.');
         }
-        const srcInspect = await inspectContainedFile(validatedPaths.stagingDir!, m.tempPath, fileOps, false);
+        const srcInspect = await inspectContainedFile(validatedPaths.stagingDir, m.tempPath, fileOps, false);
         if (!srcInspect.ok) {
           throw new Error(`${srcInspect.code}: ${srcInspect.message}`);
         }
@@ -115,7 +115,7 @@ export async function reconcileIngestionManifests(
         }
         if (sourceExists) {
           options.onPhase?.('cleanup');
-          validateManifestPaths(m, options.stagingDir, true);
+          validateManifestPaths(m, options.stagingDir);
           await fileOps.removeFile(m.tempPath);
           db.prepare('UPDATE ingestion_manifests SET last_error = NULL, updated_at = ? WHERE id = ?').run(
             nowFn().toISOString(),

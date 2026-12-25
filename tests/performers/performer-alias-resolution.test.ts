@@ -623,6 +623,37 @@ describe('Performer Alias Resolution & Human Review Queue (Issue #8 B1..B7)', ()
           ).c,
         );
         assert.equal(queueCount, 0, 'failed resolvePerformerReview must not leave an uncommitted/orphan queue row');
+
+        // Existing queue row: a failed resolution via (manifestId + rawName) must also roll back raw_name & updated_at.
+        const origTs = '2026-12-01T00:00:00.000Z';
+        db.prepare(
+          `INSERT INTO performer_review_queue
+             (manifest_id, media_id, raw_name, normalized_name, reason, candidate_tag_ids_json, status, created_at, updated_at)
+           VALUES (?, NULL, 'ExistingName', 'existingname', 'unknown', '[]', 'pending', ?, ?)`,
+        ).run(manifest.id, origTs, origTs);
+
+        const failedUpdate = resolvePerformerReview(
+          db,
+          {
+            manifestId: manifest.id,
+            rawName: 'EXISTINGNAME',
+            mode: 'bind_existing',
+            tagId: archivedTag.tagId,
+          },
+          { now: () => new Date('2026-12-02T00:00:00.000Z') },
+        );
+        assert.equal(failedUpdate.ok, false);
+        assert.equal(failedUpdate.code, 'TAG_ARCHIVED');
+
+        const afterRow = db
+          .prepare(
+            `SELECT raw_name, status, updated_at FROM performer_review_queue
+             WHERE manifest_id = ? AND normalized_name = 'existingname'`,
+          )
+          .get(manifest.id) as { raw_name: string; status: string; updated_at: string };
+        assert.equal(afterRow.raw_name, 'ExistingName');
+        assert.equal(afterRow.status, 'pending');
+        assert.equal(afterRow.updated_at, origTs);
       } finally {
         db.close();
       }

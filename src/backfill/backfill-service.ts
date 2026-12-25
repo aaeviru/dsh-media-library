@@ -20,6 +20,7 @@ import {
   abort,
   assertMediaRevision,
   assertNotArchived,
+  bumpMediaRevision,
   cleanLabel,
   isPositiveInteger,
   MAX_BATCH_TAGS,
@@ -778,7 +779,7 @@ export function applyMediaBackfill(
         const ins = insertManualTagStmt.run(numericMediaId, resolved.tagId, env.now);
         if (Number(ins.changes) > 0) addedTagIds.push(resolved.tagId);
       }
-      const setClauses: string[] = ['revision = revision + 1'];
+      const setClauses: string[] = [];
       const setParams: Array<string | number | null> = [];
       const updatedFields: Record<string, { readonly from: string | null; readonly to: string | null }> = {};
 
@@ -812,14 +813,13 @@ export function applyMediaBackfill(
         }
       }
 
-      env.db
-        .prepare(`UPDATE media_files SET ${setClauses.join(', ')} WHERE id = ?`)
-        .run(...setParams, numericMediaId);
+      if (setClauses.length > 0) {
+        env.db
+          .prepare(`UPDATE media_files SET ${setClauses.join(', ')} WHERE id = ?`)
+          .run(...setParams, numericMediaId);
+      }
 
-      const updatedRevRow = env.db
-        .prepare('SELECT revision FROM media_files WHERE id = ?')
-        .get(numericMediaId) as { revision: number };
-      const revision = Number(updatedRevRow.revision);
+      const revision = bumpMediaRevision(env.db, numericMediaId);
 
       return {
         payload: {

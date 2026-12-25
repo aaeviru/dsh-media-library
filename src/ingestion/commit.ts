@@ -34,31 +34,27 @@ import {
 
 export function validateManifestPaths(
   manifest: IngestionManifest,
-  stagingDir?: string,
-  requireStagingDir = false,
-): { readonly stagingDir: string | null } {
+  stagingDir: string | undefined,
+): { readonly stagingDir: string } {
   const normTemp = normalizeAbsolutePath(manifest.tempPath);
-  let resolvedStagingDir: string | null = null;
-  if (requireStagingDir || stagingDir !== undefined) {
-    const cleanStaging = stagingDir?.trim() ?? '';
-    const normStaging = cleanStaging ? normalizeAbsolutePath(cleanStaging) : null;
-    if (!normStaging || !normStaging.ok || !normStaging.path) {
-      throw new Error(
-        'PATH_TRAVERSAL_REJECTED: Host staging directory is not configured; refusing file operation. Configure stagingDir and rescan.',
-      );
-    }
-    resolvedStagingDir = normStaging.path;
-    const stagingPrefix = normStaging.path.endsWith('/') ? normStaging.path : `${normStaging.path}/`;
-    if (
-      !normTemp.ok ||
-      !normTemp.path.startsWith(stagingPrefix) ||
-      normTemp.path.length <= stagingPrefix.length ||
-      !VIDEO_EXTENSIONS.has(path.posix.extname(normTemp.path).toLowerCase())
-    ) {
-      throw new Error(
-        'PATH_TRAVERSAL_REJECTED: source must be a video inside the Host staging directory. Re-scan staging or update stagingDir before retrying.',
-      );
-    }
+  const cleanStaging = stagingDir?.trim() ?? '';
+  const normStaging = cleanStaging ? normalizeAbsolutePath(cleanStaging) : null;
+  if (!normStaging || !normStaging.ok || !normStaging.path) {
+    throw new Error(
+      'PATH_TRAVERSAL_REJECTED: Host staging directory is not configured; refusing file operation. Configure stagingDir and rescan.',
+    );
+  }
+  const resolvedStagingDir = normStaging.path;
+  const stagingPrefix = normStaging.path.endsWith('/') ? normStaging.path : `${normStaging.path}/`;
+  if (
+    !normTemp.ok ||
+    !normTemp.path.startsWith(stagingPrefix) ||
+    normTemp.path.length <= stagingPrefix.length ||
+    !VIDEO_EXTENSIONS.has(path.posix.extname(normTemp.path).toLowerCase())
+  ) {
+    throw new Error(
+      'PATH_TRAVERSAL_REJECTED: source must be a video inside the Host staging directory. Re-scan staging or update stagingDir before retrying.',
+    );
   }
   const normTarget = normalizeRelativePath(manifest.targetRelativePath);
   if (
@@ -353,8 +349,8 @@ export async function commitIngestionManifest(
   const destPath = resolvedDestPath;
   let usedCopyFallback = false;
   try {
-    const validatedPaths = validateManifestPaths(manifest, options.stagingDir, true);
-    const validatedStagingDir = validatedPaths.stagingDir!;
+    const validatedPaths = validateManifestPaths(manifest, options.stagingDir);
+    const validatedStagingDir = validatedPaths.stagingDir;
     options.onPhase?.('validation');
     const destInspect = await inspectContainedFile(canonicalRoot, destPath, fileOps, true);
     if (!destInspect.ok) {
@@ -476,7 +472,7 @@ export async function commitIngestionManifest(
   if (usedCopyFallback) {
     options.onPhase?.('cleanup');
     try {
-      validateManifestPaths(manifest, options.stagingDir, true);
+      validateManifestPaths(manifest, options.stagingDir);
       if (await fileOps.exists(manifest.tempPath)) await fileOps.removeFile(manifest.tempPath);
     } catch (rmErr) {
       warning = `copied-not-deleted: indexed media #${mediaId}, but failed to remove temp file (${rmErr instanceof Error ? rmErr.message : String(rmErr)})`;
