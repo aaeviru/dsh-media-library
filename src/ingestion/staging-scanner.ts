@@ -18,7 +18,7 @@ import type {
   StagingFileItem,
 } from '../types.ts';
 import {
-  formatAutoDateSubdir,
+  computeIngestionTargetPath,
   getIngestionManifestById,
   listFrozenIngestionManifests,
   listIngestionManifests,
@@ -77,9 +77,13 @@ async function walkStagingVideosAsync(
       if (!VIDEO_EXTENSIONS.has(ext)) continue;
       const stat = await fsp.stat(path.toNamespacedPath(fullPath));
       const inferredDate = extractIsoDate(entry.name);
-      const targetRelRes = autoDateSubdir
-        ? joinRelativePath(targetSubdir, formatAutoDateSubdir(inferredDate, nowDate), entry.name)
-        : joinRelativePath(targetSubdir, entry.name);
+      const targetRelRes = computeIngestionTargetPath({
+        targetSubdir,
+        autoDateSubdir,
+        mediaDate: inferredDate,
+        filename: entry.name,
+        now: nowDate,
+      });
       if (!targetRelRes.ok) continue;
       const fc2 = parseFc2Code(path.posix.basename(entry.name, ext));
       const cat = fc2?.code ?? extractCatalogNumber(entry.name);
@@ -309,9 +313,13 @@ export async function scanStagingDirectory(
         const pathFrozen = existing.state === 'moving' || existing.state === 'failed';
         let effectiveTargetRel = existing.targetRelativePath;
         if (!pathFrozen) {
-          const targetRelRes = autoDateSubdir
-            ? joinRelativePath(cleanSubdir, formatAutoDateSubdir(existing.mediaDate ?? extractIsoDate(f.filename), nowDate), f.filename)
-            : joinRelativePath(cleanSubdir, f.filename);
+          const targetRelRes = computeIngestionTargetPath({
+            targetSubdir: cleanSubdir,
+            autoDateSubdir,
+            mediaDate: existing.mediaDate ?? extractIsoDate(f.filename),
+            filename: f.filename,
+            now: nowDate,
+          });
           if (targetRelRes.ok) {
             effectiveTargetRel = targetRelRes.path;
           }

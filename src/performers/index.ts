@@ -1,13 +1,15 @@
 export {
   deletePerformerAlias,
-  evaluateManifestPerformers,
   evaluatePerformerNamesReadOnly,
-  getPerformerReviewItemById,
   listPerformerAliases,
-  listPerformerReviewQueue,
   normalizePerformerName,
-  previewTagNames,
+  upsertPerformerAlias,
+} from './aliases.ts';
+export {
+  evaluateManifestPerformers,
+  getPerformerReviewItemById,
+  listPerformerReviewQueue,
   promotePerformerTagToManual,
   resolvePerformerReview,
-  upsertPerformerAlias,
-} from './performer-service.ts';
+} from './review.ts';
+export { previewTagNames } from '../tags/tag-preview.ts';

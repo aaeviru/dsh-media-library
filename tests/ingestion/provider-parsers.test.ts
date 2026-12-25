@@ -20,7 +20,7 @@ import {
   startIngestionTask,
   updateIngestionPhase,
 } from '../../src/ingestion/task-queue.ts';
-import * as ingestionServiceFacade from '../../src/ingestion/ingestion-service.ts';
+import * as ingestionFacade from '../../src/ingestion/index.ts';
 import * as metadataFetcherFacade from '../../src/ingestion/metadata-fetcher.ts';
 
 describe('Extracted ingestion provider parsers and task queue modules', () => {
@@ -152,11 +152,41 @@ describe('Extracted ingestion provider parsers and task queue modules', () => {
       finishIngestionTask(db, second.taskId, 'succeeded', 'done', () => t1);
       assert.equal(listIngestionTasks(db, 10, () => t1).find((t) => t.id === second.taskId)?.status, 'succeeded');
 
-      // Backward-compatibility smoke check on slim facade exports
-      assert.equal(typeof ingestionServiceFacade.findManifestTask, 'function');
-      assert.equal(typeof ingestionServiceFacade.commitIngestionManifest, 'function');
-      assert.equal(typeof ingestionServiceFacade.scanStagingDirectory, 'function');
-      assert.equal(typeof ingestionServiceFacade.softDeleteStagingFile, 'function');
+      // Verify ingestion barrel exports and unified computeIngestionTargetPath (Issue #148 B4)
+      assert.equal(typeof ingestionFacade.findManifestTask, 'function');
+      assert.equal(typeof ingestionFacade.commitIngestionManifest, 'function');
+      assert.equal(typeof ingestionFacade.reconcileIngestionManifests, 'function');
+      assert.equal(typeof ingestionFacade.scanStagingDirectory, 'function');
+      assert.equal(typeof ingestionFacade.softDeleteStagingFile, 'function');
+      assert.equal(typeof ingestionFacade.computeIngestionTargetPath, 'function');
+
+      const withDate = ingestionFacade.computeIngestionTargetPath({
+        targetSubdir: ' ingested ',
+        autoDateSubdir: true,
+        mediaDate: '2025-04-01',
+        filename: 'FC2-PPV-1234567.mp4',
+        now: t0,
+      });
+      assert.deepEqual(withDate, { ok: true, path: 'ingested/2025/04/FC2-PPV-1234567.mp4' });
+
+      const noDateSubdir = ingestionFacade.computeIngestionTargetPath({
+        targetSubdir: 'ingested',
+        autoDateSubdir: false,
+        mediaDate: '2025-04-01',
+        filename: 'FC2-PPV-1234567.mp4',
+        now: t0,
+      });
+      assert.deepEqual(noDateSubdir, { ok: true, path: 'ingested/FC2-PPV-1234567.mp4' });
+
+      const traversalRejected = ingestionFacade.computeIngestionTargetPath({
+        targetSubdir: '../escape',
+        autoDateSubdir: true,
+        mediaDate: null,
+        filename: 'a.mp4',
+        now: t0,
+      });
+      assert.equal(traversalRejected.ok, false);
+
       assert.equal(typeof metadataFetcherFacade.MetadataFetcher, 'function');
       assert.equal(typeof metadataFetcherFacade.parseCmadbHtml, 'function');
       assert.equal(typeof metadataFetcherFacade.parsePpvdbHtml, 'function');

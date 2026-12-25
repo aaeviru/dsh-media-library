@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { VALID_TAG_KINDS } from '../db/tag-graph.ts'
 import type { PerformerAliasPolicy, TagKind } from '../types.ts'
-import { VALID_TAG_KINDS } from './tag-groups.ts'
 import { abort, cleanLabel, normalizeLabel, type MutationEnv } from './transaction.ts'
 
 export interface ActiveTagMatch {
@@ -217,4 +217,34 @@ export function upsertPerformerAliasRow(env: MutationEnv, params: UpsertPerforme
           ) as { id: number })
 
   return Number(row.id)
+}
+
+/**
+ * Attach a human-confirmed performer tag (`Issue #8 B4` Option B) inside an active mutation transaction:
+ * - Inserts `(media_id, tag_id, 'manual', NULL, now)` if not yet linked.
+ * - Promotes any existing non-`manual` association (e.g. `performer-rule`, `ingestion`) to
+ *   `source = 'manual', confidence = NULL` while preserving `created_at`.
+ */
+export function attachHumanConfirmedPerformerTag(
+  env: MutationEnv,
+  mediaId: number,
+  tagId: number,
+): { readonly added: boolean; readonly promoted: boolean } {
+  const ins = env.db
+    .prepare(
+      `INSERT OR IGNORE INTO media_tags (media_id, tag_id, source, confidence, created_at)
+       VALUES (?, ?, 'manual', NULL, ?)`,
+    )
+    .run(mediaId, tagId, env.now)
+  if (Number(ins.changes) > 0) {
+    return { added: true, promoted: false }
+  }
+  const upd = env.db
+    .prepare(
+      `UPDATE media_tags
+       SET source = 'manual', confidence = NULL
+       WHERE media_id = ? AND tag_id = ? AND (source <> 'manual' OR confidence IS NOT NULL)`,
+    )
+    .run(mediaId, tagId)
+  return { added: false, promoted: Number(upd.changes) > 0 }
 }

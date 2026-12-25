@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { hasTable } from '../db/introspect.ts';
+import { VALID_TAG_KINDS } from '../db/tag-graph.ts';
 import {
   extractBackfillRouteFromMedia,
   parseIsoYearMonth,
@@ -15,25 +16,29 @@ import {
 import { normalizePerformerName, parsePositiveMediaId } from '../domain/normalize.ts';
 import type { MetadataFetcher, ProviderLookupResult } from '../ingestion/metadata-fetcher.ts';
 import { resolveStructuredWriterKind } from '../ingestion/providers/shared.ts';
-import { VALID_TAG_KINDS } from '../mutations/tag-groups.ts';
 import {
   abort,
+  assertMediaRevision,
   assertNotArchived,
+  bumpMediaRevision,
   cleanLabel,
   isPositiveInteger,
   MAX_BATCH_TAGS,
   normalizeLabel,
+  parseTagIds,
   requireTag,
   runMutation,
   type RunMutationOptions,
 } from '../mutations/transaction.ts';
 import {
+  attachHumanConfirmedPerformerTag,
   resolveOrCreateCustomTag,
   resolveOrCreatePerformerTag,
   upsertPerformerAliasRow,
 } from '../mutations/tag-write-helpers.ts';
-import { evaluatePerformerNamesReadOnly, previewTagNames } from '../performers/index.ts';
+import { evaluatePerformerNamesReadOnly } from '../performers/index.ts';
 import { getMediaDetailInDatabase } from '../search/search-repository.ts';
+import { previewTagNames } from '../tags/tag-preview.ts';
 import type {
   ApplyMediaBackfillInput,
   ApplyMediaBackfillResult,
@@ -397,22 +402,6 @@ function normalizeOptionalField(value: string | null): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function parseAddTagIds(raw: unknown): number[] {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw)) abort('INVALID_INPUT', 'addTagIds must be an array.');
-  if (raw.length > MAX_BATCH_TAGS) {
-    abort('INVALID_INPUT', `addTagIds has more than ${MAX_BATCH_TAGS} entries.`);
-  }
-  const ids: number[] = [];
-  for (const id of raw) {
-    if (!isPositiveInteger(id)) {
-      abort('INVALID_INPUT', `addTagIds contains an invalid tag id: ${String(id)}`);
-    }
-    if (!ids.includes(id)) ids.push(id);
-  }
-  return ids;
-}
-
 function parseAddTagNames(raw: unknown): string[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) abort('INVALID_INPUT', 'addTagNames must be an array.');
@@ -576,12 +565,7 @@ export function applyMediaBackfill(
       if (!mediaRow) {
         abort('MEDIA_NOT_FOUND', `Media #${numericMediaId} does not exist.`);
       }
-      if (Number(mediaRow.revision) !== input.expectedRevision) {
-        abort(
-          'REVISION_CONFLICT',
-          `Media #${numericMediaId} changed (expected revision ${input.expectedRevision}, current ${mediaRow.revision}); reload and retry.`,
-        );
-      }
+      assertMediaRevision(mediaRow, input.expectedRevision);
 
       if (input.title !== undefined && input.title !== null && typeof input.title !== 'string') {
         abort('INVALID_INPUT', 'title must be a string or null.');
@@ -603,7 +587,7 @@ export function applyMediaBackfill(
         }
       }
 
-      const addTagIds = parseAddTagIds(input.addTagIds);
+      const addTagIds = parseTagIds(input.addTagIds, 'addTagIds');
       const addTagNames = parseAddTagNames(input.addTagNames);
       const tagKindByNorm = new Map<string, TagKind>();
       const recordedPreview = getDbBackfillPreview(env.db, String(numericMediaId));
@@ -729,8 +713,8 @@ export function applyMediaBackfill(
             });
             rememberedAliases += 1;
           }
-          const ins = insertManualTagStmt.run(numericMediaId, tag.id, env.now);
-          if (Number(ins.changes) > 0) addedTagIds.push(tag.id);
+          const linkRes = attachHumanConfirmedPerformerTag(env, numericMediaId, tag.id);
+          if (linkRes.added) addedTagIds.push(tag.id);
           auditPerformerDecisions.push({
             rawName: entry.rawName,
             normalizedName: entry.normalizedName,
@@ -765,8 +749,8 @@ export function applyMediaBackfill(
           rememberedAliases += 1;
         }
 
-        const ins = insertManualTagStmt.run(numericMediaId, resolvedTagId, env.now);
-        if (Number(ins.changes) > 0) addedTagIds.push(resolvedTagId);
+        const linkRes = attachHumanConfirmedPerformerTag(env, numericMediaId, resolvedTagId);
+        if (linkRes.added) addedTagIds.push(resolvedTagId);
         auditPerformerDecisions.push({
           rawName: entry.rawName,
           normalizedName: entry.normalizedName,
@@ -795,7 +779,7 @@ export function applyMediaBackfill(
         const ins = insertManualTagStmt.run(numericMediaId, resolved.tagId, env.now);
         if (Number(ins.changes) > 0) addedTagIds.push(resolved.tagId);
       }
-      const setClauses: string[] = ['revision = revision + 1'];
+      const setClauses: string[] = [];
       const setParams: Array<string | number | null> = [];
       const updatedFields: Record<string, { readonly from: string | null; readonly to: string | null }> = {};
 
@@ -829,14 +813,13 @@ export function applyMediaBackfill(
         }
       }
 
-      env.db
-        .prepare(`UPDATE media_files SET ${setClauses.join(', ')} WHERE id = ?`)
-        .run(...setParams, numericMediaId);
+      if (setClauses.length > 0) {
+        env.db
+          .prepare(`UPDATE media_files SET ${setClauses.join(', ')} WHERE id = ?`)
+          .run(...setParams, numericMediaId);
+      }
 
-      const updatedRevRow = env.db
-        .prepare('SELECT revision FROM media_files WHERE id = ?')
-        .get(numericMediaId) as { revision: number };
-      const revision = Number(updatedRevRow.revision);
+      const revision = bumpMediaRevision(env.db, numericMediaId);
 
       return {
         payload: {

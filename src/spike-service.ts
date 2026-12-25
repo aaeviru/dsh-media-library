@@ -32,9 +32,10 @@ import {
 import { normalizeLabel } from './mutations/transaction.ts';
 import {
   deletePerformerAlias, evaluateManifestPerformers, listPerformerAliases,
-  listPerformerReviewQueue, previewTagNames, promotePerformerTagToManual,
+  listPerformerReviewQueue, promotePerformerTagToManual,
   resolvePerformerReview, upsertPerformerAlias,
 } from './performers/index.ts';
+import { previewTagNames } from './tags/tag-preview.ts';
 import {
   DatabaseLifecycle, probeNodeSqliteBuiltIn, resolveLocalDataDir, resolveRuntimePaths,
 } from './runtime/database-lifecycle.ts';
