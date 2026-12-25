@@ -5,7 +5,6 @@ import {
   revealNativePath,
 } from '@deepseek-ai/dsh-native-command';
 import { hasTable } from '../db/introspect.ts';
-import { openMediaLibraryDatabase } from '../db/schema.ts';
 import { parsePositiveMediaId } from '../domain/normalize.ts';
 import { joinContainedPath, resolveMediaRootPath, VIDEO_EXTENSIONS } from '../domain/paths.ts';
 import type {
@@ -252,10 +251,10 @@ export class NativeMediaActions {
     const { roots: defaultRoots, items } = this.config.getEffectiveRootsAndItems();
 
     const numericId = parsePositiveMediaId(trimmedId);
-    if (numericId !== null && fs.existsSync(this.lifecycle.localDatabasePath)) {
-      const { db } = openMediaLibraryDatabase({ dbPath: this.lifecycle.localDatabasePath });
-      try {
-        if (hasTable(db, 'media_files')) {
+    if (numericId !== null) {
+      const dbTarget = this.lifecycle.withReadOnlyDb(
+        (db) => {
+          if (!hasTable(db, 'media_files')) return null;
           const row = db
             .prepare(
               `SELECT
@@ -279,20 +278,20 @@ export class NativeMediaActions {
                 root_enabled: number | null;
               }
             | undefined;
-
-          if (row) {
-            return {
-              found: true,
-              numericDbId: numericId,
-              mediaId: String(numericId),
-              rootId: String(row.root_id),
-              relativePath: String(row.relative_path),
-              roots: this.config.resolveEffectiveRootsForDbMediaRow(row),
-            };
-          }
-        }
-      } finally {
-        db.close();
+          if (!row) return null;
+          return {
+            found: true as const,
+            numericDbId: numericId,
+            mediaId: String(numericId),
+            rootId: String(row.root_id),
+            relativePath: String(row.relative_path),
+            roots: this.config.resolveEffectiveRootsForDbMediaRow(row),
+          };
+        },
+        () => null,
+      );
+      if (dbTarget) {
+        return dbTarget;
       }
     }
 

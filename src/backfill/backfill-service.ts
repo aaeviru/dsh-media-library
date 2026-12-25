@@ -247,6 +247,18 @@ export interface ApplyMediaBackfillOptions extends RunMutationOptions {
   readonly writerTagKinds?: Readonly<Record<string, 'seller' | 'studio'>> | undefined;
 }
 
+export function extractWriterTagKinds(
+  provider: string | null | undefined,
+  writer: string | null | undefined,
+  tagRules?: MetadataTagRules,
+): Record<string, 'seller' | 'studio'> {
+  const writerKind = resolveStructuredWriterKind(provider);
+  const trimmed = typeof writer === 'string' ? writer.trim() : '';
+  if (!writerKind || !trimmed || isTagBlacklisted(trimmed, tagRules)) return {};
+  const norm = normalizeLabel(trimmed);
+  return norm ? { [norm]: writerKind } : {};
+}
+
 export function buildBackfillDraftFromMetadata(
   db: DatabaseSync,
   mediaId: string,
@@ -326,15 +338,7 @@ export function buildBackfillDraftFromMetadata(
   const seenRawNorms = new Set<string>();
   const candidateTagPreviews: NormalTagPreviewEntry[] = [];
 
-  const writerKind = resolveStructuredWriterKind(meta.provider);
-  const writerNorm =
-    writerKind && remoteWriter && !isTagBlacklisted(remoteWriter, tagRules)
-      ? normalizeLabel(remoteWriter)
-      : '';
-  const writerTagKinds: Record<string, 'seller' | 'studio'> = {};
-  if (writerKind && writerNorm) {
-    writerTagKinds[writerNorm] = writerKind;
-  }
+  const writerTagKinds = extractWriterTagKinds(meta.provider, remoteWriter, tagRules);
 
   for (const entry of remotePreviews) {
     const rawNorm = normalizeLabel(entry.rawName);
@@ -349,11 +353,8 @@ export function buildBackfillDraftFromMetadata(
       seenMatchedTagIds.add(entry.matchedTagId);
     }
     seenRawNorms.add(rawNorm);
-    const enrichedEntry: NormalTagPreviewEntry =
-      entry.matchedVia === 'new' && writerKind && rawNorm === writerNorm
-        ? { ...entry, kind: writerKind }
-        : entry;
-    candidateTagPreviews.push(enrichedEntry);
+    const writerKind = entry.matchedVia === 'new' ? writerTagKinds[rawNorm] : undefined;
+    candidateTagPreviews.push(writerKind ? { ...entry, kind: writerKind } : entry);
   }
 
   for (const entry of defaultPreviews) {

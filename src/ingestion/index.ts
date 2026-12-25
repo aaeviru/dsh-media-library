@@ -34,8 +34,16 @@ export {
   scanStagingDirectory,
 } from './staging-scanner.ts';
 export {
+  findBackfillPerformerFreezeTask,
+  findPerformerAliasDeleteFreezeTask,
+  findPerformerReviewFreezeTask,
+  findPerformerRuleFreezeTask,
+  findTagMergeFreezeTask,
+} from './freeze-guards.ts';
+export {
   findManifestTask,
   finishIngestionTask,
+  getIngestionTaskById,
   listIngestionTasks,
   markInterruptedIngestionTasks,
   startIngestionTask,

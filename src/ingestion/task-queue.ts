@@ -24,6 +24,18 @@ function mapTaskRow(row: Record<string, unknown>, now = new Date()): IngestionTa
   };
 }
 
+/** Look up a single ingestion task by primary key. */
+export function getIngestionTaskById(
+  db: DatabaseSync,
+  taskId: number,
+  now: () => Date = () => new Date(),
+): IngestionTask | null {
+  const row = db
+    .prepare('SELECT * FROM ingestion_tasks WHERE id = ?')
+    .get(taskId) as Record<string, unknown> | undefined;
+  return row ? mapTaskRow(row, now()) : null;
+}
+
 /** Locate the task that freezes this reviewed Manifest; unrelated preparation stays available. */
 export function findManifestTask(db: DatabaseSync, manifestId: number): IngestionTask | null {
   const row = db

@@ -1,8 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { hasTable } from '../db/introspect.ts'
 import {
+  buildMetadataTagRules,
   MAX_TAG_RULE_ENTRY_LENGTH,
   normalizeTagRuleKey,
   parseTagListConfig,
+  type MetadataTagRules,
+  type RawMetadataTagRulesConfig,
 } from '../domain/metadata-tag-rules.ts'
 import type {
   AddTagBlacklistResult,
@@ -56,6 +60,76 @@ export function listTagBlacklist(db: DatabaseSync): TagBlacklistEntry[] {
     )
     .all() as unknown as BlacklistRow[]
   return rows.map(toEntry)
+}
+
+function hasBlacklistTables(db: DatabaseSync): boolean {
+  return hasTable(db, 'metadata_tag_blacklist') && hasTable(db, 'app_meta')
+}
+
+function findUnsyncedLegacyBlacklist(
+  db: DatabaseSync,
+  legacyRaw: string | null | undefined,
+): { readonly parsed: string[]; readonly fingerprint: string } | null {
+  const parsed = parseTagListConfig(legacyRaw)
+  if (parsed.length === 0) return null
+  const canonicalKeys = [...new Set(parsed.map((name) => normalizeTagRuleKey(name)).filter(Boolean))].sort()
+  if (canonicalKeys.length === 0) return null
+  const fingerprint = canonicalKeys.join('\n')
+  try {
+    const existing = db
+      .prepare('SELECT value FROM app_meta WHERE key = ?')
+      .get(LEGACY_BLACKLIST_META_KEY) as { value: string } | undefined
+    if (existing && existing.value === fingerprint) return null
+  } catch {
+    return { parsed, fingerprint }
+  }
+  return { parsed, fingerprint }
+}
+
+/**
+ * Pure read-only blacklist listing for degraded or pre-v10 databases: merges committed SQLite
+ * rows (when present) with any unsynced legacy config entries using negative synthetic IDs.
+ */
+export function readDegradedTagBlacklist(
+  db: DatabaseSync,
+  legacyRaw: string | undefined,
+): TagBlacklistEntry[] {
+  const hasTables = hasBlacklistTables(db)
+  const entries = hasTables ? listTagBlacklist(db) : []
+  const existingKeys = new Set(entries.map((entry) => entry.normalizedName))
+  const unsynced = hasTables
+    ? (findUnsyncedLegacyBlacklist(db, legacyRaw)?.parsed ?? [])
+    : parseTagListConfig(legacyRaw)
+  const extras: TagBlacklistEntry[] = []
+  for (const rawName of unsynced) {
+    const norm = normalizeTagRuleKey(rawName)
+    if (!norm || existingKeys.has(norm)) continue
+    existingKeys.add(norm)
+    extras.push({ id: -(extras.length + 1), rawName, normalizedName: norm, createdAt: '' })
+  }
+  return [...entries, ...extras]
+}
+
+/**
+ * Resolve effective `MetadataTagRules` from SQLite `metadata_tag_blacklist` plus default tag config.
+ * When `readOnly` is false, syncs changed legacy config into SQLite first; when true, merges in memory.
+ */
+export function resolveEffectiveMetadataTagRules(
+  db: DatabaseSync,
+  rawConfig: RawMetadataTagRulesConfig,
+  options?: { readonly readOnly?: boolean | undefined; readonly now?: (() => Date) | undefined },
+): MetadataTagRules {
+  if (!hasBlacklistTables(db)) return buildMetadataTagRules(rawConfig)
+  const readOnly = Boolean(options?.readOnly)
+  if (!readOnly) syncLegacyConfigBlacklist(db, rawConfig.metadataTagBlacklist, { now: options?.now })
+  const dbNames = listTagBlacklist(db).map((entry) => entry.rawName)
+  const unsyncedLegacy = readOnly
+    ? (findUnsyncedLegacyBlacklist(db, rawConfig.metadataTagBlacklist)?.parsed ?? [])
+    : []
+  return buildMetadataTagRules({
+    ...rawConfig,
+    metadataTagBlacklist: [...dbNames, ...unsyncedLegacy].join('\n'),
+  })
 }
 
 export function addTagBlacklistEntries(
@@ -234,22 +308,9 @@ export function syncLegacyConfigBlacklist(
   legacyRawConfig: string | null | undefined,
   options?: RunMutationOptions,
 ): { readonly importedCount: number } {
-  const parsed = parseTagListConfig(legacyRawConfig)
-  if (parsed.length === 0) {
-    return { importedCount: 0 }
-  }
-  const canonicalKeys = [...new Set(parsed.map((name) => normalizeTagRuleKey(name)).filter(Boolean))].sort()
-  if (canonicalKeys.length === 0) {
-    return { importedCount: 0 }
-  }
-  const fingerprint = canonicalKeys.join('\n')
-
-  const existing = db
-    .prepare('SELECT value FROM app_meta WHERE key = ?')
-    .get(LEGACY_BLACKLIST_META_KEY) as { value: string } | undefined
-  if (existing && existing.value === fingerprint) {
-    return { importedCount: 0 }
-  }
+  const pending = findUnsyncedLegacyBlacklist(db, legacyRawConfig)
+  if (!pending) return { importedCount: 0 }
+  const { parsed, fingerprint } = pending
 
   const outcome = runMutation(
     db,

@@ -646,4 +646,51 @@ describe('Issue #109 B1: all 22 write RPCs return READ_ONLY_DEGRADED in degraded
     assert.equal(checkedPaths.some((p) => p.includes('//NAS/Old')), false);
     assert.equal(checkedPaths.includes('//NAS/New/ingested/b.mp4'), true);
   });
+
+  it('Issue #150 B2: NativeMediaActions resolves media targets through DatabaseLifecycle.withReadOnlyDb instead of opening raw connections', async () => {
+    const dir = makeTmpDir('dsh-rt-native-ro-');
+    const dbPath = path.join(dir, 'library.sqlite3');
+    const { db } = openMediaLibraryDatabase({ dbPath });
+    try {
+      await migrateDatabase(db, { dbPath });
+      db.prepare(
+        `INSERT INTO media_roots (id, name, canonical_unc_root, enabled, created_at)
+         VALUES ('nas-main', 'NAS', '//NAS/Media', 1, '2026-12-01T00:00:00.000Z')`,
+      ).run();
+      db.prepare(
+        `INSERT INTO media_files (id, root_id, relative_path, filename, extension, status, revision)
+         VALUES (1, 'nas-main', '2026/a.mp4', 'a.mp4', 'mp4', 'indexed', 1)`,
+      ).run();
+    } finally {
+      db.close();
+    }
+
+    const config = new MediaPathsConfig({
+      spikeOverridePath: path.join(dir, 'm1-spike.json'),
+      configuredUncRoot: '//NAS/Media',
+    });
+    const lifecycle = new DatabaseLifecycle({
+      dbPath,
+      now: () => new Date('2026-12-01T00:00:00.000Z'),
+      backupSettings: config,
+      getLiveTaskIds: () => [],
+    });
+
+    let readOnlyCalls = 0;
+    const origWithReadOnly = lifecycle.withReadOnlyDb.bind(lifecycle);
+    lifecycle.withReadOnlyDb = ((fn: Parameters<typeof origWithReadOnly>[0], onMissing: Parameters<typeof origWithReadOnly>[1]) => {
+      readOnlyCalls += 1;
+      return origWithReadOnly(fn, onMissing);
+    }) as typeof lifecycle.withReadOnlyDb;
+
+    const nativeActions = new NativeMediaActions({
+      config,
+      lifecycle,
+      fileProbe: async () => ({ ok: true }),
+    });
+    const res = await nativeActions.probeMedia('1');
+    assert.equal(res.ok, true);
+    assert.equal(res.resolvedUncPath, '//NAS/Media/2026/a.mp4');
+    assert.equal(readOnlyCalls, 1, 'NativeMediaActions must resolve media targets via lifecycle.withReadOnlyDb');
+  });
 });
