@@ -1,44 +1,38 @@
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  checkExistingTarget,
-  defaultIngestionFileOps,
-  ensureContainedDirectory,
-  inspectContainedFile,
-  moveFileNoOverwrite,
-  moveToSafeTrash,
-  verifySourceFile,
-  type IngestionFileOps,
-} from '../fs-safe-ops.ts';
-import { abort, runMutation } from '../mutations/transaction.ts';
-import { resolveOrCreateCustomTag } from '../mutations/tag-write-helpers.ts';
-import {
-  joinContainedPath,
-  joinRelativePath,
   normalizeAbsolutePath,
   normalizeRelativePath,
   resolveMediaRootPath,
   VIDEO_EXTENSIONS,
 } from '../domain/paths.ts';
-import { evaluateManifestPerformers } from '../performers/performer-service.ts';
+import {
+  checkExistingTarget,
+  defaultIngestionFileOps,
+  ensureContainedDirectory,
+  inspectContainedFile,
+  moveFileNoOverwrite,
+  verifySourceFile,
+  type IngestionFileOps,
+} from '../fs-safe-ops.ts';
+import {
+  attachHumanConfirmedPerformerTag,
+  resolveOrCreateCustomTag,
+} from '../mutations/tag-write-helpers.ts';
+import { abort, runMutation } from '../mutations/transaction.ts';
+import { evaluateManifestPerformers } from '../performers/index.ts';
 import type {
   CommitIngestionResult,
-  DeleteStagingFileInput,
-  DeleteStagingFileResult,
   IngestionManifest,
   IngestionPhase,
   MediaRootConfig,
-  ReconcileIngestionResult,
 } from '../types.ts';
 import {
-  formatAutoDateSubdir,
+  computeIngestionTargetPath,
   getIngestionManifestById,
-  listIngestionManifests,
-  mapManifestRow,
 } from './manifest-store.ts';
-import { findManifestTask } from './task-queue.ts';
 
-function validateManifestPaths(
+export function validateManifestPaths(
   manifest: IngestionManifest,
   stagingDir?: string,
   requireStagingDir = false,
@@ -78,7 +72,7 @@ function validateManifestPaths(
   return { stagingDir: resolvedStagingDir };
 }
 
-function indexManifestIntoDatabase(
+export function indexManifestIntoDatabase(
   db: DatabaseSync,
   manifest: IngestionManifest,
   ts: string,
@@ -160,7 +154,7 @@ function indexManifestIntoDatabase(
 
       // Apply performer-alias associations (`Issue #8 B4` Option B):
       // - Auto-matched rules -> `source='performer-rule', confidence=1.0` (never overwriting `manual`).
-      // - Human-resolved queue items -> `source='manual', confidence=NULL`.
+      // - Human-resolved queue items -> `source='manual', confidence=NULL` (promoting any prior automatic link).
       const autoPerformerTagIds: number[] = [];
       for (const entry of performerPreview.autoMatched) {
         autoPerformerTagIds.push(entry.tagId);
@@ -174,15 +168,7 @@ function indexManifestIntoDatabase(
       const humanConfirmedPerformerTagIds: number[] = [];
       for (const entry of performerPreview.humanResolved) {
         humanConfirmedPerformerTagIds.push(entry.tagId);
-        conn
-          .prepare(
-            `INSERT INTO media_tags (media_id, tag_id, source, confidence, created_at)
-             VALUES (?, ?, 'manual', NULL, ?)
-             ON CONFLICT(media_id, tag_id) DO UPDATE SET
-               source = 'manual',
-               confidence = NULL`,
-          )
-          .run(mediaId, entry.tagId, ts);
+        attachHumanConfirmedPerformerTag(env, mediaId, entry.tagId);
       }
       conn
         .prepare('UPDATE performer_review_queue SET media_id = ? WHERE manifest_id = ?')
@@ -288,34 +274,23 @@ export async function commitIngestionManifest(
     manifest.state !== 'failed' &&
     (options.targetSubdir !== undefined || options.autoDateSubdir !== undefined)
   ) {
-    const subdirRes = normalizeRelativePath((options.targetSubdir ?? '').trim(), {
-      allowEmpty: true,
-      label: 'Target subdirectory',
+    const computedRes = computeIngestionTargetPath({
+      targetSubdir: options.targetSubdir,
+      autoDateSubdir: options.autoDateSubdir,
+      mediaDate: manifest.mediaDate,
+      filename: manifest.filename,
+      now: nowDate,
     });
-    if (!subdirRes.ok) {
-      const msg = subdirRes.message;
-      db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(msg, ts, manifest.id);
+    if (!computedRes.ok) {
+      db.prepare('UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?').run(
+        computedRes.message,
+        ts,
+        manifest.id,
+      );
       return {
         ok: false,
-        code: subdirRes.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_RELATIVE_PATH',
-        message: msg,
-        manifest: getIngestionManifestById(db, manifest.id),
-      };
-    }
-    const computedRes = (options.autoDateSubdir ?? true)
-      ? joinRelativePath(subdirRes.path, formatAutoDateSubdir(manifest.mediaDate, nowDate), manifest.filename)
-      : joinRelativePath(subdirRes.path, manifest.filename);
-    if (!computedRes.ok || !computedRes.path) {
-      const msg = computedRes.ok ? 'Relative target path must be non-empty.' : computedRes.message;
-      db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(msg, ts, manifest.id);
-      return {
-        ok: false,
-        code: computedRes.ok
-          ? 'INVALID_RELATIVE_PATH'
-          : computedRes.code === 'PATH_TRAVERSAL_REJECTED'
-            ? 'PATH_TRAVERSAL_REJECTED'
-            : 'INVALID_RELATIVE_PATH',
-        message: msg,
+        code: computedRes.code === 'PATH_TRAVERSAL_REJECTED' ? 'PATH_TRAVERSAL_REJECTED' : 'INVALID_RELATIVE_PATH',
+        message: computedRes.message,
         manifest: getIngestionManifestById(db, manifest.id),
       };
     }
@@ -330,7 +305,7 @@ export async function commitIngestionManifest(
   if (!rootResolved.ok) {
     // Pre-move validation failure: record last_error without entering 'moving'/'failed'
     // so fixing configuration or media_date can recompute target_relative_path cleanly.
-    db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(
+    db.prepare('UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?').run(
       rootResolved.message,
       ts,
       manifest.id,
@@ -346,7 +321,7 @@ export async function commitIngestionManifest(
   const resolvedDestPath = rootResolved.path;
 
   if (finalTargetRelativePath !== manifest.targetRelativePath) {
-    db.prepare(`UPDATE ingestion_manifests SET target_relative_path = ?, updated_at = ? WHERE id = ?`).run(
+    db.prepare('UPDATE ingestion_manifests SET target_relative_path = ?, updated_at = ? WHERE id = ?').run(
       finalTargetRelativePath,
       ts,
       manifest.id,
@@ -442,7 +417,7 @@ export async function commitIngestionManifest(
             `CHECKSUM_MISMATCH: expected ${srcHash} (${manifest.fileSize}B), got ${copiedHash} (${copiedSize}B)`,
           );
         }
-        db.prepare(`UPDATE ingestion_manifests SET checksum_sha256 = ? WHERE id = ?`).run(srcHash, manifest.id);
+        db.prepare('UPDATE ingestion_manifests SET checksum_sha256 = ? WHERE id = ?').run(srcHash, manifest.id);
       }
 
       options.onPhase?.('validation');
@@ -505,7 +480,7 @@ export async function commitIngestionManifest(
       if (await fileOps.exists(manifest.tempPath)) await fileOps.removeFile(manifest.tempPath);
     } catch (rmErr) {
       warning = `copied-not-deleted: indexed media #${mediaId}, but failed to remove temp file (${rmErr instanceof Error ? rmErr.message : String(rmErr)})`;
-      db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(
+      db.prepare('UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?').run(
         warning,
         nowFn().toISOString(),
         manifest.id,
@@ -520,356 +495,5 @@ export async function commitIngestionManifest(
     warning,
     message: `Ingested media #${mediaId} to ${manifest.targetRelativePath}.`,
     manifest: getIngestionManifestById(db, manifest.id),
-  };
-}
-
-function listPendingReconcileManifestPage(
-  db: DatabaseSync,
-  afterId: number,
-  limit: number,
-): IngestionManifest[] {
-  const rows = db
-    .prepare(
-      `SELECT *
-       FROM ingestion_manifests
-       WHERE state IN ('moving', 'failed', 'indexed')
-         AND id > ?
-       ORDER BY id ASC
-       LIMIT ?`,
-    )
-    .all(afterId, limit) as Array<Record<string, unknown>>;
-  return rows.map(mapManifestRow);
-}
-
-/**
- * Reconcile crash points across `moving`, `failed`, and `indexed` manifests (`B5`):
- * - `copied-not-deleted`: indexed & verified destination exists -> delete remaining temp file.
- * - `moved-not-indexed`: verified destination exists without DB row -> finish DB indexing & delete temp.
- * - `indexed-but-missing`: indexed row whose destination file disappeared -> mark media `missing` and record error.
- */
-export async function reconcileIngestionManifests(
-  db: DatabaseSync,
-  options: {
-    readonly roots: readonly MediaRootConfig[];
-    readonly stagingDir?: string | undefined;
-    readonly onPhase?: ((phase: IngestionPhase) => void) | undefined;
-    readonly fileOps?: IngestionFileOps | undefined;
-    readonly now?: (() => Date) | undefined;
-    readonly pageSize?: number | undefined;
-  },
-): Promise<ReconcileIngestionResult> {
-  const fileOps = options.fileOps ?? defaultIngestionFileOps;
-  const nowFn = options.now ?? (() => new Date());
-  const rawPageSize = Number(options.pageSize ?? 200);
-  const pageSize = Number.isFinite(rawPageSize)
-    ? Math.min(Math.max(Math.trunc(rawPageSize), 1), 500)
-    : 200;
-
-  let copiedNotDeletedFixed = 0;
-  let movedNotIndexedFixed = 0;
-  let indexedButMissingMarked = 0;
-  const errors: string[] = [];
-
-  let afterId = 0;
-  for (;;) {
-    const page = listPendingReconcileManifestPage(db, afterId, pageSize);
-    if (page.length === 0) break;
-
-    for (const m of page) {
-      afterId = m.id;
-      try {
-        const resolution = resolveMediaRootPath({
-          roots: options.roots,
-          rootId: m.targetRootId,
-          relativePath: m.targetRelativePath,
-        });
-        if (!resolution.ok) throw new Error(resolution.message);
-        if (m.reviewDecision !== 'approved') throw new Error('REVIEW_REQUIRED: recovery requires human approval.');
-        options.onPhase?.('validation');
-        const destPath = resolution.path;
-        const destInspect = await inspectContainedFile(resolution.canonicalRoot, destPath, fileOps, true);
-        if (!destInspect.ok) {
-          throw new Error(`${destInspect.code}: ${destInspect.message}`);
-        }
-        if (m.state === 'indexed' && m.indexedMediaId !== null && !destInspect.present) {
-          db.prepare(`UPDATE media_files SET status = 'missing' WHERE id = ?`).run(m.indexedMediaId);
-          db.prepare(`UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?`).run(
-            'INDEXED_BUT_MISSING: destination missing.',
-            nowFn().toISOString(),
-            m.id,
-          );
-          indexedButMissingMarked += 1;
-          continue;
-        }
-        const validatedPaths = validateManifestPaths(m, options.stagingDir, true);
-        if (!destInspect.present || destInspect.fileSize !== m.fileSize) {
-          throw new Error('Destination missing or size mismatched; recovery remains unresolved.');
-        }
-        const srcInspect = await inspectContainedFile(validatedPaths.stagingDir!, m.tempPath, fileOps, false);
-        if (!srcInspect.ok) {
-          throw new Error(`${srcInspect.code}: ${srcInspect.message}`);
-        }
-        const sourceExists = srcInspect.present;
-        if (sourceExists) {
-          options.onPhase?.('quick_check');
-          await checkExistingTarget(fileOps, m.tempPath, destPath, m.fileSize);
-        }
-        // An absent source after an approved completed move needs only catalog registration.
-        const alreadyIndexed = m.state === 'indexed' && m.indexedMediaId !== null;
-        if (!alreadyIndexed) {
-          options.onPhase?.('index');
-          indexManifestIntoDatabase(db, m, nowFn().toISOString());
-          movedNotIndexedFixed += 1;
-        }
-        if (sourceExists) {
-          options.onPhase?.('cleanup');
-          validateManifestPaths(m, options.stagingDir, true);
-          await fileOps.removeFile(m.tempPath);
-          db.prepare(`UPDATE ingestion_manifests SET last_error = NULL, updated_at = ? WHERE id = ?`).run(
-            nowFn().toISOString(),
-            m.id,
-          );
-          if (alreadyIndexed) copiedNotDeletedFixed += 1;
-        }
-      } catch (err) {
-        const message = `Manifest #${m.id}: ${err instanceof Error ? err.message : String(err)}`;
-        errors.push(message);
-        db.prepare('UPDATE ingestion_manifests SET last_error = ?, updated_at = ? WHERE id = ?').run(
-          message,
-          nowFn().toISOString(),
-          m.id,
-        );
-      }
-    }
-
-    if (page.length < pageSize) break;
-  }
-
-  return {
-    ok: errors.length === 0,
-    reconciledCount: copiedNotDeletedFixed + movedNotIndexedFixed + indexedButMissingMarked,
-    copiedNotDeletedFixed,
-    movedNotIndexedFixed,
-    indexedButMissingMarked,
-    errors,
-    manifests: listIngestionManifests(db),
-  };
-}
-
-/**
- * Safely soft-delete an unindexed video file inside `stagingDir` into `<stagingDir>/.trash` (Issue #26).
- * Enforces selector agreement, filesystem containment, size confirmation binding, collision-proof
- * same-share `rename`, cascade removal of unindexed manifests, and `mutation_log` audit.
- */
-export async function softDeleteStagingFile(
-  db: DatabaseSync,
-  options: DeleteStagingFileInput & {
-    readonly stagingDir: string;
-    readonly fileOps?: IngestionFileOps | undefined;
-    readonly now?: (() => Date) | undefined;
-  },
-): Promise<DeleteStagingFileResult> {
-  const fileOps = options.fileOps ?? defaultIngestionFileOps;
-  const nowFn = options.now ?? (() => new Date());
-  const rawStaging = options.stagingDir.trim();
-  if (!rawStaging) {
-    return { ok: false, code: 'INVALID_UNC_ROOT', message: 'Staging directory is not configured.' };
-  }
-  const normStaging = normalizeAbsolutePath(rawStaging);
-  if (!normStaging.ok || !normStaging.path) {
-    return {
-      ok: false,
-      code: 'INVALID_UNC_ROOT',
-      message: normStaging.ok ? 'Staging directory is not configured.' : normStaging.message,
-    };
-  }
-  const stagingDir = normStaging.path;
-  const stagingPrefix = stagingDir.endsWith('/') ? stagingDir : `${stagingDir}/`;
-  if (options.manifestId === undefined && options.relativePath === undefined) {
-    return { ok: false, code: 'INVALID_INPUT', message: 'Either manifestId or relativePath is required.' };
-  }
-  if (!Number.isInteger(options.expectedFileSize) || options.expectedFileSize < 0) {
-    return { ok: false, code: 'INVALID_INPUT', message: 'expectedFileSize must be a non-negative integer.' };
-  }
-
-  let manifestFromId: IngestionManifest | null = null;
-  let pathFromManifest: string | null = null;
-  if (options.manifestId !== undefined) {
-    if (!Number.isInteger(options.manifestId) || options.manifestId <= 0) {
-      return { ok: false, code: 'INVALID_INPUT', message: 'manifestId must be a positive integer.' };
-    }
-    manifestFromId = getIngestionManifestById(db, options.manifestId);
-    if (!manifestFromId) {
-      return { ok: false, code: 'MANIFEST_NOT_FOUND', message: `Manifest #${options.manifestId} not found.` };
-    }
-    if (manifestFromId.state === 'indexed' || manifestFromId.indexedMediaId !== null) {
-      return {
-        ok: false,
-        code: 'ALREADY_INDEXED',
-        message: `Manifest #${manifestFromId.id} is already indexed and cannot be deleted from staging.`,
-      };
-    }
-    const normTemp = normalizeAbsolutePath(manifestFromId.tempPath);
-    if (
-      !normTemp.ok ||
-      !normTemp.path.startsWith(stagingPrefix) ||
-      normTemp.path.length <= stagingPrefix.length ||
-      !VIDEO_EXTENSIONS.has(path.posix.extname(normTemp.path).toLowerCase())
-    ) {
-      return {
-        ok: false,
-        code: 'PATH_TRAVERSAL_REJECTED',
-        message:
-          'PATH_TRAVERSAL_REJECTED: source must be a video inside the Host staging directory. Re-scan staging or update stagingDir before retrying.',
-      };
-    }
-    pathFromManifest = normTemp.path;
-  }
-
-  let pathFromRelative: string | null = null;
-  if (options.relativePath !== undefined) {
-    if (!options.relativePath.trim()) {
-      return {
-        ok: false,
-        code: 'PATH_TRAVERSAL_REJECTED',
-        message: `PATH_TRAVERSAL_REJECTED: Rejected staging relative path '${options.relativePath}': must be a relative video file inside stagingDir.`,
-      };
-    }
-    const joined = joinContainedPath(stagingDir, options.relativePath);
-    if (
-      !joined.ok ||
-      !joined.path.startsWith(stagingPrefix) ||
-      joined.path.length <= stagingPrefix.length ||
-      !VIDEO_EXTENSIONS.has(path.posix.extname(joined.path).toLowerCase())
-    ) {
-      return {
-        ok: false,
-        code: 'PATH_TRAVERSAL_REJECTED',
-        message: `PATH_TRAVERSAL_REJECTED: Rejected staging relative path '${options.relativePath}': must be a relative video file inside stagingDir.`,
-      };
-    }
-    pathFromRelative = joined.path;
-  }
-
-  if (pathFromManifest !== null && pathFromRelative !== null && pathFromManifest !== pathFromRelative) {
-    return {
-      ok: false,
-      code: 'PATH_MISMATCH',
-      message: 'manifestId and relativePath refer to different staging files.',
-    };
-  }
-
-  const sourcePath = pathFromManifest ?? pathFromRelative!;
-  const relFromStaging = sourcePath.slice(stagingPrefix.length);
-  const relSegments = relFromStaging.split('/').filter(Boolean);
-  if (relSegments.length === 0 || relSegments.some((seg) => seg.startsWith('.'))) {
-    return {
-      ok: false,
-      code: 'PATH_TRAVERSAL_REJECTED',
-      message: `Refused to delete hidden or .trash path inside stagingDir: ${relFromStaging}`,
-    };
-  }
-
-  // Match all manifests for this exact filesystem path (never bare basename).
-  const allManifestRows = db.prepare('SELECT * FROM ingestion_manifests').all() as Array<Record<string, unknown>>;
-  const matchingManifests = allManifestRows
-    .map(mapManifestRow)
-    .filter((m) => {
-      const normM = normalizeAbsolutePath(m.tempPath);
-      return normM.ok && normM.path === sourcePath;
-    });
-
-  for (const m of matchingManifests) {
-    if (m.state === 'indexed' || m.indexedMediaId !== null) {
-      return { ok: false, code: 'ALREADY_INDEXED', message: `Manifest #${m.id} is already indexed and cannot be deleted.` };
-    }
-    const activeTask = findManifestTask(db, m.id);
-    if (activeTask) {
-      return { ok: false, code: 'IN_PROGRESS', message: `Task #${activeTask.id} currently freezes this staging file.` };
-    }
-  }
-
-  // Check indexed media_files independently of manifest state.
-  const mediaRows = db
-    .prepare(
-      `SELECT mf.id, mf.relative_path, mr.canonical_unc_root
-       FROM media_files mf
-       JOIN media_roots mr ON mr.id = mf.root_id`,
-    )
-    .all() as Array<{ id: number; relative_path: string; canonical_unc_root: string }>;
-  for (const row of mediaRows) {
-    const mediaAbs = joinContainedPath(row.canonical_unc_root.trim(), row.relative_path);
-    if (mediaAbs.ok && mediaAbs.path === sourcePath) {
-      return {
-        ok: false,
-        code: 'ALREADY_INDEXED',
-        message: `File matches indexed library media #${row.id} and cannot be deleted from staging.`,
-      };
-    }
-  }
-
-  const trashMove = await moveToSafeTrash({
-    baseDir: stagingDir,
-    sourcePath,
-    missingSourceMessage: `Staging file not found: ${relFromStaging}`,
-    moveFailedPrefix: 'Failed to move staging file to .trash',
-    fileOps,
-    now: nowFn,
-    expectedFileSize: options.expectedFileSize,
-    onFileChangedMessage: (expected, actual) =>
-      `Staging file size changed since confirmation (expected ${expected} bytes, found ${actual} bytes). Refresh and confirm again.`,
-  });
-  if (!trashMove.ok) {
-    return trashMove;
-  }
-  const { trashPath, trashRelativePath, fileSize: actualSize, leafFilename: basename } = trashMove;
-
-  const manifestIds = matchingManifests.map((m) => m.id);
-  const auditOutcome = runMutation(
-    db,
-    'staging.soft_delete',
-    (env) => {
-      for (const id of manifestIds) {
-        env.db.prepare('DELETE FROM ingestion_manifests WHERE id = ?').run(id);
-      }
-      return {
-        payload: {
-          filename: basename,
-          relativePath: relFromStaging,
-          trashRelativePath,
-          fileSize: actualSize,
-          manifestIds,
-        },
-        result: { deletedManifestIds: manifestIds, trashRelativePath },
-      };
-    },
-    { now: nowFn },
-  );
-
-  if (!auditOutcome.ok) {
-    // Roll back the filesystem move so a DB failure never leaves an unaudited orphan in .trash.
-    const rollback = await moveFileNoOverwrite(trashPath, sourcePath, fileOps);
-    if (rollback.ok) {
-      return {
-        ok: false,
-        code: 'TRASH_MOVE_FAILED',
-        message: `DB cleanup/audit failed; rolled back file to original staging path: ${auditOutcome.message}`,
-      };
-    }
-    return {
-      ok: false,
-      code: 'TRASH_MOVE_FAILED',
-      message: `File moved to ${trashRelativePath}, DB cleanup/audit failed (${auditOutcome.message}), and rollback failed (${rollback.error instanceof Error ? rollback.error.message : String(rollback.error)}).`,
-      trashRelativePath,
-      fileSize: actualSize,
-    };
-  }
-
-  return {
-    ok: true,
-    message: `Moved '${basename}' to ${trashRelativePath}.`,
-    deletedManifestId: manifestFromId?.id ?? manifestIds[0] ?? null,
-    trashRelativePath,
-    fileSize: actualSize,
   };
 }

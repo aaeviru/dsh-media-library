@@ -8,7 +8,7 @@ import {
   fetchMetadataForManifest,
   reviewIngestionManifest,
 } from '../../src/ingestion/manifest-store.ts'
-import { commitIngestionManifest } from '../../src/ingestion/commit-reconcile.ts'
+import { commitIngestionManifest } from '../../src/ingestion/index.ts'
 import type { IngestionFileOps } from '../../src/fs-safe-ops.ts'
 import type { MetadataFetcher } from '../../src/ingestion/metadata-fetcher.ts'
 import {

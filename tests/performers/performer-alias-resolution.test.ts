@@ -571,4 +571,63 @@ describe('Performer Alias Resolution & Human Review Queue (Issue #8 B1..B7)', ()
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('Issue #148 B3: resolvePerformerReview rolls back performer_review_queue upsert atomically when validation fails', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-perf-atomic-'));
+    try {
+      const { tempDir, dbPath, roots, fileOps } = setupEnv(tmpDir);
+      const sampleFile = path.join(tempDir, 'FC2-PPV-5007777.mp4');
+      fs.writeFileSync(sampleFile, 'video-atomic');
+
+      const db = new DatabaseSync(dbPath);
+      try {
+        await migrateDatabase(db, { dbPath, appVersion: '0.9.1' });
+        db.prepare(
+          `INSERT INTO media_roots (id, name, canonical_unc_root, enabled, created_at)
+           VALUES ('nas-main', 'NAS', ?, 1, '2026-12-01T00:00:00.000Z')`,
+        ).run(roots[0]!.canonicalUncRoot);
+
+        const archivedTag = createTag(db, { name: 'ArchivedPerformer' });
+        assert.equal(archivedTag.ok, true);
+        if (!archivedTag.ok) return;
+        const archRes = archiveTag(db, { tagId: archivedTag.tagId, expectedRevision: 1 });
+        assert.equal(archRes.ok, true);
+
+        const manifest = await ensureManifestForStagingFile(db, {
+          tempPath: sampleFile,
+          stagingDir: tempDir,
+          targetRootId: 'nas-main',
+          targetSubdir: 'ingested',
+          roots,
+          fileOps,
+        });
+
+        // Calling with (manifestId + rawName) and an archived tagId must fail AND leave 0 rows in performer_review_queue.
+        const failed = resolvePerformerReview(db, {
+          manifestId: manifest.id,
+          rawName: 'AtomicTestActress',
+          mode: 'bind_existing',
+          tagId: archivedTag.tagId,
+        });
+        assert.equal(failed.ok, false);
+        assert.equal(failed.code, 'TAG_ARCHIVED');
+
+        const queueCount = Number(
+          (
+            db
+              .prepare(
+                `SELECT COUNT(*) AS c FROM performer_review_queue
+                 WHERE manifest_id = ? AND normalized_name = 'atomictestactress'`,
+              )
+              .get(manifest.id) as { c: number }
+          ).c,
+        );
+        assert.equal(queueCount, 0, 'failed resolvePerformerReview must not leave an uncommitted/orphan queue row');
+      } finally {
+        db.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

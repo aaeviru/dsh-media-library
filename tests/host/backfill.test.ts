@@ -1776,4 +1776,70 @@ describe('Issue #89 B2 & B4: Host dual-route AV-WIKI backfill E2E, hot-reload, i
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('Issue #148 B2: human-confirmed performer decisions in applyMediaBackfill promote existing performer-rule associations to manual', async () => {
+    const dir = makeTempDir('dsh-backfill-promote-');
+    const dbPath = path.join(dir, 'library.sqlite3');
+    try {
+      const { mediaIds, tagIds } = await seedLibraryDb(dbPath);
+      const { db } = openMediaLibraryDatabase({ dbPath });
+      try {
+        // Seed a performer tag currently attached as `performer-rule` (confidence 1.0)
+        const now = '2026-12-01T00:00:00.000Z';
+        const p2Id = Number(
+          db
+            .prepare(
+              `INSERT INTO tags (name, normalized_name, kind, created_at, updated_at, revision)
+               VALUES ('PromotablePerformer', 'promotableperformer', 'performer', ?, ?, 1)`,
+            )
+            .run(now, now).lastInsertRowid,
+        );
+        db.prepare(
+          `INSERT INTO media_tags (media_id, tag_id, source, confidence, created_at)
+           VALUES (?, ?, 'performer-rule', 1.0, ?)`,
+        ).run(mediaIds.fc2PrePopulated, p2Id, now);
+
+        const res = applyMediaBackfill(db, {
+          mediaId: String(mediaIds.fc2PrePopulated),
+          expectedRevision: 1,
+          performerDecisions: [
+            {
+              rawName: 'AliasBindExisting',
+              mode: 'bind_existing',
+              tagId: tagIds.existingPerformerRule,
+            },
+            {
+              rawName: 'AliasCreateExisting',
+              mode: 'create_performer_tag',
+              newTagName: 'PromotablePerformer',
+            },
+          ],
+        });
+        assert.equal(res.ok, true);
+        if (!res.ok) return;
+
+        const row1 = db
+          .prepare('SELECT source, confidence FROM media_tags WHERE media_id = ? AND tag_id = ?')
+          .get(mediaIds.fc2PrePopulated, tagIds.existingPerformerRule) as {
+          source: string;
+          confidence: number | null;
+        };
+        assert.equal(row1.source, 'manual');
+        assert.equal(row1.confidence, null);
+
+        const row2 = db
+          .prepare('SELECT source, confidence FROM media_tags WHERE media_id = ? AND tag_id = ?')
+          .get(mediaIds.fc2PrePopulated, p2Id) as {
+          source: string;
+          confidence: number | null;
+        };
+        assert.equal(row2.source, 'manual');
+        assert.equal(row2.confidence, null);
+      } finally {
+        db.close();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

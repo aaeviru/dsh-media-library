@@ -17,12 +17,11 @@ export {
   type ProviderLookupResult,
   type ProviderMetadata,
 } from './metadata-fetcher.ts';
+export { commitIngestionManifest } from './commit.ts';
+export { reconcileIngestionManifests } from './reconcile.ts';
+export { softDeleteStagingFile } from './staging-delete.ts';
 export {
-  commitIngestionManifest,
-  reconcileIngestionManifests,
-  softDeleteStagingFile,
-} from './commit-reconcile.ts';
-export {
+  computeIngestionTargetPath,
   ensureManifestForStagingFile,
   fetchMetadataForManifest,
   getIngestionManifestById,

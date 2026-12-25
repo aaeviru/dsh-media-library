@@ -554,6 +554,7 @@ function extractModuleImports(source: string): ExtractedModuleImport[] {
 
 const FORBIDDEN_LAYER_TARGETS: Readonly<Record<string, ReadonlySet<string>>> = {
   db: new Set(['mutations', 'search', 'ingestion', 'backfill', 'performers', 'runtime', 'client']),
+  tags: new Set(['mutations', 'search', 'ingestion', 'backfill', 'performers', 'runtime', 'client']),
   search: new Set(['mutations', 'ingestion', 'backfill', 'performers', 'runtime', 'client']),
   mutations: new Set(['search', 'client']),
 };
@@ -671,9 +672,9 @@ export function runLintRules(repoRoot: string): LintRulesResult {
     }
   }
 
-  // 4. Layer Dependency Gate (Issue #146 B6): enforce acyclic lower-layer import direction across
-  //    src/domain/, src/db/, src/search/, and src/mutations/.
-  const layerDirs = ['domain', 'db', 'search', 'mutations'] as const;
+  // 4. Layer Dependency Gate (Issue #146 B6 / #148 B6): enforce acyclic lower-layer import direction across
+  //    src/domain/, src/db/, src/tags/, src/search/, and src/mutations/.
+  const layerDirs = ['domain', 'db', 'tags', 'search', 'mutations'] as const;
   for (const sourceLayer of layerDirs) {
     const layerFiles = walkFiles(
       path.join(repoRoot, 'src', sourceLayer),

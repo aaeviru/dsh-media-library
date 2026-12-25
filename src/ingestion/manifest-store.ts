@@ -8,8 +8,8 @@ import {
   isTagBlacklisted,
   type MetadataTagRules,
 } from '../domain/metadata-tag-rules.ts';
+import { VALID_TAG_KINDS } from '../db/tag-graph.ts';
 import { normalizeLabel } from '../mutations/transaction.ts';
-import { VALID_TAG_KINDS } from '../mutations/tag-groups.ts';
 import { findActiveTagByNameOrAlias } from '../mutations/tag-write-helpers.ts';
 import {
   joinContainedPath,
@@ -18,8 +18,9 @@ import {
   normalizeRelativePath,
   resolveMediaRootPath,
   VIDEO_EXTENSIONS,
+  type NormalizePathResult,
 } from '../domain/paths.ts';
-import { evaluateManifestPerformers, normalizePerformerName } from '../performers/performer-service.ts';
+import { evaluateManifestPerformers, normalizePerformerName } from '../performers/index.ts';
 import type {
   FetchedMetadataCandidate,
   IngestionManifest,
@@ -42,6 +43,40 @@ export function formatAutoDateSubdir(mediaDate: string | null | undefined, now: 
   return parsed
     ? `${parsed.year}/${parsed.month}`
     : `${String(now.getFullYear()).padStart(4, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * Single source of truth for computing an ingestion manifest's relative target path
+ * (`[targetSubdir/][YYYY/MM/]filename`) across scan, ensure, review, and commit.
+ */
+export function computeIngestionTargetPath(options: {
+  readonly targetSubdir: string | undefined;
+  readonly autoDateSubdir?: boolean | undefined;
+  readonly mediaDate: string | null | undefined;
+  readonly filename: string;
+  readonly now: Date;
+}): NormalizePathResult {
+  const subdirRes = normalizeRelativePath((options.targetSubdir ?? '').trim(), {
+    allowEmpty: true,
+    label: 'Target subdirectory',
+  });
+  if (!subdirRes.ok) {
+    return subdirRes;
+  }
+  const joined = (options.autoDateSubdir ?? true)
+    ? joinRelativePath(subdirRes.path, formatAutoDateSubdir(options.mediaDate, options.now), options.filename)
+    : joinRelativePath(subdirRes.path, options.filename);
+  if (!joined.ok) {
+    return joined;
+  }
+  if (!joined.path) {
+    return {
+      ok: false,
+      code: 'INVALID_PATH',
+      message: 'Relative target path must be non-empty.',
+    };
+  }
+  return joined;
 }
 
 function deduplicateManifestTags(tags: readonly IngestionManifestTag[]): IngestionManifestTag[] {
@@ -217,21 +252,17 @@ export async function ensureManifestForStagingFile(
     throw new Error('PATH_TRAVERSAL_REJECTED: Either relativePath or Host-resolved tempPath is required.');
   }
   const filename = path.posix.basename(tempPath);
-  const subdirRes = normalizeRelativePath(options.targetSubdir.trim(), {
-    allowEmpty: true,
-    label: 'Target subdirectory',
-  });
-  if (!subdirRes.ok) {
-    throw new Error(subdirRes.message);
-  }
-  const cleanSubdir = subdirRes.path;
   const autoDateSubdir = options.autoDateSubdir ?? true;
   const inferredDate = extractIsoDate(filename);
-  const targetRelRes = autoDateSubdir
-    ? joinRelativePath(cleanSubdir, formatAutoDateSubdir(inferredDate, nowDate), filename)
-    : joinRelativePath(cleanSubdir, filename);
-  if (!targetRelRes.ok || !targetRelRes.path) {
-    throw new Error(targetRelRes.ok ? 'Relative target path must be non-empty.' : targetRelRes.message);
+  const targetRelRes = computeIngestionTargetPath({
+    targetSubdir: options.targetSubdir,
+    autoDateSubdir,
+    mediaDate: inferredDate,
+    filename,
+    now: nowDate,
+  });
+  if (!targetRelRes.ok) {
+    throw new Error(targetRelRes.message);
   }
   const targetRel = targetRelRes.path;
 
@@ -290,9 +321,13 @@ export async function ensureManifestForStagingFile(
     const pathFrozen = mapped.state === 'moving' || mapped.state === 'failed';
     let effectiveTargetRel = mapped.targetRelativePath;
     if (!pathFrozen) {
-      const nextTargetRes = autoDateSubdir
-        ? joinRelativePath(cleanSubdir, formatAutoDateSubdir(mapped.mediaDate ?? inferredDate, nowDate), filename)
-        : joinRelativePath(cleanSubdir, filename);
+      const nextTargetRes = computeIngestionTargetPath({
+        targetSubdir: options.targetSubdir,
+        autoDateSubdir,
+        mediaDate: mapped.mediaDate ?? inferredDate,
+        filename,
+        now: nowDate,
+      });
       if (nextTargetRes.ok) {
         effectiveTargetRel = nextTargetRes.path;
       }
@@ -721,25 +756,18 @@ export function reviewIngestionManifest(
         message: 'Host roots allowlist is required when recomputing target_relative_path during review.',
       };
     }
-    const subdirRes = normalizeRelativePath((targetOptions.targetSubdir ?? '').trim(), {
-      allowEmpty: true,
-      label: 'Target subdirectory',
+    const computedRes = computeIngestionTargetPath({
+      targetSubdir: targetOptions.targetSubdir,
+      autoDateSubdir: targetOptions.autoDateSubdir,
+      mediaDate: nextDate,
+      filename: manifest.filename,
+      now: nowDate,
     });
-    if (!subdirRes.ok) {
+    if (!computedRes.ok) {
       return {
         ok: false,
         code: 'INVALID_INPUT',
-        message: `${subdirRes.code}: ${subdirRes.message}`,
-      };
-    }
-    const computedRes = (targetOptions.autoDateSubdir ?? true)
-      ? joinRelativePath(subdirRes.path, formatAutoDateSubdir(nextDate, nowDate), manifest.filename)
-      : joinRelativePath(subdirRes.path, manifest.filename);
-    if (!computedRes.ok || !computedRes.path) {
-      return {
-        ok: false,
-        code: 'INVALID_INPUT',
-        message: computedRes.ok ? 'INVALID_RELATIVE_PATH: Relative target path must be non-empty.' : `${computedRes.code}: ${computedRes.message}`,
+        message: `${computedRes.code}: ${computedRes.message}`,
       };
     }
     const rootResolved = resolveMediaRootPath({

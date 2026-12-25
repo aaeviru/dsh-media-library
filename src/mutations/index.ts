@@ -57,6 +57,7 @@ export {
   type MediaRow,
 } from './transaction.ts'
 export {
+  attachHumanConfirmedPerformerTag,
   findActiveTagByNameOrAlias,
   resolveOrCreateCustomTag,
   resolveOrCreatePerformerTag,

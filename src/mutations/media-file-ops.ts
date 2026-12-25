@@ -10,7 +10,7 @@ import {
   verifySourceFile,
   type IngestionFileOps,
 } from '../fs-safe-ops.ts';
-import { findManifestTask } from '../ingestion/ingestion-service.ts';
+import { findManifestTask } from '../ingestion/task-queue.ts';
 import {
   joinContainedPath,
   joinRelativePath,

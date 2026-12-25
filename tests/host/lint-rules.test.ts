@@ -155,7 +155,7 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
   it('enforces Layer Dependency Gate: blocks upward/cycle/node:* imports across domain, db, search, and mutations (Issue #146 B6)', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lint-layers-'));
     try {
-      for (const dir of ['domain', 'db', 'search', 'mutations', 'client']) {
+      for (const dir of ['domain', 'db', 'tags', 'search', 'mutations', 'performers', 'client']) {
         fs.mkdirSync(path.join(tmpDir, 'src', dir), { recursive: true });
       }
 
@@ -176,6 +176,10 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
       fs.writeFileSync(
         path.join(tmpDir, 'src', 'db', 'ok.ts'),
         "import { x } from '../domain/ok.ts';\nexport const y = x;\n",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'tags', 'ok.ts'),
+        "import { y } from '../db/ok.ts';\nexport const t = y;\n",
       );
       fs.writeFileSync(
         path.join(tmpDir, 'src', 'search', 'ok.ts'),
@@ -214,6 +218,14 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
         ].join('\n') + '\n',
       );
       fs.writeFileSync(
+        path.join(tmpDir, 'src', 'tags', 'bad.ts'),
+        [
+          "import { m } from '../mutations/ok.ts';",
+          "import { p } from '../performers/index.ts';",
+          'export const bad = [m, p];',
+        ].join('\n') + '\n',
+      );
+      fs.writeFileSync(
         path.join(tmpDir, 'src', 'mutations', 'bad.ts'),
         "import { z } from '../search/ok.ts';\nexport const bad = z;\n",
       );
@@ -223,8 +235,8 @@ describe('Static Lint Rules Gate (Issue #28)', () => {
       const layerViolations = res.violations.filter((v) => v.includes('Layer Dependency Gate'));
       assert.equal(
         layerViolations.length,
-        9,
-        `Expected 9 Layer Dependency Gate violations, got:\n${res.violations.join('\n')}`,
+        11,
+        `Expected 11 Layer Dependency Gate violations, got:\n${res.violations.join('\n')}`,
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
