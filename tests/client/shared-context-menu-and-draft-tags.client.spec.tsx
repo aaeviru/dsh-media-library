@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { IngestionPanel } from '../../src/client/IngestionPanel.tsx';
 import type { MediaLibraryKey } from '../../src/client/locales.ts';
 import type { MediaLibraryNamespace } from '../../src/client/namespace.ts';
 import type { DraftTagPill } from '../../src/client/tag-draft-preview.ts';
 import { DraftTagEditor } from '../../src/client/ui/DraftTagEditor.tsx';
 import { FloatingContextMenu } from '../../src/client/ui/FloatingContextMenu.tsx';
+import type { IngestionManifest, StagingFileItem } from '../../src/types.ts';
 
 const t = (key: MediaLibraryKey) => key;
 
@@ -173,6 +175,124 @@ describe('DraftTagEditor', () => {
       expect((screen.getByTestId('demo-tag-picker-input') as HTMLInputElement).value).toBe('');
       expect(screen.queryByTestId('demo-blacklist-undo-bar')).toBeNull();
       expect(screen.queryByTestId('demo-tag-context-menu')).toBeNull();
+    });
+  });
+
+  it('submits Chinese comma, ideographic comma, and newline separated draft tags identically to preview pills in IngestionPanel', async () => {
+    const manifest: IngestionManifest = {
+      id: 77,
+      filename: 'clip.mp4',
+      sourceId: 'staging:clip.mp4:1024',
+      tempPath: '/tmp/staging/clip.mp4',
+      targetRootId: 'nas-main',
+      targetRelativePath: 'ingested/clip.mp4',
+      title: 'Clip Title',
+      catalogNumber: 'ABP-576',
+      mediaDate: '2026-01-15',
+      actresses: [],
+      tags: [],
+      metadataSource: null,
+      checksumSha256: '',
+      fileSize: 1024,
+      state: 'planned',
+      reviewDecision: 'pending',
+      lastError: null,
+      indexedMediaId: null,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const file: StagingFileItem = {
+      filename: manifest.filename,
+      relativePath: manifest.filename,
+      tempPath: manifest.tempPath,
+      targetRelativePath: manifest.targetRelativePath,
+      fileSize: manifest.fileSize,
+      mtimeIso: '2026-12-01T00:00:00.000Z',
+      catalogNumber: manifest.catalogNumber,
+      manifestId: manifest.id,
+      state: manifest.state,
+      reviewDecision: manifest.reviewDecision,
+    };
+    const reviewIngestion = vi.fn().mockResolvedValue({
+      ok: true,
+      value: { ok: true, manifest: { ...manifest, state: 'reviewed', reviewDecision: 'approved' } },
+    });
+    const mediaLibrary = {
+      spikeStatus: vi.fn().mockResolvedValue({
+        ok: true,
+        value: {
+          platform: 'win32',
+          nodeVersion: 'v22.0.0',
+          nodeSqliteAvailable: true,
+          localDataDir: '/tmp/dsh-test',
+          localDatabasePath: '/tmp/dsh-test/library.sqlite3',
+          spikeOverridePath: '/tmp/dsh-test/m1-spike.json',
+          activeUncRoot: '\\\\NAS\\Share',
+          ingestionTargetSubdir: 'ingested',
+          ingestionAutoDateSubdir: true,
+          roots: [{ rootId: 'nas-main', label: 'NAS Main', canonicalUncRoot: '\\\\NAS\\Share', enabled: true }],
+          items: [],
+        },
+      }),
+      listIngestionManifests: vi.fn().mockResolvedValue({ ok: true, value: [manifest] }),
+      listIngestionTasks: vi.fn().mockResolvedValue({ ok: true, value: [] }),
+      listPerformerAliases: vi.fn().mockResolvedValue({ ok: true, value: [] }),
+      listPerformerReviewQueue: vi.fn().mockResolvedValue({ ok: true, value: [] }),
+      listTags: vi.fn().mockResolvedValue({ ok: true, value: { tags: [], ambiguousAliases: [] } }),
+      previewTagNames: vi.fn().mockResolvedValue({ ok: true, value: [] }),
+      previewManifestPerformers: vi.fn().mockResolvedValue({
+        ok: true,
+        value: {
+          manifestId: manifest.id,
+          canCommit: true,
+          autoMatched: [],
+          humanResolved: [],
+          skipped: [],
+          skippedEntries: [],
+          pendingReview: [],
+          normalTags: [],
+        },
+      }),
+      scanStagingFiles: vi.fn().mockResolvedValue({
+        ok: true,
+        value: {
+          ok: true,
+          stagingDir: '/tmp/staging',
+          targetRootId: 'nas-main',
+          targetSubdir: 'ingested',
+          autoDateSubdir: true,
+          elapsedMs: 1,
+          files: [file],
+          manifests: [manifest],
+        },
+      }),
+      reviewIngestion,
+    } as unknown as MediaLibraryNamespace;
+
+    render(<IngestionPanel t={t} mediaLibrary={mediaLibrary} degraded={false} onCommitted={() => undefined} />);
+
+    fireEvent.click(screen.getByTestId('ingestion-scan-btn'));
+    const row = await screen.findByTestId('ingestion-row-77');
+    fireEvent.click(row);
+
+    const input = await screen.findByTestId('ingestion-tags-input');
+    fireEvent.change(input, { target: { value: 'Alpha，Beta、Gamma,Delta' } });
+
+    const preview = await screen.findByTestId('ingestion-tag-preview');
+    const renderedNames = Array.from(preview.querySelectorAll('[data-tag-name]')).map((el) =>
+      el.getAttribute('data-tag-name'),
+    );
+    expect(renderedNames).toEqual(['Alpha', 'Beta', 'Gamma', 'Delta']);
+
+    fireEvent.click(screen.getByTestId('ingestion-approve-btn'));
+    await waitFor(() => {
+      expect(reviewIngestion).toHaveBeenCalledWith(
+        expect.objectContaining({
+          manifestId: 77,
+          decision: 'approved',
+          newTagNames: ['Alpha', 'Beta', 'Gamma', 'Delta'],
+        }),
+      );
     });
   });
 });

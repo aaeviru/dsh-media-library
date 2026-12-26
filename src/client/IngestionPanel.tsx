@@ -728,7 +728,7 @@ export function IngestionPanel({
     const result = await mediaLibrary.reviewIngestion({
       manifestId: entry.manifest?.id, relativePath: entry.manifest ? undefined : entry.relativePath,
       decision: 'approved', title: activeDraft.title, mediaDate: activeDraft.mediaDate,
-      newTagNames: activeDraft.tagsText.split(',').map(s => s.trim()).filter(Boolean),
+      newTagNames: parseDraftTagNames(activeDraft.tagsText),
     });
     if (!result.ok) {
       setError(result.error.message || t('rpcError'));
