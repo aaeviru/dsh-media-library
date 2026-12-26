@@ -1,4 +1,4 @@
-import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BulkTagKindBackfillPreviewSuccess,
   BulkTagKindBackfillSource,
@@ -13,6 +13,7 @@ import type {
 } from '../types.ts';
 import type { MediaLibraryKey } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
+import { FloatingContextMenu } from './ui/FloatingContextMenu.tsx';
 import { TagBlacklistManager } from './ui/TagBlacklistManager.tsx';
 import { TagPicker } from './ui/TagPicker.tsx';
 import { cx } from './ui/primitives.ts';
@@ -95,7 +96,6 @@ export function TagManagementPanel({
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [detachedSelected, setDetachedSelected] = useState<TagSummary | null>(null);
   const [rowContextMenu, setRowContextMenu] = useState<TagRowContextMenu | null>(null);
-  const rowContextMenuRef = useRef<HTMLDivElement>(null);
 
   const [createName, setCreateName] = useState('');
   const [renameValue, setRenameValue] = useState('');
@@ -214,41 +214,6 @@ export function TagManagementPanel({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusRequest]);
-
-  useLayoutEffect(() => {
-    const menu = rowContextMenuRef.current;
-    if (!rowContextMenu || !menu) return;
-    const rect = menu.getBoundingClientRect();
-    const x = Math.max(8, Math.min(rowContextMenu.x, window.innerWidth - rect.width - 8));
-    const y = Math.max(8, Math.min(rowContextMenu.y, window.innerHeight - rect.height - 8));
-    if (x !== rowContextMenu.x || y !== rowContextMenu.y) {
-      setRowContextMenu({ ...rowContextMenu, x, y });
-    }
-  }, [rowContextMenu]);
-
-  useEffect(() => {
-    if (!rowContextMenu) return;
-    const dismissOnPointerDown = (ev: PointerEvent) => {
-      if (rowContextMenuRef.current?.contains(ev.target as Node | null)) return;
-      setRowContextMenu(null);
-    };
-    const dismiss = () => setRowContextMenu(null);
-    const onKeyDown = (ev: globalThis.KeyboardEvent) => {
-      if (ev.key === 'Escape') setRowContextMenu(null);
-    };
-    window.addEventListener('pointerdown', dismissOnPointerDown, true);
-    window.addEventListener('blur', dismiss);
-    window.addEventListener('resize', dismiss);
-    window.addEventListener('scroll', dismiss, true);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', dismissOnPointerDown, true);
-      window.removeEventListener('blur', dismiss);
-      window.removeEventListener('resize', dismiss);
-      window.removeEventListener('scroll', dismiss, true);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [rowContextMenu]);
 
   useEffect(() => {
     if (selectedId === null || selectedInPage) {
@@ -1615,14 +1580,13 @@ export function TagManagementPanel({
           ctxTag.kind === 'performer' || ctxTag.kind === 'seller' || ctxTag.kind === 'studio';
         const isPinned = topGroups.some((g) => g.type === 'category' && g.tagId === ctxTag.id);
         return (
-          <div
-            ref={rowContextMenuRef}
-            role="menu"
-            data-testid="tagmgmt-tag-context-menu"
-            style={{ left: rowContextMenu.x, top: rowContextMenu.y }}
-            className={css.contextMenu}
+          <FloatingContextMenu
+            x={rowContextMenu.x}
+            y={rowContextMenu.y}
+            testId="tagmgmt-tag-context-menu"
+            header={ctxTag.name}
+            onClose={() => setRowContextMenu(null)}
           >
-            <div className={css.contextMenuHead}>{ctxTag.name}</div>
             {ctxTag.archived ? (
               <button type="button" role="menuitem" disabled className={css.contextMenuItem}>
                 {t('errTagArchived')}
@@ -1664,7 +1628,7 @@ export function TagManagementPanel({
                 </button>
               </>
             ) : null}
-          </div>
+          </FloatingContextMenu>
         );
       })() : null}
       </>

@@ -12,7 +12,7 @@ import type {
   PerformerReviewReason,
   TagNameKindHint,
 } from '../types.ts';
-import { buildResolvedTagPreviewMap } from './tag-draft-preview.ts';
+import { buildResolvedTagPreviewMap, parseDraftTagNames } from './tag-draft-preview.ts';
 
 export interface BackfillPerformerOriginMeta {
   readonly origin: 'auto' | 'pending';
@@ -391,22 +391,6 @@ export function appendCandidateTagToDraft(
   };
 }
 
-export function appendCandidateTagsBatchToDraft(
-  draft: ReadyBackfillDraft,
-  rawCommaText: string,
-  existingMediaTags: readonly MediaTagChip[],
-): ReadyBackfillDraft {
-  const parts = rawCommaText
-    .split(/[\r\n,，、]+/)
-    .map((part) => part.trim())
-    .filter(Boolean);
-  let next = draft;
-  for (const part of parts) {
-    next = appendCandidateTagToDraft(next, part, existingMediaTags);
-  }
-  return next;
-}
-
 export function removeCandidateTagFromDraft(
   draft: ReadyBackfillDraft,
   indexToRemove: number,
@@ -464,10 +448,7 @@ export function replaceCandidateTagsFromText(
   existingMediaTags: readonly MediaTagChip[],
 ): ReadyBackfillDraft {
   const existingTagNorms = new Set(existingMediaTags.map((tag) => normalizeTagName(tag.name)));
-  const parts = rawCommaText
-    .split(/[\r\n,，、]+/)
-    .map((part) => part.trim())
-    .filter(Boolean);
+  const parts = parseDraftTagNames(rawCommaText);
 
   const seen = new Set<string>();
   const nextNames: string[] = [];

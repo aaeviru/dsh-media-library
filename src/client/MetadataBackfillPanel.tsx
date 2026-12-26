@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeTagName } from '../domain/normalize.ts';
 import type {
   MediaDetailItem,
@@ -21,7 +21,6 @@ import {
   createIdleBackfillDraft,
   createManualBackfillDraft,
   createReadyBackfillDraft,
-  removeCandidateTagFromDraft,
   removeCandidateTagsByPredicate,
   replaceCandidateTagsFromText,
   resolvePerformerDraftItem,
@@ -40,15 +39,14 @@ import {
   toPickedTagPreviewEntry,
 } from './tag-draft-preview.ts';
 import { useLiveTagPreview } from './useLiveTagPreview.ts';
+import { DraftTagEditor } from './ui/DraftTagEditor.tsx';
 import { MediaSortControls } from './ui/MediaSortControls.tsx';
 import { TagPicker } from './ui/TagPicker.tsx';
-import { TagQuickBrowser } from './ui/TagQuickBrowser.tsx';
 import { cx } from './ui/primitives.ts';
 import css from './ui/styles.module.css';
 import {
   buildTagVisualTooltip,
   getTagBadgeMeta,
-  getTagKindBadgeMeta,
   getTagSemanticChipClass,
 } from './ui/tag-visuals.ts';
 
@@ -371,22 +369,8 @@ export function MetadataBackfillPanel({
   const [mediaDetailsById, setMediaDetailsById] = useState<Record<string, MediaDetailItem>>({});
   const [draftsByMediaId, setDraftsByMediaId] = useState<Record<string, BackfillDraftState>>({});
   const [editingPerformerKey, setEditingPerformerKey] = useState<string | null>(null);
-  const [tagPickerQuery, setTagPickerQuery] = useState('');
   const [tagsTextInput, setTagsTextInput] = useState('');
   const lastTagsSyncKeyRef = useRef('');
-  const [blacklistUndo, setBlacklistUndo] = useState<{
-    readonly mediaId: string;
-    readonly tagName: string;
-    readonly pickedEntry: NormalTagPreviewEntry | null;
-    readonly addedToBlacklist: boolean;
-  } | null>(null);
-  const [chipContextMenu, setChipContextMenu] = useState<{
-    readonly tagName: string;
-    readonly idx: number;
-    readonly x: number;
-    readonly y: number;
-  } | null>(null);
-  const chipContextMenuRef = useRef<HTMLDivElement>(null);
   const fetchedActressesByMediaIdRef = useRef<
     Record<string, { readonly revision: number; readonly actresses: readonly string[] }>
   >({});
@@ -474,11 +458,8 @@ export function MetadataBackfillPanel({
     const targetId = focusRequest.mediaId;
     setSelectedMediaId(targetId);
     setEditingPerformerKey(null);
-    setTagPickerQuery('');
     setTagsTextInput('');
     lastTagsSyncKeyRef.current = '';
-    setBlacklistUndo(null);
-    setChipContextMenu(null);
     setError(null);
 
     let cancelled = false;
@@ -552,38 +533,6 @@ export function MetadataBackfillPanel({
     });
   }, [readyDraft, liveTagPreviewState, candidateRequestKey]);
 
-  const lockedTagIds = useMemo(
-    () => new Set((selectedMedia?.tags ?? []).map((tag) => tag.id)),
-    [selectedMedia],
-  );
-
-  const activeCandidateTagIds = useMemo(() => {
-    const ids = new Set<number>(lockedTagIds);
-    for (const pill of sortedCandidateTagPills) {
-      if (pill.matchedTagId !== null) ids.add(pill.matchedTagId);
-    }
-    return ids;
-  }, [lockedTagIds, sortedCandidateTagPills]);
-
-  const activeCandidateTagNamesNormalized = useMemo(() => {
-    const names = new Set<string>();
-    for (const tag of selectedMedia?.tags ?? []) {
-      const norm = normalizeTagName(tag.name);
-      if (norm) names.add(norm);
-    }
-    for (const raw of readyDraft?.candidateTagNames ?? EMPTY_TAG_NAMES) {
-      const norm = normalizeTagName(raw);
-      if (norm) names.add(norm);
-    }
-    for (const pill of sortedCandidateTagPills) {
-      if (pill.matchedTagName) {
-        const norm = normalizeTagName(pill.matchedTagName);
-        if (norm) names.add(norm);
-      }
-    }
-    return names;
-  }, [selectedMedia, readyDraft, sortedCandidateTagPills]);
-
   const candidateTagsSyncKey = readyDraft
     ? `${readyDraft.mediaId}\u0001${readyDraft.candidateTagNames.join('\0')}`
     : '';
@@ -599,124 +548,12 @@ export function MetadataBackfillPanel({
     }
   }, [readyDraft, candidateTagsSyncKey]);
 
-  useLayoutEffect(() => {
-    const menu = chipContextMenuRef.current;
-    if (!chipContextMenu || !menu) return;
-    const rect = menu.getBoundingClientRect();
-    const x = Math.max(8, Math.min(chipContextMenu.x, window.innerWidth - rect.width - 8));
-    const y = Math.max(8, Math.min(chipContextMenu.y, window.innerHeight - rect.height - 8));
-    if (x !== chipContextMenu.x || y !== chipContextMenu.y) {
-      setChipContextMenu({ ...chipContextMenu, x, y });
-    }
-  }, [chipContextMenu]);
-
-  useEffect(() => {
-    if (!chipContextMenu) return;
-    const handlePointerDown = (ev: PointerEvent) => {
-      if (chipContextMenuRef.current?.contains(ev.target as Node | null)) return;
-      setChipContextMenu(null);
-    };
-    const dismiss = () => setChipContextMenu(null);
-    const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
-      if (ev.key === 'Escape') setChipContextMenu(null);
-    };
-    window.addEventListener('pointerdown', handlePointerDown, true);
-    window.addEventListener('blur', dismiss);
-    window.addEventListener('resize', dismiss);
-    window.addEventListener('scroll', dismiss, true);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', handlePointerDown, true);
-      window.removeEventListener('blur', dismiss);
-      window.removeEventListener('resize', dismiss);
-      window.removeEventListener('scroll', dismiss, true);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [chipContextMenu]);
-
-  const canBlacklistTags = typeof mediaLibrary.addTagBlacklistEntries === 'function';
-  const hasNewCandidateTags = useMemo(
-    () => sortedCandidateTagPills.some((pill) => pill.matchedVia === 'new'),
-    [sortedCandidateTagPills],
-  );
-
-  const handleBlacklistCandidateTag = useCallback(
-    async (tagName: string) => {
-      if (!selectedMedia || !readyDraft || !mediaLibrary.addTagBlacklistEntries || degraded || submitting) {
-        return;
-      }
-      setChipContextMenu(null);
-      setError(null);
-      const norm = normalizeTagName(tagName);
-      const pickedEntry =
-        readyDraft.pickedTagEntries.find((entry) => normalizeTagName(entry.rawName) === norm) ?? null;
-      try {
-        const res = await mediaLibrary.addTagBlacklistEntries({ names: [tagName] });
-        if (!res.ok) {
-          setError(res.error.message || t('rpcError'));
-          return;
-        }
-        if (!res.value.ok) {
-          setError(res.value.message);
-          return;
-        }
-        updateSelectedDraft((cur) =>
-          cur.phase === 'ready'
-            ? removeCandidateTagsByPredicate(cur, (name) => normalizeTagName(name) === norm)
-            : cur,
-        );
-        setBlacklistUndo({
-          mediaId: selectedMedia.mediaId,
-          tagName,
-          pickedEntry,
-          addedToBlacklist: res.value.addedCount > 0,
-        });
-        onBlacklistChanged?.();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    },
-    [selectedMedia, readyDraft, mediaLibrary, degraded, submitting, t, updateSelectedDraft, onBlacklistChanged],
-  );
-
-  const handleUndoBlacklist = useCallback(async () => {
-    if (!blacklistUndo || !selectedMedia || blacklistUndo.mediaId !== selectedMedia.mediaId) return;
-    const undo = blacklistUndo;
-    setError(null);
-    try {
-      if (undo.addedToBlacklist && typeof mediaLibrary.removeTagBlacklistEntry === 'function') {
-        const res = await mediaLibrary.removeTagBlacklistEntry({ rawName: undo.tagName });
-        if (!res.ok) {
-          setError(res.error.message || t('rpcError'));
-          return;
-        }
-        if (!res.value.ok) {
-          setError(res.value.message);
-          return;
-        }
-        onBlacklistChanged?.();
-      }
-      updateSelectedDraft((cur) =>
-        cur.phase === 'ready'
-          ? appendCandidateTagToDraft(cur, undo.tagName, selectedMedia.tags, undo.pickedEntry)
-          : cur,
-      );
-      setBlacklistUndo(null);
-      setMessage(t('blacklistUndoneMsg'));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [blacklistUndo, selectedMedia, mediaLibrary, t, updateSelectedDraft, onBlacklistChanged]);
-
   const handleSelectRow = useCallback((item: MediaSearchItem) => {
     setPinnedItem((prev) => (prev && prev.mediaId === item.mediaId ? prev : null));
     setSelectedMediaId(item.mediaId);
     setEditingPerformerKey(null);
-    setTagPickerQuery('');
     setTagsTextInput('');
     lastTagsSyncKeyRef.current = '';
-    setBlacklistUndo(null);
-    setChipContextMenu(null);
     setError(null);
   }, []);
 
@@ -806,11 +643,8 @@ export function MetadataBackfillPanel({
   const handleCancelDraft = useCallback(() => {
     if (!selectedMedia) return;
     setEditingPerformerKey(null);
-    setTagPickerQuery('');
     setTagsTextInput('');
     lastTagsSyncKeyRef.current = '';
-    setBlacklistUndo(null);
-    setChipContextMenu(null);
     setError(null);
     setDraftsByMediaId((prev) => ({
       ...prev,
@@ -855,11 +689,8 @@ export function MetadataBackfillPanel({
       );
       setPinnedItem((prev) => (prev && prev.mediaId === updatedMedia.mediaId ? updatedMedia : prev));
       setEditingPerformerKey(null);
-      setTagPickerQuery('');
       setTagsTextInput('');
       lastTagsSyncKeyRef.current = '';
-      setBlacklistUndo(null);
-      setChipContextMenu(null);
       setDraftsByMediaId((prev) => ({
         ...prev,
         [updatedMedia.mediaId]: createIdleBackfillDraft(updatedMedia),
@@ -1401,242 +1232,88 @@ export function MetadataBackfillPanel({
                         })}
                       </div>
                     ) : null}
-                    <div data-testid="backfill-candidate-tags" className={css.stackSm}>
-                      <div className={css.rowBetween}>
-                        <span className={css.fieldLabel}>{t('backfillCandidateTagsHeading')}</span>
-                        {readyDraft.candidateTagNames.length > 0 ? (
-                          <div className={css.rowTight}>
-                            {hasNewCandidateTags ? (
-                              <button
-                                type="button"
-                                data-testid="backfill-clear-new-tags-btn"
-                                disabled={submitting || degraded}
-                                onClick={() => {
-                                  const newIndices = new Set(
-                                    sortedCandidateTagPills
-                                      .filter((pill) => pill.matchedVia === 'new')
-                                      .map((pill) => pill.idx),
-                                  );
-                                  updateSelectedDraft((cur) =>
-                                    cur.phase === 'ready'
-                                      ? removeCandidateTagsByPredicate(cur, (_name, idx) =>
-                                          newIndices.has(idx),
-                                        )
-                                      : cur,
-                                  );
-                                }}
-                                className={cx(css.btn, css.btnSm)}
-                              >
-                                {t('batchClearNewTagsBtn')}
-                              </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              data-testid="backfill-clear-all-tags-btn"
-                              disabled={submitting || degraded}
-                              onClick={() => {
-                                updateSelectedDraft((cur) =>
-                                  cur.phase === 'ready' ? clearAllCandidateTags(cur) : cur,
-                                );
-                              }}
-                              className={cx(css.btn, css.btnSm)}
-                            >
-                              {t('batchClearAllTagsBtn')}
-                            </button>
-                          </div>
-                        ) : null}
-                      </div>
-
-                      {blacklistUndo && blacklistUndo.mediaId === selectedMedia.mediaId ? (
-                        <div
-                          role="status"
-                          data-testid="backfill-blacklist-undo-bar"
-                          className={cx(css.banner, css.bannerWarn, css.blacklistUndoBar)}
-                        >
-                          <span>
-                            {t('blacklistUndoBannerPrefix')} <strong>{blacklistUndo.tagName}</strong>
-                          </span>
-                          <button
-                            type="button"
-                            data-testid="backfill-blacklist-undo-btn"
-                            disabled={submitting || degraded}
-                            onClick={() => void handleUndoBlacklist()}
-                            className={cx(css.btn, css.btnSm)}
-                          >
-                            {t('blacklistUndoBtn')}
-                          </button>
-                        </div>
-                      ) : null}
-
-                      {sortedCandidateTagPills.length === 0 ? (
-                        <span className={css.mutedSm}>{t('backfillCandidateTagsEmpty')}</span>
-                      ) : (
-                        <div className={css.rowTight}>
-                          {sortedCandidateTagPills.map(({ tagName, idx, matchedVia, matchedTagName, kind }) => {
-                            const kindBadge = getTagKindBadgeMeta(kind, t);
-                            const badgeText =
-                              matchedVia === 'name'
-                                ? t('tagPreviewExisting')
-                                : matchedVia === 'alias'
-                                  ? `${t('tagPreviewAlias')}→${matchedTagName ?? ''}`
-                                  : matchedVia === 'new'
-                                    ? `+ ${t('tagPreviewNew')}`
-                                    : matchedVia === 'unavailable'
-                                      ? t('tagPreviewUnavailable')
-                                      : t('tagPreviewPending');
-                            const pillToneClass =
-                              matchedVia === 'name' || matchedVia === 'alias'
-                                ? (getTagSemanticChipClass({ kind }) ?? css.pillChipSuccess)
-                                : matchedVia === 'new'
-                                  ? css.pillChipWarnDashed
-                                  : undefined;
-                            return (
-                              <span
-                                key={`${tagName}-${idx}`}
-                                data-tag-name={tagName}
-                                data-match-state={matchedVia}
-                                onContextMenu={(ev) => {
-                                  if (submitting || degraded) return;
-                                  ev.preventDefault();
-                                  ev.stopPropagation();
-                                  setChipContextMenu({ tagName, idx, x: ev.clientX, y: ev.clientY });
-                                }}
-                                className={cx(css.pillChip, css.pillChipStatic, pillToneClass)}
-                              >
-                                <span>{tagName}</span>
-                                {kindBadge ? (
-                                  <span className={cx(css.kindBadge, kindBadge.className)}>
-                                    {kindBadge.label}
-                                  </span>
-                                ) : null}
-                                <span className={css.mutedSm}>({badgeText})</span>
-                                <button
-                                  type="button"
-                                  data-testid={`backfill-remove-tag-${idx}`}
-                                  disabled={submitting || degraded}
-                                  aria-label={`Remove ${tagName}`}
-                                  onClick={() => {
-                                    updateSelectedDraft((cur) =>
-                                      cur.phase === 'ready'
-                                        ? removeCandidateTagFromDraft(cur, idx)
-                                        : cur,
-                                    );
-                                  }}
-                                  className={css.chipRemoveBtn}
-                                >
-                                  ×
-                                </button>
-                                {canBlacklistTags ? (
-                                  <button
-                                    type="button"
-                                    data-testid={`backfill-blacklist-tag-${idx}`}
-                                    disabled={submitting || degraded}
-                                    title={t('blacklistQuickActionTitle')}
-                                    aria-label={`${t('blacklistQuickActionAriaPrefix')} ${tagName}`}
-                                    onClick={() => void handleBlacklistCandidateTag(tagName)}
-                                    className={cx(css.chipRemoveBtn, css.chipBlacklistBtn)}
-                                  >
-                                    ⊘
-                                  </button>
-                                ) : null}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      <TagQuickBrowser
-                        t={t}
-                        mediaLibrary={mediaLibrary}
-                        topGroups={topGroups}
-                        refreshToken={refreshToken}
-                        lockedTagIds={lockedTagIds}
-                        activeTagIds={activeCandidateTagIds}
-                        activeTagNamesNormalized={activeCandidateTagNamesNormalized}
-                        selectedTagId={null}
-                        onPickTag={(tag) => {
-                          const pickedEntry = toPickedTagPreviewEntry(tag);
-                          updateSelectedDraft((cur) =>
-                            cur.phase === 'ready'
-                              ? appendCandidateTagToDraft(
-                                  cur,
-                                  tag.name,
-                                  selectedMedia.tags,
-                                  pickedEntry,
-                                )
-                              : cur,
+                    <DraftTagEditor
+                      t={t}
+                      mediaLibrary={mediaLibrary}
+                      topGroups={topGroups}
+                      refreshToken={refreshToken}
+                      scopeKey={`${selectedMedia.mediaId}:${focusRequest?.seq ?? 0}`}
+                      testIdPrefix="backfill"
+                      containerTestId="backfill-candidate-tags"
+                      heading={t('backfillCandidateTagsHeading')}
+                      emptyText={t('backfillCandidateTagsEmpty')}
+                      pills={sortedCandidateTagPills}
+                      lockedTags={selectedMedia.tags}
+                      editable={true}
+                      disabled={submitting || degraded}
+                      pickerPlaceholder={t('backfillTagPickerPlaceholder')}
+                      tagsText={tagsTextInput}
+                      onTagsTextChange={(nextText) => {
+                        setTagsTextInput(nextText);
+                        updateSelectedDraft((cur) => {
+                          if (cur.phase !== 'ready') return cur;
+                          const nextDraft = replaceCandidateTagsFromText(
+                            cur,
+                            nextText,
+                            selectedMedia.tags,
                           );
-                          setTagPickerQuery('');
-                        }}
-                        onUnpickTag={(tag) => {
-                          if (lockedTagIds.has(tag.id)) return;
-                          const targetNorm = normalizeTagName(tag.name);
-                          const pillByIdx = new Map(
-                            sortedCandidateTagPills.map((pill) => [pill.idx, pill]),
-                          );
-                          updateSelectedDraft((cur) => {
-                            if (cur.phase !== 'ready') return cur;
-                            let next = cur;
-                            for (let i = cur.candidateTagNames.length - 1; i >= 0; i--) {
-                              const raw = cur.candidateTagNames[i]!;
-                              const pill = pillByIdx.get(i);
-                              const matches =
-                                normalizeTagName(raw) === targetNorm ||
-                                pill?.matchedTagId === tag.id ||
-                                (pill?.matchedTagName
-                                  ? normalizeTagName(pill.matchedTagName) === targetNorm
-                                  : false);
-                              if (matches) {
-                                next = removeCandidateTagFromDraft(next, i);
-                              }
-                            }
-                            return next;
-                          });
-                        }}
-                        query={tagPickerQuery}
-                        onQueryChange={setTagPickerQuery}
-                        onCreateTag={(trimmedName) => {
-                          updateSelectedDraft((cur) =>
-                            cur.phase === 'ready'
-                              ? appendCandidateTagToDraft(cur, trimmedName, selectedMedia.tags)
-                              : cur,
-                          );
-                          setTagPickerQuery('');
-                        }}
-                        placeholder={t('backfillTagPickerPlaceholder')}
-                        noMatchText={t('batchNoMatch')}
-                        disabled={submitting || degraded}
-                        testIdPrefix="backfill-tag-browser"
-                        inputTestId="backfill-tag-picker-input"
-                        dropdownTestId="backfill-tag-picker-dropdown"
-                        optionTestIdPrefix="backfill-tag-picker-option-"
-                        createOptionTestId="backfill-tag-picker-create"
-                      />
-
-                      <input
-                        type="text"
-                        data-testid="backfill-tags-input"
-                        aria-label={t('backfillTagsInputLabel')}
-                        disabled={submitting || degraded}
-                        value={tagsTextInput}
-                        onChange={(e) => {
-                          const nextText = e.target.value;
-                          setTagsTextInput(nextText);
-                          updateSelectedDraft((cur) => {
-                            if (cur.phase !== 'ready') return cur;
-                            const nextDraft = replaceCandidateTagsFromText(
-                              cur,
-                              nextText,
-                              selectedMedia.tags,
-                            );
-                            lastTagsSyncKeyRef.current = `${nextDraft.mediaId}\u0001${nextDraft.candidateTagNames.join('\0')}`;
-                            return nextDraft;
-                          });
-                        }}
-                        placeholder={t('backfillTagsInputPlaceholder')}
-                        className={cx(css.control, css.controlFull)}
-                      />
-                    </div>
+                          lastTagsSyncKeyRef.current = `${nextDraft.mediaId}\u0001${nextDraft.candidateTagNames.join('\0')}`;
+                          return nextDraft;
+                        });
+                      }}
+                      tagsInputAriaLabel={t('backfillTagsInputLabel')}
+                      tagsInputPlaceholder={t('backfillTagsInputPlaceholder')}
+                      fullWidthInput={true}
+                      onPickTag={(tag) => {
+                        const pickedEntry = toPickedTagPreviewEntry(tag);
+                        updateSelectedDraft((cur) =>
+                          cur.phase === 'ready'
+                            ? appendCandidateTagToDraft(cur, tag.name, selectedMedia.tags, pickedEntry)
+                            : cur,
+                        );
+                      }}
+                      onCreateTag={(trimmedName) => {
+                        updateSelectedDraft((cur) =>
+                          cur.phase === 'ready'
+                            ? appendCandidateTagToDraft(cur, trimmedName, selectedMedia.tags)
+                            : cur,
+                        );
+                      }}
+                      onRemoveIndices={(indices) => {
+                        updateSelectedDraft((cur) =>
+                          cur.phase === 'ready'
+                            ? removeCandidateTagsByPredicate(cur, (_name, idx) => indices.has(idx))
+                            : cur,
+                        );
+                      }}
+                      onClearAll={() => {
+                        updateSelectedDraft((cur) =>
+                          cur.phase === 'ready' ? clearAllCandidateTags(cur) : cur,
+                        );
+                      }}
+                      onBlacklistRemoveTag={(_tagName, norm) => {
+                        const pickedEntry =
+                          readyDraft.pickedTagEntries.find(
+                            (entry) => normalizeTagName(entry.rawName) === norm,
+                          ) ?? null;
+                        updateSelectedDraft((cur) =>
+                          cur.phase === 'ready'
+                            ? removeCandidateTagsByPredicate(cur, (name) => normalizeTagName(name) === norm)
+                            : cur,
+                        );
+                        return pickedEntry;
+                      }}
+                      onBlacklistRestoreTag={(tagName, pickedEntry) => {
+                        updateSelectedDraft((cur) =>
+                          cur.phase === 'ready'
+                            ? appendCandidateTagToDraft(cur, tagName, selectedMedia.tags, pickedEntry)
+                            : cur,
+                        );
+                      }}
+                      onBlacklistChanged={onBlacklistChanged}
+                      onError={setError}
+                      onMessage={setMessage}
+                    />
                     {pendingPerformersCount > 0 ? (
                       <div
                         role="status"
@@ -1678,46 +1355,6 @@ export function MetadataBackfillPanel({
           )}
         </div>
       </div>
-
-      {chipContextMenu ? (
-        <div
-          ref={chipContextMenuRef}
-          role="menu"
-          data-testid="backfill-tag-context-menu"
-          style={{ left: chipContextMenu.x, top: chipContextMenu.y }}
-          className={css.contextMenu}
-        >
-          <div className={css.contextMenuHead}>{chipContextMenu.tagName}</div>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="backfill-ctx-remove-tag"
-            disabled={submitting || degraded}
-            onClick={() => {
-              const targetIdx = chipContextMenu.idx;
-              setChipContextMenu(null);
-              updateSelectedDraft((cur) =>
-                cur.phase === 'ready' ? removeCandidateTagFromDraft(cur, targetIdx) : cur,
-              );
-            }}
-            className={css.contextMenuItem}
-          >
-            {t('tagChipContextMenuRemove')}
-          </button>
-          {canBlacklistTags ? (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="backfill-ctx-blacklist-tag"
-              disabled={submitting || degraded}
-              onClick={() => void handleBlacklistCandidateTag(chipContextMenu.tagName)}
-              className={cx(css.contextMenuItem, css.contextMenuItemDanger)}
-            >
-              {t('tagChipContextMenuBlacklist')}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
     </section>
   );
 }

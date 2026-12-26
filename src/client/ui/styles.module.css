@@ -751,6 +751,9 @@
   color: var(--dsw-alias-label-tertiary);
   border-bottom: 1px solid var(--dsw-alias-border-l1);
   margin-bottom: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .topGroupCard {
@@ -1060,16 +1063,6 @@
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
-}
-
-.contextMenuHeader {
-  padding: 4px 8px;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
-  border-bottom: 1px solid var(--dsw-alias-border-l2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .contextMenuItem {
