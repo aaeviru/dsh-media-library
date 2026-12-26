@@ -470,4 +470,11 @@ describe('Client tag-draft-preview helper (Issue #71 B1..B3)', () => {
     assert.equal(tracker.isCurrent(seq3), true);
     assert.equal(seq3 > seq2 && seq2 > seq1, true);
   });
+
+  it('parseDraftTagNames splits ASCII commas, Chinese commas, ideographic commas, and newlines consistently', () => {
+    assert.deepEqual(
+      parseDraftTagNames('Alpha, Beta，Gamma、Delta\nEpsilon\r\n  Zeta  , , '),
+      ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta'],
+    );
+  });
 });

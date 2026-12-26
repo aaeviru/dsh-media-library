@@ -3,7 +3,6 @@ import {
   type MouseEvent as ReactMouseEvent,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -38,6 +37,7 @@ import {
   TagManagementPanel,
   type TagManagementFocusRequest,
 } from './TagManagementPanel.tsx';
+import { FloatingContextMenu } from './ui/FloatingContextMenu.tsx';
 import { MediaSortControls } from './ui/MediaSortControls.tsx';
 import {
   MediaSearchCoordinator,
@@ -216,9 +216,7 @@ export function MediaLibraryPanel({
   const [lastResult, setLastResult] = useState<MediaActionResult | null>(null);
   const [mediaOpStatus, setMediaOpStatus] = useState<{ readonly ok: boolean; readonly message: string } | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-  const contextMenuRef = useRef<HTMLDivElement>(null);
   const [tagContextMenu, setTagContextMenu] = useState<TagContextMenuState | null>(null);
-  const tagContextMenuRef = useRef<HTMLDivElement>(null);
   const [moveTarget, setMoveTarget] = useState<MediaSearchItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MediaSearchItem | null>(null);
   const [fileOpBusy, setFileOpBusy] = useState(false);
@@ -413,74 +411,6 @@ export function MediaLibraryPanel({
     },
     [selectTab],
   );
-
-  useLayoutEffect(() => {
-    const menu = tagContextMenuRef.current;
-    if (!tagContextMenu || !menu) return;
-    const rect = menu.getBoundingClientRect();
-    const x = Math.max(8, Math.min(tagContextMenu.x, window.innerWidth - rect.width - 8));
-    const y = Math.max(8, Math.min(tagContextMenu.y, window.innerHeight - rect.height - 8));
-    if (x !== tagContextMenu.x || y !== tagContextMenu.y) {
-      setTagContextMenu({ ...tagContextMenu, x, y });
-    }
-  }, [tagContextMenu]);
-
-  // Dismiss tag/group context menu via capture pointerdown (never blocked by stopPropagation), Escape, or blur
-  useEffect(() => {
-    if (!tagContextMenu) return;
-    const handlePointerDown = (ev: PointerEvent) => {
-      if (tagContextMenuRef.current?.contains(ev.target as Node | null)) return;
-      setTagContextMenu(null);
-    };
-    const dismiss = () => setTagContextMenu(null);
-    const handleKeyDown = (ev: globalThis.KeyboardEvent) => {
-      if (ev.key === 'Escape') setTagContextMenu(null);
-    };
-    window.addEventListener('pointerdown', handlePointerDown, true);
-    window.addEventListener('blur', dismiss);
-    window.addEventListener('resize', dismiss);
-    window.addEventListener('scroll', dismiss, true);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', handlePointerDown, true);
-      window.removeEventListener('blur', dismiss);
-      window.removeEventListener('resize', dismiss);
-      window.removeEventListener('scroll', dismiss, true);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [tagContextMenu]);
-
-  useLayoutEffect(() => {
-    const menu = contextMenuRef.current;
-    if (!contextMenu || !menu) return;
-    const rect = menu.getBoundingClientRect();
-    const x = Math.max(8, Math.min(contextMenu.x, window.innerWidth - rect.width - 8));
-    const y = Math.max(8, Math.min(contextMenu.y, window.innerHeight - rect.height - 8));
-    if (x !== contextMenu.x || y !== contextMenu.y) {
-      setContextMenu({ ...contextMenu, x, y });
-    }
-  }, [contextMenu]);
-
-  // Dismiss context menu on window click, viewport changes or Escape key
-  useEffect(() => {
-    if (!contextMenu) return;
-    const handleGlobalClick = () => setContextMenu(null);
-    const handleGlobalKeyDown = (ev: globalThis.KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        setContextMenu(null);
-      }
-    };
-    window.addEventListener('click', handleGlobalClick);
-    window.addEventListener('resize', handleGlobalClick);
-    window.addEventListener('scroll', handleGlobalClick, true);
-    window.addEventListener('keydown', handleGlobalKeyDown);
-    return () => {
-      window.removeEventListener('click', handleGlobalClick);
-      window.removeEventListener('resize', handleGlobalClick);
-      window.removeEventListener('scroll', handleGlobalClick, true);
-      window.removeEventListener('keydown', handleGlobalKeyDown);
-    };
-  }, [contextMenu]);
 
   const handleAction = useCallback(
     async (action: 'open' | 'reveal', mediaId: string) => {
@@ -1632,22 +1562,14 @@ export function MediaLibraryPanel({
         </section>
       </div>
 
-      {/* Floating Right-Click Context Menu */}
       {contextMenu ? (
-        <div
-          ref={contextMenuRef}
-          role="menu"
-          data-testid="media-row-context-menu"
-          onClick={(ev) => ev.stopPropagation()}
-          style={{
-            top: `${contextMenu.y}px`,
-            left: `${contextMenu.x}px`,
-          }}
-          className={css.contextMenu}
+        <FloatingContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          testId="media-row-context-menu"
+          header={`${contextMenu.filename} (#${contextMenu.mediaId})`}
+          onClose={() => setContextMenu(null)}
         >
-          <div className={css.contextMenuHeader}>
-            {contextMenu.filename} (#{contextMenu.mediaId})
-          </div>
           <button
             type="button"
             role="menuitem"
@@ -1696,23 +1618,21 @@ export function MediaLibraryPanel({
           >
             {t('contextMenuDelete')}
           </button>
-        </div>
+        </FloatingContextMenu>
       ) : null}
 
-      {/* Right-Click Context Menu for Tag Pills & Top-Level Groups */}
       {tagContextMenu ? (() => {
         if (tagContextMenu.kind === 'group') {
           const g = tagContextMenu.group;
           const idx = topGroups.findIndex((item) => item.groupKey === g.groupKey);
           return (
-            <div
-              ref={tagContextMenuRef}
-              role="menu"
-              data-testid="tag-context-menu"
-              style={{ left: tagContextMenu.x, top: tagContextMenu.y }}
-              className={css.contextMenu}
+            <FloatingContextMenu
+              x={tagContextMenu.x}
+              y={tagContextMenu.y}
+              testId="tag-context-menu"
+              header={getTopGroupLabel(g, t)}
+              onClose={() => setTagContextMenu(null)}
             >
-              <div className={css.contextMenuHead}>{getTopGroupLabel(g, t)}</div>
               {g.type === 'category' && g.tagId !== null ? (
                 <button
                   type="button"
@@ -1766,7 +1686,7 @@ export function MediaLibraryPanel({
                   </button>
                 </>
               ) : null}
-            </div>
+            </FloatingContextMenu>
           );
         }
 
@@ -1778,14 +1698,13 @@ export function MediaLibraryPanel({
           (g) => g.type === 'category' && g.tagId === tagContextMenu.tagId,
         );
         return (
-          <div
-            ref={tagContextMenuRef}
-            role="menu"
-            data-testid="tag-context-menu"
-            style={{ left: tagContextMenu.x, top: tagContextMenu.y }}
-            className={css.contextMenu}
+          <FloatingContextMenu
+            x={tagContextMenu.x}
+            y={tagContextMenu.y}
+            testId="tag-context-menu"
+            header={tagContextMenu.tagName}
+            onClose={() => setTagContextMenu(null)}
           >
-            <div className={css.contextMenuHead}>{tagContextMenu.tagName}</div>
             {isStructural ? (
               <button type="button" role="menuitem" disabled className={css.contextMenuItem}>
                 {t('tagCtxStructuralHint')}
@@ -1817,7 +1736,7 @@ export function MediaLibraryPanel({
             >
               {t('tagCtxManageTag')}
             </button>
-          </div>
+          </FloatingContextMenu>
         );
       })() : null}
 

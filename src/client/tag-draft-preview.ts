@@ -140,12 +140,9 @@ export function buildDraftTagPreviewSources(ctx: DraftTagPreviewContext): MergeT
   };
 }
 
-/**
- * Parse a comma-separated tag draft string into trimmed non-empty tag names.
- */
 export function parseDraftTagNames(tagsText: string): string[] {
   return tagsText
-    .split(',')
+    .split(/[\r\n,，、]+/)
     .map((s) => s.trim())
     .filter(Boolean);
 }
