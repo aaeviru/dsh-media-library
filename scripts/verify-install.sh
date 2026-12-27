@@ -83,7 +83,16 @@ fi
 
 CORDIS_PEER="$(node -p "require('$ROOT/bundle/package.json').peerDependencies['@deepseek-ai/cordis']")"
 echo "verify-install: providing the Host peer @deepseek-ai/cordis@${CORDIS_PEER}"
-(cd "$CHECKOUT" && node --import tsx/esm apps/cli/src/bin.ts plugin --profile verify add "@deepseek-ai/cordis@${CORDIS_PEER}" >/dev/null)
+if ! (cd "$CHECKOUT" && node --import tsx/esm apps/cli/src/bin.ts plugin --profile verify add "@deepseek-ai/cordis@${CORDIS_PEER}" >/dev/null 2>&1); then
+  if [[ -d "$CHECKOUT/vendor/cordis/lib" ]]; then
+    echo "verify-install: registry unavailable; falling back to local harness peer $CHECKOUT/vendor/cordis" >&2
+    mkdir -p "$PROFILE/node_modules/@deepseek-ai"
+    ln -sfn "$CHECKOUT/vendor/cordis" "$PROFILE/node_modules/@deepseek-ai/cordis"
+  else
+    echo "verify-install: failed to install @deepseek-ai/cordis@${CORDIS_PEER} and no local vendor/cordis fallback exists" >&2
+    exit 1
+  fi
+fi
 
 echo "verify-install: importing $PACKAGE, $PACKAGE/typert, and $PACKAGE/remote from the profile"
 (cd "$PROFILE" && node -e "

@@ -9,7 +9,7 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
   const transport = ctx.plugin(async (owner) => {
     await owner.remote.$mount(mediaLibraryRemote);
   });
-  const ui = ctx.inject(['remote.mediaLibrary', 'slots', 'locale'], (scope) => {
+  const ui = ctx.inject(['remote:mediaLibrary', 'slots', 'locale'], (scope) => {
     mountMediaLibrary(scope, scope.remote.mediaLibrary);
   });
   const dispose = ctx.effect(function* () {
