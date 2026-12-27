@@ -18,6 +18,7 @@ type Translate = (key: MediaLibraryKey) => string;
 const BULK_BACKFILL_TARGET_KINDS: readonly BulkTagKindBackfillTargetKind[] = ['performer', 'seller', 'studio'];
 
 export interface TagManagementStatusPatch {
+  readonly busy?: boolean | undefined;
   readonly message?: string | null | undefined;
   readonly error?: string | null | undefined;
 }
@@ -26,24 +27,24 @@ export interface BulkTagKindBackfillPanelProps {
   readonly t: Translate;
   readonly mediaLibrary: MediaLibraryNamespace;
   readonly tags: readonly TagSummary[];
+  readonly open: boolean;
   readonly busy: boolean;
   readonly invalidateToken: number;
-  readonly onBusyChange: (busy: boolean) => void;
   readonly onStatus: (status: TagManagementStatusPatch) => void;
   readonly onRefresh: (notifyExternal: boolean) => Promise<void>;
 }
 
 /**
- * Previewable bulk `tags.kind` backfill workflow. Incrementing `invalidateToken` discards any
- * in-flight or displayed preview after external tag updates.
+ * Previewable bulk `tags.kind` backfill workflow. Stays mounted while `open` is false so form
+ * selections survive toggling or sub-tab switches; incrementing `invalidateToken` clears stale previews.
  */
 export function BulkTagKindBackfillPanel({
   t,
   mediaLibrary,
   tags,
+  open,
   busy,
   invalidateToken,
-  onBusyChange,
   onStatus,
   onRefresh,
 }: BulkTagKindBackfillPanelProps) {
@@ -69,7 +70,7 @@ export function BulkTagKindBackfillPanel({
   }, [invalidateToken, invalidateBulkPreview]);
 
   useEffect(() => {
-    if (bulkSource !== 'parent_descendants') {
+    if (!open || bulkSource !== 'parent_descendants') {
       setBulkParentPool(null);
       return;
     }
@@ -93,13 +94,12 @@ export function BulkTagKindBackfillPanel({
     return () => {
       cancelled = true;
     };
-  }, [mediaLibrary, bulkSource, bulkParentQuery, bulkParentId, invalidateToken, tags]);
+  }, [mediaLibrary, open, bulkSource, bulkParentQuery, bulkParentId, invalidateToken, tags]);
 
   const handleBulkBackfillPreview = async () => {
     if (bulkSource === 'parent_descendants' && bulkParentId === null) return;
     const reqSeq = ++bulkPreviewSeqRef.current;
-    onBusyChange(true);
-    onStatus({ message: null, error: null });
+    onStatus({ busy: true, message: null, error: null });
     setBulkPreview(null);
     try {
       const res = await mediaLibrary.previewBulkTagKindBackfill({
@@ -116,14 +116,13 @@ export function BulkTagKindBackfillPanel({
       if (reqSeq !== bulkPreviewSeqRef.current) return;
       onStatus({ error: err instanceof Error ? err.message : String(err) });
     } finally {
-      onBusyChange(false);
+      onStatus({ busy: false });
     }
   };
 
   const handleBulkBackfillConfirm = async () => {
     if (!bulkPreview || bulkPreview.changes.length === 0) return;
-    onBusyChange(true);
-    onStatus({ message: null, error: null });
+    onStatus({ busy: true, message: null, error: null });
     try {
       const res = await mediaLibrary.applyBulkTagKindBackfill({
         source: bulkPreview.source,
@@ -164,7 +163,7 @@ export function BulkTagKindBackfillPanel({
     } catch (err) {
       onStatus({ error: err instanceof Error ? err.message : String(err) });
     } finally {
-      onBusyChange(false);
+      onStatus({ busy: false });
     }
   };
 
@@ -172,6 +171,8 @@ export function BulkTagKindBackfillPanel({
     const pool = bulkParentPool ?? (bulkParentQuery.trim() ? [] : tags);
     return pool.filter((tag) => !tag.archived);
   }, [bulkParentPool, bulkParentQuery, tags]);
+
+  if (!open) return null;
 
   return (
     <div data-testid="tagmgmt-bulk-backfill-panel" className={cx(css.panelCompact, css.stackSm)}>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   MergePreviewSuccess,
   MutationError,
@@ -7,7 +7,9 @@ import type {
   TagSummary,
   TopTagGroup,
 } from '../types.ts';
+import type { TagManagementStatusPatch } from './BulkTagKindBackfillPanel.tsx';
 import type { MediaLibraryKey } from './locales.ts';
+import { describeMutationError } from './mutation-errors.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
 import { TagPicker } from './ui/TagPicker.tsx';
 import { cx } from './ui/primitives.ts';
@@ -21,47 +23,50 @@ const EDITABLE_TAG_KINDS: readonly TagKind[] = ['custom', 'performer', 'seller',
 export interface ArchiveBlacklistRequest {
   readonly tagId: number;
   readonly seq: number;
+  readonly consume: () => void;
 }
 
-export type TagActionResult =
-  | { readonly ok: true; readonly value: { readonly ok: true } | MutationError | { readonly ok: false; readonly message: string } }
-  | { readonly ok: false; readonly error: { readonly message: string } };
-
-export type RunTagAction = (
-  call: () => Promise<TagActionResult>,
-  successMessage: string | ((value: Record<string, unknown>) => string | null) | null,
-  after?: (value: Record<string, unknown>) => void,
-  options?: { readonly refresh?: boolean | undefined },
-) => Promise<void>;
+export interface TagDetailMutationOutcome {
+  readonly reload?: boolean | undefined;
+  readonly notifyExternal?: boolean | undefined;
+  readonly invalidateBulk?: boolean | undefined;
+  readonly blacklistCount?: number | undefined;
+}
 
 export interface TagDetailEditorProps {
   readonly t: Translate;
   readonly mediaLibrary: MediaLibraryNamespace;
-  readonly selected: TagSummary;
+  readonly visible: boolean;
+  readonly selected: TagSummary | null;
   readonly tags: readonly TagSummary[];
   readonly topGroups: readonly TopTagGroup[];
   readonly busy: boolean;
   readonly degraded: boolean;
   readonly archiveBlacklistRequest?: ArchiveBlacklistRequest | null | undefined;
-  readonly runAction: RunTagAction;
-  readonly onBlacklistUpdated: (count: number) => void;
+  readonly onStatus: (patch: TagManagementStatusPatch) => void;
+  readonly onMutated: (outcome?: TagDetailMutationOutcome) => Promise<void>;
   readonly onJumpToTag: (ref: TagRelationRef) => void;
 }
 
+/**
+ * Single-tag detail editor. Stays mounted while `visible` is false so in-progress form edits and
+ * merge previews survive switching to the Blacklist sub-tab and returning.
+ */
 export function TagDetailEditor({
   t,
   mediaLibrary,
+  visible,
   selected,
   tags,
   topGroups,
   busy,
   degraded,
   archiveBlacklistRequest,
-  runAction,
-  onBlacklistUpdated,
+  onStatus,
+  onMutated,
   onJumpToTag,
 }: TagDetailEditorProps) {
-  const [renameValue, setRenameValue] = useState(selected.name);
+  const [renameValue, setRenameValue] = useState(selected?.name ?? '');
   const [aliasValue, setAliasValue] = useState('');
   const [mergeSourceId, setMergeSourceId] = useState<number | null>(null);
   const [mergeQuery, setMergeQuery] = useState('');
@@ -70,9 +75,10 @@ export function TagDetailEditor({
   const [parentOptionPool, setParentOptionPool] = useState<readonly TagSummary[] | null>(null);
   const [preview, setPreview] = useState<MergePreviewSuccess | null>(null);
   const [confirmingArchive, setConfirmingArchive] = useState(false);
-  const [confirmingArchiveBlacklist, setConfirmingArchiveBlacklist] = useState(false);
+  const [confirmingArchiveBlacklistTagId, setConfirmingArchiveBlacklistTagId] = useState<number | null>(null);
   const [detachOnArchiveBlacklist, setDetachOnArchiveBlacklist] = useState(true);
   const lastHandledArchiveBlacklistSeqRef = useRef(0);
+  const selectedId = selected?.id ?? null;
 
   useEffect(() => {
     setAliasValue('');
@@ -82,16 +88,14 @@ export function TagDetailEditor({
     setParentCandidateId(null);
     setParentQuery('');
     setConfirmingArchive(false);
+    setConfirmingArchiveBlacklistTagId((cur) => (cur === selectedId ? cur : null));
     setDetachOnArchiveBlacklist(true);
-    setConfirmingArchiveBlacklist((cur) =>
-      archiveBlacklistRequest?.tagId === selected.id ? cur : false,
-    );
-  }, [selected.id]);
+  }, [selectedId]);
 
   useEffect(() => {
     if (
       !archiveBlacklistRequest ||
-      archiveBlacklistRequest.tagId !== selected.id ||
+      archiveBlacklistRequest.tagId !== selectedId ||
       archiveBlacklistRequest.seq <= lastHandledArchiveBlacklistSeqRef.current
     ) {
       return;
@@ -99,15 +103,16 @@ export function TagDetailEditor({
     lastHandledArchiveBlacklistSeqRef.current = archiveBlacklistRequest.seq;
     setConfirmingArchive(false);
     setDetachOnArchiveBlacklist(true);
-    setConfirmingArchiveBlacklist(true);
-  }, [archiveBlacklistRequest, selected.id]);
+    setConfirmingArchiveBlacklistTagId(archiveBlacklistRequest.tagId);
+    archiveBlacklistRequest.consume();
+  }, [archiveBlacklistRequest, selectedId]);
 
   useEffect(() => {
-    setRenameValue(selected.name);
-  }, [selected.id, selected.name]);
+    setRenameValue(selected?.name ?? '');
+  }, [selected?.id, selected?.name]);
 
   useEffect(() => {
-    if (selected.archived) {
+    if (!selected || selected.archived) {
       setParentOptionPool(null);
       return;
     }
@@ -131,30 +136,70 @@ export function TagDetailEditor({
     return () => {
       cancelled = true;
     };
-  }, [mediaLibrary, selected.id, selected.archived, selected.revision, parentQuery]);
+  }, [mediaLibrary, selected?.id, selected?.archived, selected?.revision, parentQuery]);
 
-  const handleRename = () =>
-    runAction(
+  const runMutation = useCallback(
+    async (
+      call: () => Promise<
+        | { readonly ok: true; readonly value: { readonly ok: true } | MutationError }
+        | { readonly ok: false; readonly error: { readonly message: string } }
+      >,
+      successMessage: string,
+      after?: (value: Record<string, unknown>) => void,
+    ) => {
+      onStatus({ busy: true, message: null, error: null });
+      try {
+        const res = await call();
+        if (!res.ok) {
+          onStatus({ error: res.error.message || t('rpcError') });
+          return;
+        }
+        const value = res.value;
+        if (value.ok) {
+          onStatus({ message: successMessage });
+          after?.(value as unknown as Record<string, unknown>);
+          await onMutated({ reload: true, notifyExternal: true, invalidateBulk: true });
+        } else {
+          onStatus({ error: describeMutationError(t, value) });
+          await onMutated({ reload: true });
+        }
+      } catch (err) {
+        onStatus({ error: err instanceof Error ? err.message : String(err) });
+      } finally {
+        onStatus({ busy: false });
+      }
+    },
+    [onStatus, onMutated, t],
+  );
+
+  const handleRename = () => {
+    if (!selected) return;
+    return runMutation(
       () => mediaLibrary.renameTag({ tagId: selected.id, name: renameValue, expectedRevision: selected.revision }),
       t('tagMgmtSaved'),
     );
+  };
 
-  const handleAddAlias = () =>
-    runAction(
+  const handleAddAlias = () => {
+    if (!selected) return;
+    return runMutation(
       () => mediaLibrary.addAlias({ tagId: selected.id, alias: aliasValue, expectedRevision: selected.revision }),
       t('tagMgmtSaved'),
       () => setAliasValue(''),
     );
+  };
 
-  const handleRemoveAlias = (alias: string) =>
-    runAction(
+  const handleRemoveAlias = (alias: string) => {
+    if (!selected) return;
+    return runMutation(
       () => mediaLibrary.removeAlias({ tagId: selected.id, alias, expectedRevision: selected.revision }),
       t('tagMgmtSaved'),
     );
+  };
 
   const handleAddParent = () => {
-    if (parentCandidateId === null) return;
-    return runAction(
+    if (!selected || parentCandidateId === null) return;
+    return runMutation(
       () =>
         mediaLibrary.addTagParent({
           tagId: selected.id,
@@ -169,8 +214,9 @@ export function TagDetailEditor({
     );
   };
 
-  const handleRemoveParent = (parentTagId: number) =>
-    runAction(
+  const handleRemoveParent = (parentTagId: number) => {
+    if (!selected) return;
+    return runMutation(
       () =>
         mediaLibrary.removeTagParent({
           tagId: selected.id,
@@ -179,10 +225,11 @@ export function TagDetailEditor({
         }),
       t('tagMgmtSaved'),
     );
+  };
 
   const handleUpdateKind = (nextKind: TagKind) => {
-    if ((selected.kind ?? 'custom') === nextKind) return;
-    return runAction(
+    if (!selected || (selected.kind ?? 'custom') === nextKind) return;
+    return runMutation(
       () =>
         mediaLibrary.updateTagKind({
           tagId: selected.id,
@@ -193,8 +240,9 @@ export function TagDetailEditor({
     );
   };
 
-  const handleToggleTopGroup = (nextPinned: boolean) =>
-    runAction(
+  const handleToggleTopGroup = (nextPinned: boolean) => {
+    if (!selected) return;
+    return runMutation(
       () =>
         mediaLibrary.setTagTopGroup({
           tagId: selected.id,
@@ -203,6 +251,7 @@ export function TagDetailEditor({
         }),
       t('tagMgmtSaved'),
     );
+  };
 
   const handleMoveTopGroup = (groupKey: string, delta: -1 | 1) => {
     const idx = topGroups.findIndex((g) => g.groupKey === groupKey);
@@ -211,72 +260,97 @@ export function TagDetailEditor({
     const keys = topGroups.map((g) => g.groupKey);
     const [moved] = keys.splice(idx, 1);
     keys.splice(nextIdx, 0, moved!);
-    return runAction(() => mediaLibrary.reorderTopTagGroups({ groupKeys: keys }), t('tagMgmtSaved'));
+    return runMutation(() => mediaLibrary.reorderTopTagGroups({ groupKeys: keys }), t('tagMgmtSaved'));
   };
 
   const handleArchive = () => {
+    if (!selected) return;
     setConfirmingArchive(false);
-    setConfirmingArchiveBlacklist(false);
+    setConfirmingArchiveBlacklistTagId((cur) => (cur === selected.id ? cur : null));
     setDetachOnArchiveBlacklist(true);
-    return runAction(
+    return runMutation(
       () => mediaLibrary.archiveTag({ tagId: selected.id, expectedRevision: selected.revision }),
       t('tagMgmtSaved'),
     );
   };
 
-  const handleArchiveAndBlacklist = () => {
-    if (typeof mediaLibrary.archiveAndBlacklistTag !== 'function') return;
-    return runAction(
-      () =>
-        mediaLibrary.archiveAndBlacklistTag({
-          tagId: selected.id,
-          expectedRevision: selected.revision,
-          detachFromMedia: selected.mediaCount > 0 ? detachOnArchiveBlacklist : false,
-        }),
-      `${t('tagMgmtArchiveBlacklistDone')}: ${selected.name}`,
-      (value) => {
-        setConfirmingArchiveBlacklist(false);
-        if (Array.isArray(value.entries)) {
-          onBlacklistUpdated(value.entries.length);
-        }
-      },
-    );
+  const handleArchiveAndBlacklist = async () => {
+    if (!selected || typeof mediaLibrary.archiveAndBlacklistTag !== 'function') return;
+    onStatus({ busy: true, message: null, error: null });
+    try {
+      const res = await mediaLibrary.archiveAndBlacklistTag({
+        tagId: selected.id,
+        expectedRevision: selected.revision,
+        detachFromMedia: selected.mediaCount > 0 ? detachOnArchiveBlacklist : false,
+      });
+      if (!res.ok) {
+        onStatus({ error: res.error.message || t('rpcError') });
+      } else if (res.value.ok) {
+        setConfirmingArchiveBlacklistTagId(null);
+        onStatus({ message: `${t('tagMgmtArchiveBlacklistDone')}: ${selected.name}` });
+        await onMutated({
+          reload: true,
+          notifyExternal: true,
+          invalidateBulk: true,
+          blacklistCount: res.value.entries.length,
+        });
+      } else {
+        onStatus({ error: describeMutationError(t, res.value) });
+      }
+    } catch (err) {
+      onStatus({ error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      onStatus({ busy: false });
+    }
   };
 
-  const handleBlacklistArchivedTag = () => {
-    if (typeof mediaLibrary.addTagBlacklistEntries !== 'function') return;
-    return runAction(
-      () => mediaLibrary.addTagBlacklistEntries({ names: [selected.name] }),
-      (value) => `${t('blacklistAddedPrefix')}: ${String(value.addedCount ?? 0)}`,
-      (value) => {
-        if (Array.isArray(value.entries)) {
-          onBlacklistUpdated(value.entries.length);
-        }
-      },
-      { refresh: false },
-    );
+  const handleBlacklistArchivedTag = async () => {
+    if (!selected || typeof mediaLibrary.addTagBlacklistEntries !== 'function') return;
+    onStatus({ busy: true, message: null, error: null });
+    try {
+      const res = await mediaLibrary.addTagBlacklistEntries({ names: [selected.name] });
+      if (!res.ok) {
+        onStatus({ error: res.error.message || t('rpcError') });
+      } else if (res.value.ok) {
+        onStatus({ message: `${t('blacklistAddedPrefix')}: ${res.value.addedCount}` });
+        await onMutated({ blacklistCount: res.value.entries.length });
+      } else {
+        onStatus({ error: res.value.message });
+      }
+    } catch (err) {
+      onStatus({ error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      onStatus({ busy: false });
+    }
   };
 
-  const handleRestore = () =>
-    runAction(
+  const handleRestore = () => {
+    if (!selected) return;
+    return runMutation(
       () => mediaLibrary.restoreTag({ tagId: selected.id, expectedRevision: selected.revision }),
       t('tagMgmtSaved'),
     );
+  };
 
-  const handlePreview = () => {
-    if (mergeSourceId === null) return;
+  const handlePreview = async () => {
+    if (!selected || mergeSourceId === null) return;
+    onStatus({ busy: true, message: null, error: null });
     setPreview(null);
-    return runAction(
-      () => mediaLibrary.previewMerge({ targetTagId: selected.id, sourceTagId: mergeSourceId }),
-      null,
-      (value) => setPreview(value as unknown as MergePreviewSuccess),
-      { refresh: false },
-    );
+    try {
+      const res = await mediaLibrary.previewMerge({ targetTagId: selected.id, sourceTagId: mergeSourceId });
+      if (!res.ok) onStatus({ error: res.error.message || t('rpcError') });
+      else if (res.value.ok) setPreview(res.value);
+      else onStatus({ error: describeMutationError(t, res.value) });
+    } catch (err) {
+      onStatus({ error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      onStatus({ busy: false });
+    }
   };
 
   const handleMergeConfirm = () => {
     if (!preview) return;
-    return runAction(
+    return runMutation(
       () =>
         mediaLibrary.mergeTags({
           targetTagId: preview.targetTagId,
@@ -294,14 +368,14 @@ export function TagDetailEditor({
   };
 
   const parentCandidates = useMemo(() => {
-    if (selected.archived) return [];
+    if (!selected || selected.archived) return [];
     const attached = new Set(selected.parentIds ?? selected.parents?.map((p) => p.id) ?? []);
     const pool = parentOptionPool ?? (parentQuery.trim() ? [] : tags);
     return pool.filter((tag) => !tag.archived && tag.id !== selected.id && !attached.has(tag.id));
   }, [parentOptionPool, parentQuery, tags, selected]);
 
   const mergeCandidates = useMemo(() => {
-    const active = tags.filter((tag) => !tag.archived && tag.id !== selected.id);
+    const active = tags.filter((tag) => !tag.archived && tag.id !== selectedId);
     const trimmed = mergeQuery.trim().toLowerCase();
     if (!trimmed) return active;
     const selectedSource = active.find((tag) => tag.id === mergeSourceId);
@@ -314,7 +388,9 @@ export function TagDetailEditor({
         String(tag.id) === trimmed.replace(/^#/, '') ||
         tag.aliases.some((alias) => alias.toLowerCase().includes(trimmed)),
     );
-  }, [tags, selected.id, mergeQuery, mergeSourceId]);
+  }, [tags, selectedId, mergeQuery, mergeSourceId]);
+
+  if (!visible || !selected) return null;
 
   const pinnedIdx = topGroups.findIndex((g) => g.type === 'category' && g.tagId === selected.id);
   const pinnedGroup = pinnedIdx >= 0 ? topGroups[pinnedIdx]! : null;
@@ -394,14 +470,14 @@ export function TagDetailEditor({
               {t('tagMgmtArchiveCancelBtn')}
             </button>
           </span>
-        ) : confirmingArchiveBlacklist ? null : (
+        ) : confirmingArchiveBlacklistTagId === selected.id ? null : (
           <span className={css.rowTight}>
             <button
               type="button"
               data-testid="tagmgmt-archive-btn"
               disabled={busy}
               onClick={() => {
-                setConfirmingArchiveBlacklist(false);
+                setConfirmingArchiveBlacklistTagId(null);
                 setConfirmingArchive(true);
               }}
               className={cx(css.btn, css.btnDanger)}
@@ -416,7 +492,7 @@ export function TagDetailEditor({
                 onClick={() => {
                   setConfirmingArchive(false);
                   setDetachOnArchiveBlacklist(true);
-                  setConfirmingArchiveBlacklist(true);
+                  setConfirmingArchiveBlacklistTagId(selected.id);
                 }}
                 className={cx(css.btn, css.btnDanger)}
               >
@@ -427,7 +503,7 @@ export function TagDetailEditor({
         )}
       </div>
 
-      {confirmingArchiveBlacklist && !selected.archived ? (
+      {confirmingArchiveBlacklistTagId === selected.id && !selected.archived ? (
         <div
           role="alert"
           data-testid="tagmgmt-archive-blacklist-confirm"
@@ -471,7 +547,7 @@ export function TagDetailEditor({
               type="button"
               data-testid="tagmgmt-archive-blacklist-cancel-btn"
               disabled={busy}
-              onClick={() => setConfirmingArchiveBlacklist(false)}
+              onClick={() => setConfirmingArchiveBlacklistTagId(null)}
               className={css.btn}
             >
               {t('tagMgmtArchiveCancelBtn')}
