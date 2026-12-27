@@ -127,54 +127,43 @@ describe('DraftTagEditor', () => {
 
   it('resets picker query, blacklist undo banner, and open chip context menu when scopeKey changes', async () => {
     const mediaLibrary = createMockMediaLibrary();
-    const onRemove = vi.fn().mockReturnValue(null);
-    const onRestore = vi.fn();
+    const onChange = vi.fn();
 
     const makeProps = (scopeKey: string) => ({
+      variant: 'backfill' as const,
       t,
       mediaLibrary,
       scopeKey,
-      testIdPrefix: 'demo',
-      containerTestId: 'demo-container',
-      heading: 'Draft Tags',
       pills: samplePills,
-      editable: true,
-      disabled: false,
-      pickerPlaceholder: 'Pick tag',
-      tagsText: 'SpamTag',
-      onTagsTextChange: () => undefined,
-      onPickTag: () => undefined,
-      onCreateTag: () => undefined,
-      onRemoveIndices: () => undefined,
-      onClearAll: () => undefined,
-      onBlacklistRemoveTag: onRemove,
-      onBlacklistRestoreTag: onRestore,
+      onChange,
       onError: () => undefined,
     });
 
     const { rerender } = render(<DraftTagEditor {...makeProps('item-1')} />);
 
-    const pickerInput = screen.getByTestId('demo-tag-picker-input') as HTMLInputElement;
+    const pickerInput = screen.getByTestId('backfill-tag-picker-input') as HTMLInputElement;
     fireEvent.change(pickerInput, { target: { value: 'abc' } });
     expect(pickerInput.value).toBe('abc');
 
-    fireEvent.click(screen.getByTestId('demo-blacklist-tag-0'));
+    fireEvent.click(screen.getByTestId('backfill-blacklist-tag-0'));
     await waitFor(() => {
-      expect(screen.getByTestId('demo-blacklist-undo-bar')).toBeTruthy();
+      expect(screen.getByTestId('backfill-blacklist-undo-bar')).toBeTruthy();
     });
-    expect(onRemove).toHaveBeenCalledWith('SpamTag', 'spamtag');
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({ tagsText: '', tagNames: [], source: 'list' }),
+    );
 
-    const chip = screen.getByTestId('demo-container').querySelector('[data-tag-name="SpamTag"]');
+    const chip = screen.getByTestId('backfill-candidate-tags').querySelector('[data-tag-name="SpamTag"]');
     expect(chip).toBeTruthy();
     fireEvent.contextMenu(chip!, { clientX: 50, clientY: 50 });
-    expect(screen.getByTestId('demo-tag-context-menu')).toBeTruthy();
+    expect(screen.getByTestId('backfill-tag-context-menu')).toBeTruthy();
 
     rerender(<DraftTagEditor {...makeProps('item-2')} />);
 
     await waitFor(() => {
-      expect((screen.getByTestId('demo-tag-picker-input') as HTMLInputElement).value).toBe('');
-      expect(screen.queryByTestId('demo-blacklist-undo-bar')).toBeNull();
-      expect(screen.queryByTestId('demo-tag-context-menu')).toBeNull();
+      expect((screen.getByTestId('backfill-tag-picker-input') as HTMLInputElement).value).toBe('');
+      expect(screen.queryByTestId('backfill-blacklist-undo-bar')).toBeNull();
+      expect(screen.queryByTestId('backfill-tag-context-menu')).toBeNull();
     });
   });
 
