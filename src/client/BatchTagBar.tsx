@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { MediaSearchItem, TopTagGroup } from '../types.ts';
-import { describeMutationError } from './TagManagementPanel.tsx';
+import { describeMutationError } from './mutation-errors.ts';
 import type { MediaLibraryKey } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
 import { TagQuickBrowser } from './ui/TagQuickBrowser.tsx';
