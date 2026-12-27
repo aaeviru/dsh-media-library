@@ -113,7 +113,7 @@ export async function openMediaLibrarySettings(page) {
     return;
   }
   const pkgRowBtn = page.locator(
-    'li[data-plugin-package="@deepseek-ai/dsh-experimental-media-library"] button[type="button"]:not([role="switch"])',
+    '[data-plugin-package="@deepseek-ai/dsh-experimental-media-library"] button[type="button"]:not([role="switch"])',
   ).first();
   if (await pkgRowBtn.isVisible().catch(() => false)) {
     await pkgRowBtn.click();
