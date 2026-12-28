@@ -15,6 +15,7 @@ export interface IngestionPanelProps {
   readonly t: Translate;
   readonly mediaLibrary: MediaLibraryNamespace;
   readonly degraded: boolean;
+  readonly active?: boolean | undefined;
   readonly topGroups?: readonly TopTagGroup[] | undefined;
   readonly refreshToken?: number | undefined;
   readonly onCommitted: () => void;
@@ -25,12 +26,13 @@ export function IngestionPanel({
   t,
   mediaLibrary,
   degraded,
+  active = true,
   topGroups,
   refreshToken = 0,
   onCommitted,
   onBlacklistChanged,
 }: IngestionPanelProps) {
-  const s = useIngestionSession({ t, mediaLibrary, onCommitted });
+  const s = useIngestionSession({ t, mediaLibrary, active, onCommitted });
   const { selected, activeDraft, serverFallback } = s;
   const isIndexed = selected?.manifest?.state === 'indexed';
   const detailLocked = s.busy || s.selectedFrozen || degraded || isIndexed;

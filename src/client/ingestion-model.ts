@@ -4,6 +4,8 @@ import type {
   IngestionManifest,
   IngestionTask,
   ManifestPerformerPreview,
+  PerformerAliasRecord,
+  PerformerReviewItem,
   StagingFileItem,
 } from '../types.ts';
 import { resolveDraftTagPills } from './tag-draft-preview.ts';
@@ -184,4 +186,55 @@ export function computeTargetRelativePathPreview(
     : `${String(now.getFullYear()).padStart(4, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}`;
   const joined = joinRelativePath(cleanSubdir, yyyyMm, selected.filename);
   return joined.ok ? joined.path : selected.targetRelativePath;
+}
+
+export interface IngestionPollGateInput {
+  readonly active: boolean;
+  readonly pageVisible: boolean;
+  readonly hasRunningHostTask: boolean;
+  readonly hasLocalExecution: boolean;
+  readonly busyOp: string | null;
+}
+
+export function shouldPollIngestionServer(state: IngestionPollGateInput): boolean {
+  if (!state.active || !state.pageVisible) return false;
+  return state.hasRunningHostTask || state.hasLocalExecution || state.busyOp === 'fetch';
+}
+
+export function buildPerformerPreviewKey(
+  manifest: IngestionManifest | null,
+  aliases: readonly PerformerAliasRecord[],
+  pendingQueue: readonly PerformerReviewItem[],
+): string | null {
+  if (!manifest) return null;
+  return JSON.stringify({
+    m: [
+      manifest.id,
+      manifest.state,
+      manifest.reviewDecision,
+      manifest.updatedAt,
+      manifest.actresses,
+      manifest.tags.map((t) => [t.name, t.tagId ?? null, t.kind ?? null]),
+    ],
+    a: aliases.map((a) => [
+      a.id,
+      a.rawAlias,
+      a.tagId,
+      a.tagName,
+      a.targetArchived,
+      a.needsRemediation,
+      a.policy,
+      a.updatedAt,
+    ]),
+    q: pendingQueue.map((q) => [
+      q.id,
+      q.manifestId,
+      q.rawName,
+      q.reason,
+      q.status,
+      q.resolutionMode,
+      q.resolvedTagId,
+      q.updatedAt,
+    ]),
+  });
 }

@@ -10,10 +10,12 @@ import type {
   StagingFileItem,
 } from '../types.ts';
 import {
+  buildPerformerPreviewKey,
   buildServerDraftFields,
   findFrozenManifests,
   findSelectedStagingEntry,
   reconcileStagingEntries,
+  shouldPollIngestionServer,
   type DraftFields,
   type UnifiedStagingEntry,
 } from './ingestion-model.ts';
@@ -60,10 +62,16 @@ const toErrorMessage = (err: unknown): string => (err instanceof Error ? err.mes
 export interface UseIngestionSessionOptions {
   readonly t: Translate;
   readonly mediaLibrary: MediaLibraryNamespace;
+  readonly active?: boolean | undefined;
   readonly onCommitted: () => void;
 }
 
-export function useIngestionSession({ t, mediaLibrary, onCommitted }: UseIngestionSessionOptions) {
+export function useIngestionSession({
+  t,
+  mediaLibrary,
+  active = true,
+  onCommitted,
+}: UseIngestionSessionOptions) {
   const [stagedFiles, setStagedFiles] = useState<readonly StagingFileItem[]>(() => sessionCache.stagedFiles);
   const [targetSubdir, setTargetSubdir] = useState<string>(() => sessionCache.targetSubdir);
   const [autoDateSubdir, setAutoDateSubdir] = useState<boolean>(() => sessionCache.autoDateSubdir);
@@ -85,10 +93,21 @@ export function useIngestionSession({ t, mediaLibrary, onCommitted }: UseIngesti
   const [tagDraftModified, setTagDraftModified] = useState<boolean>(() =>
     Boolean(sessionCache.selectedKey && sessionCache.dirtyDrafts[sessionCache.selectedKey]),
   );
+  const [pageVisible, setPageVisible] = useState<boolean>(
+    () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
+  );
+  const [previewEpoch, setPreviewEpoch] = useState(0);
   const performerPreviewTrackerRef = useRef<TagPreviewRequestTracker | null>(null);
   if (performerPreviewTrackerRef.current === null) {
     performerPreviewTrackerRef.current = new TagPreviewRequestTracker();
   }
+  const serverStateSeqRef = useRef(0);
+  const pollInFlightRef = useRef(false);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const hasInitializedRef = useRef(false);
+  const prevActiveRef = useRef(active);
+  const lastPreviewKeyRef = useRef<string | null>(null);
 
   const togglePerformerDrawer = () => {
     setShowPerformerDrawerState((prev) => {
@@ -159,46 +178,58 @@ export function useIngestionSession({ t, mediaLibrary, onCommitted }: UseIngesti
   const frozenManifestIds = useMemo(() => frozenManifests.map((m) => m.id), [frozenManifests]);
   const frozenPerformerNames = useMemo(() => frozenManifests.flatMap((m) => m.actresses), [frozenManifests]);
 
-  const reloadServerState = useCallback(async () => {
-    try {
-      const [mRes, tRes, paRes, pqRes, statusRes] = await Promise.all([
-        mediaLibrary.listIngestionManifests(),
-        mediaLibrary.listIngestionTasks(),
-        mediaLibrary.listPerformerAliases(),
-        mediaLibrary.listPerformerReviewQueue({ status: 'pending' }),
-        mediaLibrary.spikeStatus(),
-      ]);
-      if (statusRes.ok) {
-        if (typeof statusRes.value.ingestionTargetSubdir === 'string') {
-          sessionCache.targetSubdir = statusRes.value.ingestionTargetSubdir;
-          setTargetSubdir(statusRes.value.ingestionTargetSubdir);
-        }
-        if (typeof statusRes.value.ingestionAutoDateSubdir === 'boolean') {
-          sessionCache.autoDateSubdir = statusRes.value.ingestionAutoDateSubdir;
-          setAutoDateSubdir(statusRes.value.ingestionAutoDateSubdir);
-        }
-      }
-      if (mRes.ok) setManifests(mRes.value);
-      else handlePanelError(mRes.error.message || t('rpcError'));
-      if (paRes.ok) setPerformerAliases(paRes.value);
-      if (pqRes.ok) setPendingQueue(pqRes.value);
-      if (tRes.ok) {
-        setTasks(tRes.value);
-        const latest = tRes.value[0];
-        if (latest && latest.status !== 'running' && latest.id > sessionCache.lastSeenTaskId) {
-          sessionCache.lastSeenTaskId = latest.id;
-          if (latest.status === 'succeeded') {
-            setMessage(latest.message);
-          } else {
-            setError(latest.message);
-            if (latest.op !== 'fetch') setFetchErrorSourceUrl(null);
+  const reloadServerState = useCallback(
+    async (options?: { readonly fromPoll?: boolean }) => {
+      const fromPoll = Boolean(options?.fromPoll);
+      if (fromPoll && pollInFlightRef.current) return;
+      const seq = ++serverStateSeqRef.current;
+      if (fromPoll) pollInFlightRef.current = true;
+      try {
+        const [mRes, tRes, paRes, pqRes, statusRes] = await Promise.all([
+          mediaLibrary.listIngestionManifests(),
+          mediaLibrary.listIngestionTasks(),
+          mediaLibrary.listPerformerAliases(),
+          mediaLibrary.listPerformerReviewQueue({ status: 'pending' }),
+          mediaLibrary.spikeStatus(),
+        ]);
+        if (seq !== serverStateSeqRef.current) return;
+        if (statusRes.ok) {
+          if (typeof statusRes.value.ingestionTargetSubdir === 'string') {
+            sessionCache.targetSubdir = statusRes.value.ingestionTargetSubdir;
+            setTargetSubdir(statusRes.value.ingestionTargetSubdir);
+          }
+          if (typeof statusRes.value.ingestionAutoDateSubdir === 'boolean') {
+            sessionCache.autoDateSubdir = statusRes.value.ingestionAutoDateSubdir;
+            setAutoDateSubdir(statusRes.value.ingestionAutoDateSubdir);
           }
         }
+        if (mRes.ok) setManifests(mRes.value);
+        else handlePanelError(mRes.error.message || t('rpcError'));
+        if (paRes.ok) setPerformerAliases(paRes.value);
+        if (pqRes.ok) setPendingQueue(pqRes.value);
+        if (tRes.ok) {
+          setTasks(tRes.value);
+          const latest = tRes.value[0];
+          if (latest && latest.status !== 'running' && latest.id > sessionCache.lastSeenTaskId) {
+            sessionCache.lastSeenTaskId = latest.id;
+            if (latest.status === 'succeeded') {
+              setMessage(latest.message);
+            } else {
+              setError(latest.message);
+              if (latest.op !== 'fetch') setFetchErrorSourceUrl(null);
+            }
+          }
+        }
+      } catch (err) {
+        if (seq === serverStateSeqRef.current) {
+          handlePanelError(toErrorMessage(err));
+        }
+      } finally {
+        if (fromPoll) pollInFlightRef.current = false;
       }
-    } catch (err) {
-      handlePanelError(toErrorMessage(err));
-    }
-  }, [mediaLibrary, t, handlePanelError]);
+    },
+    [mediaLibrary, t, handlePanelError],
+  );
 
   const runScan = useCallback(
     async (silent: boolean) => {
@@ -213,6 +244,7 @@ export function useIngestionSession({ t, mediaLibrary, onCommitted }: UseIngesti
           if (!silent) setError(res.error.message || t('rpcError'));
           return;
         }
+        if (!silent) serverStateSeqRef.current += 1;
         setManifests(res.value.manifests);
         sessionCache.targetSubdir = res.value.targetSubdir;
         setTargetSubdir(res.value.targetSubdir);
@@ -240,16 +272,56 @@ export function useIngestionSession({ t, mediaLibrary, onCommitted }: UseIngesti
   );
 
   useEffect(() => {
-    void reloadServerState();
-    if (sessionCache.hasScannedOnce) void runScan(true);
-  }, [reloadServerState, runScan]);
+    return () => {
+      serverStateSeqRef.current += 1;
+      performerPreviewTrackerRef.current?.invalidate();
+    };
+  }, []);
 
   useEffect(() => {
-    const timer = setInterval(() => {
+    if (typeof document === 'undefined') return;
+    const handleVisibilityChange = () => {
+      const visible = document.visibilityState !== 'hidden';
+      setPageVisible(visible);
+      if (visible && activeRef.current) {
+        void reloadServerState();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [reloadServerState]);
+
+  useEffect(() => {
+    if (!hasInitializedRef.current) {
+      if (!active) return;
+      hasInitializedRef.current = true;
+      prevActiveRef.current = true;
       void reloadServerState();
+      if (sessionCache.hasScannedOnce) void runScan(true);
+      return;
+    }
+    const wasActive = prevActiveRef.current;
+    prevActiveRef.current = active;
+    if (active && !wasActive) {
+      void reloadServerState();
+    }
+  }, [active, reloadServerState, runScan]);
+
+  const shouldPoll = shouldPollIngestionServer({
+    active,
+    pageVisible,
+    hasRunningHostTask: runningHostTask !== null,
+    hasLocalExecution: executing !== null,
+    busyOp,
+  });
+
+  useEffect(() => {
+    if (!shouldPoll) return;
+    const timer = setInterval(() => {
+      void reloadServerState({ fromPoll: true });
     }, 1200);
     return () => clearInterval(timer);
-  }, [reloadServerState]);
+  }, [shouldPoll, reloadServerState]);
 
   const entries = useMemo<UnifiedStagingEntry[]>(
     () => reconcileStagingEntries(stagedFiles, manifests, frozenManifests),
@@ -273,25 +345,40 @@ export function useIngestionSession({ t, mediaLibrary, onCommitted }: UseIngesti
     });
   }, [selected, selectedKey, setSelectedKey]);
 
-  const reloadSelectedPreview = useCallback(async () => {
-    const tracker = performerPreviewTrackerRef.current!;
-    if (selectedManifestId === null) {
-      tracker.invalidate();
-      setPerformerPreview(null);
-      return;
-    }
-    const seq = tracker.next();
-    try {
-      const res = await mediaLibrary.previewManifestPerformers({ manifestId: selectedManifestId });
-      if (tracker.isCurrent(seq) && res.ok) setPerformerPreview(res.value);
-    } catch {
-      return;
-    }
-  }, [mediaLibrary, selectedManifestId]);
+  const performerPreviewKey = useMemo(
+    () => buildPerformerPreviewKey(selected?.manifest ?? null, performerAliases, pendingQueue),
+    [selected, performerAliases, pendingQueue],
+  );
+
+  const reloadSelectedPreview = useCallback(
+    async (force = false) => {
+      const tracker = performerPreviewTrackerRef.current!;
+      if (selectedManifestId === null || performerPreviewKey === null) {
+        tracker.invalidate();
+        lastPreviewKeyRef.current = null;
+        setPerformerPreview(null);
+        return;
+      }
+      if (!force && lastPreviewKeyRef.current === performerPreviewKey) return;
+      const requestedKey = performerPreviewKey;
+      const seq = tracker.next();
+      try {
+        const res = await mediaLibrary.previewManifestPerformers({ manifestId: selectedManifestId });
+        if (tracker.isCurrent(seq) && res.ok) {
+          lastPreviewKeyRef.current = requestedKey;
+          setPerformerPreview(res.value);
+        }
+      } catch {
+        return;
+      }
+    },
+    [mediaLibrary, selectedManifestId, performerPreviewKey],
+  );
 
   useEffect(() => {
-    void reloadSelectedPreview();
-  }, [reloadSelectedPreview, manifests, performerAliases, pendingQueue]);
+    if (!active) return;
+    void reloadSelectedPreview(false);
+  }, [active, reloadSelectedPreview, previewEpoch]);
 
   const serverFallback = useMemo(
     () => buildServerDraftFields(selected, performerPreview, selectedManifestId),
@@ -383,7 +470,8 @@ export function useIngestionSession({ t, mediaLibrary, onCommitted }: UseIngesti
   const handlePerformerChanged = (msg: string) => {
     clearError();
     setMessage(msg);
-    void reloadServerState().then(() => reloadSelectedPreview());
+    lastPreviewKeyRef.current = null;
+    void reloadServerState().then(() => setPreviewEpoch((n) => n + 1));
   };
 
   const remediationCount = useMemo(
@@ -406,6 +494,7 @@ export function useIngestionSession({ t, mediaLibrary, onCommitted }: UseIngesti
         setError(res.error.message || t('rpcError'));
         return;
       }
+      serverStateSeqRef.current += 1;
       setManifests(res.value.manifests);
       if (res.value.ok) {
         setMessage(
@@ -461,6 +550,7 @@ export function useIngestionSession({ t, mediaLibrary, onCommitted }: UseIngesti
       }
       resetTagPreviewCaches(false);
       performerPreviewTrackerRef.current?.invalidate();
+      lastPreviewKeyRef.current = null;
       setPerformerPreview(null);
       if (res.value.ok) {
         setMessage(`Fetched from ${res.value.provider}: ${res.value.title ?? ''}`);
@@ -469,6 +559,7 @@ export function useIngestionSession({ t, mediaLibrary, onCommitted }: UseIngesti
         setFetchErrorSourceUrl(isSafeHttpUrl(res.value.sourceUrl) ? res.value.sourceUrl.trim() : null);
       }
       await reloadServerState();
+      setPreviewEpoch((n) => n + 1);
       resetLiveTagPreview(true);
     } catch (err) {
       setError(toErrorMessage(err));
