@@ -219,22 +219,28 @@ export function buildPerformerPreviewKey(
     a: aliases.map((a) => [
       a.id,
       a.rawAlias,
+      a.normalizedName,
       a.tagId,
       a.tagName,
+      a.tagKind,
       a.targetArchived,
       a.needsRemediation,
       a.policy,
-      a.updatedAt,
+      a.isAmbiguous,
+      a.note,
     ]),
-    q: pendingQueue.map((q) => [
-      q.id,
-      q.manifestId,
-      q.rawName,
-      q.reason,
-      q.status,
-      q.resolutionMode,
-      q.resolvedTagId,
-      q.updatedAt,
-    ]),
+    q: pendingQueue
+      .filter((q) => q.manifestId === manifest.id)
+      .map((q) => [
+        q.id,
+        q.manifestId,
+        q.rawName,
+        q.normalizedName,
+        q.reason,
+        q.status,
+        q.resolutionMode,
+        q.resolvedTagId,
+        q.candidateTags.map((c) => [c.id, c.name, c.kind]),
+      ]),
   });
 }

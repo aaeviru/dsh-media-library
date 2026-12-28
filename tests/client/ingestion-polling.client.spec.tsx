@@ -82,15 +82,35 @@ function makeRunningTask(overrides: Partial<IngestionTask> = {}): IngestionTask 
   };
 }
 
-function makePreview(manifestId: number): ManifestPerformerPreview {
+function makePendingItem(overrides: Partial<PerformerReviewItem> = {}): PerformerReviewItem {
+  return {
+    id: 1,
+    manifestId: 101,
+    manifestFilename: 'clip.mp4',
+    mediaId: null,
+    rawName: 'Alice',
+    normalizedName: 'alice',
+    reason: 'unknown',
+    candidateTags: [],
+    status: 'pending',
+    resolutionMode: null,
+    resolvedTagId: null,
+    resolvedTagName: null,
+    createdAt: '2026-01-15T00:00:00.000Z',
+    updatedAt: '2026-01-15T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makePreview(manifestId: number, pendingReview: readonly PerformerReviewItem[] = []): ManifestPerformerPreview {
   return {
     manifestId,
-    canCommit: true,
+    canCommit: pendingReview.length === 0,
     autoMatched: [],
     humanResolved: [],
     skipped: [],
     skippedEntries: [],
-    pendingReview: [],
+    pendingReview,
     normalTags: [],
   };
 }
@@ -116,7 +136,7 @@ function createMockNamespace(options: {
   const getPending = options.pendingQueue ?? (() => []);
   const getFiles = options.stagedFiles ?? (() => []);
 
-  const listIngestionManifests = vi.fn(async () => ({
+  const listIngestionManifests = vi.fn(async (): Promise<{ ok: true; value: IngestionManifest[] }> => ({
     ok: true as const,
     value: getManifests().map((m) => ({ ...m, tags: [...m.tags], actresses: [...m.actresses] })),
   }));
@@ -166,6 +186,18 @@ function createMockNamespace(options: {
     },
   }));
   const previewTagNames = vi.fn(async () => ({ ok: true as const, value: [] }));
+  const reconcileIngestion = vi.fn(async () => ({
+    ok: true as const,
+    value: {
+      ok: true,
+      reconciledCount: 0,
+      copiedNotDeletedFixed: 0,
+      movedNotIndexedFixed: 0,
+      indexedButMissingMarked: 0,
+      errors: [] as string[],
+      manifests: getManifests(),
+    },
+  }));
   const listTags = vi.fn(async () => ({
     ok: true as const,
     value: { tags: [], total: 0, ambiguousAliases: [] },
@@ -180,6 +212,7 @@ function createMockNamespace(options: {
     previewManifestPerformers,
     scanStagingFiles,
     previewTagNames,
+    reconcileIngestion,
     listTags,
   } as unknown as MediaLibraryNamespace;
 
@@ -190,6 +223,7 @@ function createMockNamespace(options: {
       listIngestionTasks,
       previewManifestPerformers,
       scanStagingFiles,
+      reconcileIngestion,
     },
   };
 }
@@ -252,12 +286,19 @@ describe('ingestion polling pure helpers (#152)', () => {
     ).toBe(true);
   });
 
-  it('produces identical preview keys for cloned equal snapshots and changes on semantic updates', () => {
+  it('ignores non-semantic pendingQueue.updatedAt churn while changing on semantic queue or manifest updates', () => {
     const m1 = makeManifest();
     const m2 = makeManifest();
     const mUpdated = makeManifest({ updatedAt: '2026-01-16T00:00:00.000Z' });
+    const pendingT1 = [makePendingItem({ updatedAt: '2026-01-15T00:00:01.000Z' })];
+    const pendingT2 = [makePendingItem({ updatedAt: '2026-01-15T00:00:09.000Z' })];
+    const pendingAmbiguous = [makePendingItem({ reason: 'ambiguous' })];
+
     expect(buildPerformerPreviewKey(null, [], [])).toBeNull();
-    expect(buildPerformerPreviewKey(m1, [], [])).toBe(buildPerformerPreviewKey(m2, [], []));
+    expect(buildPerformerPreviewKey(m1, [], pendingT1)).toBe(buildPerformerPreviewKey(m2, [], pendingT2));
+    expect(buildPerformerPreviewKey(m1, [], pendingT1)).not.toBe(
+      buildPerformerPreviewKey(m1, [], pendingAmbiguous),
+    );
     expect(buildPerformerPreviewKey(m1, [], [])).not.toBe(buildPerformerPreviewKey(mUpdated, [], []));
   });
 });
@@ -389,6 +430,184 @@ describe('IngestionPanel polling lifecycle and sequence guards (#152)', () => {
       await Promise.resolve();
     });
     expect(spies.listIngestionTasks.mock.calls.length).toBe(callsWhileHidden + 1);
+  });
+
+  it('does not enter a write feedback loop when Host previewManifestPerformers bumps pendingQueue.updatedAt', async () => {
+    vi.useFakeTimers();
+    const manifest = makeManifest({ id: 301, filename: 'pending.mp4', tempPath: '/staging/pending.mp4' });
+    let pendingItem = makePendingItem({ id: 7, manifestId: 301, manifestFilename: 'pending.mp4' });
+    let bumpSeq = 0;
+
+    const { mediaLibrary, spies } = createMockNamespace({
+      manifests: () => [manifest],
+      tasks: () => [makeRunningTask({ id: 90, targetKey: 'manifest:301' })],
+      pendingQueue: () => [pendingItem],
+      stagedFiles: () => [makeStagedFile(manifest)],
+    });
+    spies.previewManifestPerformers.mockImplementation(async (input: { manifestId: number }) => {
+      bumpSeq += 1;
+      pendingItem = { ...pendingItem, updatedAt: `2026-01-15T00:00:0${bumpSeq}.000Z` };
+      return { ok: true as const, value: makePreview(input.manifestId, [pendingItem]) };
+    });
+
+    render(<IngestionPanel t={t} mediaLibrary={mediaLibrary} degraded={false} active={true} onCommitted={() => undefined} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByTestId('ingestion-scan-btn'));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByTestId('ingestion-row-301'));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(spies.previewManifestPerformers).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4800);
+    });
+    expect(spies.previewManifestPerformers).toHaveBeenCalledTimes(1);
+  });
+
+  it('prevents stale mount reloadServerState from overwriting fresher silent runScan manifests while keeping tasks', async () => {
+    const staleManifest = makeManifest({ id: 401, title: 'Old Manifest', filename: 'race.mp4', tempPath: '/staging/race.mp4' });
+    const freshManifest = makeManifest({ id: 401, title: 'Fresh Scanned Manifest', filename: 'race.mp4', tempPath: '/staging/race.mp4' });
+    const deferredReloadManifests = createDeferred<{ ok: true; value: IngestionManifest[] }>();
+    const runningTask = makeRunningTask({ id: 402, targetKey: 'manifest:401', message: 'Host task active' });
+
+    const { mediaLibrary, spies } = createMockNamespace({
+      manifests: () => [freshManifest],
+      tasks: () => [runningTask],
+      stagedFiles: () => [makeStagedFile(freshManifest)],
+    });
+    spies.listIngestionManifests.mockImplementationOnce(() => deferredReloadManifests.promise);
+
+    render(<IngestionPanel t={t} mediaLibrary={mediaLibrary} degraded={false} active={true} onCommitted={() => undefined} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      deferredReloadManifests.resolve({ ok: true, value: [staleManifest] });
+      await Promise.resolve();
+    });
+
+    fireEvent.click(screen.getByTestId('ingestion-row-401'));
+    expect((screen.getByTestId('ingestion-title-input') as HTMLInputElement).value).toBe('Fresh Scanned Manifest');
+    expect(screen.getByTestId('ingestion-busy').textContent).toContain('#402');
+  });
+
+  it('invalidates in-flight preview for B when switching A -> B -> A so late B response cannot overwrite A', async () => {
+    const manifestA = makeManifest({ id: 501, filename: 'a.mp4', tempPath: '/staging/a.mp4' });
+    const manifestB = makeManifest({ id: 502, filename: 'b.mp4', tempPath: '/staging/b.mp4' });
+    const pendingA = [makePendingItem({ id: 11, manifestId: 501, rawName: 'ActressA' })];
+    const deferredB = createDeferred<{ ok: true; value: ManifestPerformerPreview }>();
+
+    const { mediaLibrary, spies } = createMockNamespace({
+      manifests: () => [manifestA, manifestB],
+      pendingQueue: () => pendingA,
+      stagedFiles: () => [makeStagedFile(manifestA), makeStagedFile(manifestB)],
+    });
+    spies.previewManifestPerformers.mockImplementation((input: { manifestId: number }) => {
+      if (input.manifestId === 501) {
+        return Promise.resolve({ ok: true as const, value: makePreview(501, pendingA) });
+      }
+      return deferredB.promise;
+    });
+
+    render(<IngestionPanel t={t} mediaLibrary={mediaLibrary} degraded={false} active={true} onCommitted={() => undefined} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByTestId('ingestion-scan-btn'));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    fireEvent.click(screen.getByTestId('ingestion-row-501'));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('performer-commit-gate')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('ingestion-row-502'));
+    fireEvent.click(screen.getByTestId('ingestion-row-501'));
+
+    await act(async () => {
+      deferredB.resolve({ ok: true, value: makePreview(502, []) });
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('performer-commit-gate')).toBeTruthy();
+  });
+
+  it('skips overlapping slow poll ticks and polls during local reconcile execution until finished', async () => {
+    vi.useFakeTimers();
+    const manifest = makeManifest({ id: 601, filename: 'slow.mp4', tempPath: '/staging/slow.mp4' });
+    const deferredReconcile = createDeferred<{
+      ok: true;
+      value: {
+        ok: true;
+        reconciledCount: number;
+        copiedNotDeletedFixed: number;
+        movedNotIndexedFixed: number;
+        indexedButMissingMarked: number;
+        errors: string[];
+        manifests: readonly IngestionManifest[];
+      };
+    }>();
+    const deferredPollTasks = createDeferred<{ ok: true; value: IngestionTask[] }>();
+
+    const { mediaLibrary, spies } = createMockNamespace({
+      manifests: () => [manifest],
+      tasks: () => [],
+      stagedFiles: () => [makeStagedFile(manifest)],
+    });
+    spies.reconcileIngestion.mockImplementationOnce(() => deferredReconcile.promise);
+
+    render(<IngestionPanel t={t} mediaLibrary={mediaLibrary} degraded={false} active={true} onCommitted={() => undefined} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const callsAfterMount = spies.listIngestionTasks.mock.calls.length;
+
+    spies.listIngestionTasks.mockImplementationOnce(() => deferredPollTasks.promise);
+    fireEvent.click(screen.getByTestId('ingestion-reconcile-btn'));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1250);
+    });
+    expect(spies.listIngestionTasks.mock.calls.length).toBe(callsAfterMount + 1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2400);
+    });
+    expect(spies.listIngestionTasks.mock.calls.length).toBe(callsAfterMount + 1);
+
+    await act(async () => {
+      deferredPollTasks.resolve({ ok: true, value: [] });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      deferredReconcile.resolve({
+        ok: true,
+        value: {
+          ok: true,
+          reconciledCount: 0,
+          copiedNotDeletedFixed: 0,
+          movedNotIndexedFixed: 0,
+          indexedButMissingMarked: 0,
+          errors: [],
+          manifests: [manifest],
+        },
+      });
+      await Promise.resolve();
+    });
+
+    const callsAfterReconcile = spies.listIngestionTasks.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4800);
+    });
+    expect(spies.listIngestionTasks.mock.calls.length).toBe(callsAfterReconcile);
   });
 
   it('discards out-of-order slow reloadServerState responses so stale snapshots never overwrite newer state', async () => {

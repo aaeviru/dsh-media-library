@@ -102,12 +102,17 @@ export function useIngestionSession({
     performerPreviewTrackerRef.current = new TagPreviewRequestTracker();
   }
   const serverStateSeqRef = useRef(0);
+  const manifestsSeqRef = useRef(0);
+  const lastAppliedManifestSeqRef = useRef(0);
+  const scanSeqRef = useRef(0);
+  const unmountedRef = useRef(false);
   const pollInFlightRef = useRef(false);
   const activeRef = useRef(active);
   activeRef.current = active;
   const hasInitializedRef = useRef(false);
   const prevActiveRef = useRef(active);
   const lastPreviewKeyRef = useRef<string | null>(null);
+  const loadedPreviewManifestIdRef = useRef<number | null>(null);
 
   const togglePerformerDrawer = () => {
     setShowPerformerDrawerState((prev) => {
@@ -183,6 +188,7 @@ export function useIngestionSession({
       const fromPoll = Boolean(options?.fromPoll);
       if (fromPoll && pollInFlightRef.current) return;
       const seq = ++serverStateSeqRef.current;
+      const manifestSeq = ++manifestsSeqRef.current;
       if (fromPoll) pollInFlightRef.current = true;
       try {
         const [mRes, tRes, paRes, pqRes, statusRes] = await Promise.all([
@@ -192,7 +198,7 @@ export function useIngestionSession({
           mediaLibrary.listPerformerReviewQueue({ status: 'pending' }),
           mediaLibrary.spikeStatus(),
         ]);
-        if (seq !== serverStateSeqRef.current) return;
+        if (unmountedRef.current || seq !== serverStateSeqRef.current) return;
         if (statusRes.ok) {
           if (typeof statusRes.value.ingestionTargetSubdir === 'string') {
             sessionCache.targetSubdir = statusRes.value.ingestionTargetSubdir;
@@ -203,8 +209,14 @@ export function useIngestionSession({
             setAutoDateSubdir(statusRes.value.ingestionAutoDateSubdir);
           }
         }
-        if (mRes.ok) setManifests(mRes.value);
-        else handlePanelError(mRes.error.message || t('rpcError'));
+        if (mRes.ok) {
+          if (manifestSeq > lastAppliedManifestSeqRef.current) {
+            lastAppliedManifestSeqRef.current = manifestSeq;
+            setManifests(mRes.value);
+          }
+        } else {
+          handlePanelError(mRes.error.message || t('rpcError'));
+        }
         if (paRes.ok) setPerformerAliases(paRes.value);
         if (pqRes.ok) setPendingQueue(pqRes.value);
         if (tRes.ok) {
@@ -221,7 +233,7 @@ export function useIngestionSession({
           }
         }
       } catch (err) {
-        if (seq === serverStateSeqRef.current) {
+        if (!unmountedRef.current && seq === serverStateSeqRef.current) {
           handlePanelError(toErrorMessage(err));
         }
       } finally {
@@ -233,6 +245,8 @@ export function useIngestionSession({
 
   const runScan = useCallback(
     async (silent: boolean) => {
+      const scanSeq = ++scanSeqRef.current;
+      const manifestSeq = ++manifestsSeqRef.current;
       if (!silent) {
         setBusyOp('scan');
         setMessage(null);
@@ -240,12 +254,15 @@ export function useIngestionSession({
       }
       try {
         const res = await mediaLibrary.scanStagingFiles();
+        if (unmountedRef.current || scanSeq !== scanSeqRef.current) return;
         if (!res.ok) {
           if (!silent) setError(res.error.message || t('rpcError'));
           return;
         }
-        if (!silent) serverStateSeqRef.current += 1;
-        setManifests(res.value.manifests);
+        if (manifestSeq > lastAppliedManifestSeqRef.current) {
+          lastAppliedManifestSeqRef.current = manifestSeq;
+          setManifests(res.value.manifests);
+        }
         sessionCache.targetSubdir = res.value.targetSubdir;
         setTargetSubdir(res.value.targetSubdir);
         if (typeof res.value.autoDateSubdir === 'boolean') {
@@ -263,17 +280,21 @@ export function useIngestionSession({
           setError(res.value.error ?? 'Scan failed');
         }
       } catch (err) {
-        if (!silent) setError(toErrorMessage(err));
+        if (!unmountedRef.current && !silent) setError(toErrorMessage(err));
       } finally {
-        if (!silent) setBusyOp(null);
+        if (!unmountedRef.current && !silent) setBusyOp(null);
       }
     },
     [mediaLibrary, t, clearError],
   );
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       serverStateSeqRef.current += 1;
+      manifestsSeqRef.current += 1;
+      scanSeqRef.current += 1;
       performerPreviewTrackerRef.current?.invalidate();
     };
   }, []);
@@ -356,16 +377,26 @@ export function useIngestionSession({
       if (selectedManifestId === null || performerPreviewKey === null) {
         tracker.invalidate();
         lastPreviewKeyRef.current = null;
+        loadedPreviewManifestIdRef.current = null;
         setPerformerPreview(null);
         return;
       }
-      if (!force && lastPreviewKeyRef.current === performerPreviewKey) return;
+      if (
+        !force &&
+        lastPreviewKeyRef.current === performerPreviewKey &&
+        loadedPreviewManifestIdRef.current === selectedManifestId
+      ) {
+        tracker.invalidate();
+        return;
+      }
       const requestedKey = performerPreviewKey;
+      const requestedManifestId = selectedManifestId;
       const seq = tracker.next();
       try {
-        const res = await mediaLibrary.previewManifestPerformers({ manifestId: selectedManifestId });
-        if (tracker.isCurrent(seq) && res.ok) {
+        const res = await mediaLibrary.previewManifestPerformers({ manifestId: requestedManifestId });
+        if (!unmountedRef.current && tracker.isCurrent(seq) && res.ok) {
           lastPreviewKeyRef.current = requestedKey;
+          loadedPreviewManifestIdRef.current = requestedManifestId;
           setPerformerPreview(res.value);
         }
       } catch {
@@ -471,6 +502,7 @@ export function useIngestionSession({
     clearError();
     setMessage(msg);
     lastPreviewKeyRef.current = null;
+    loadedPreviewManifestIdRef.current = null;
     void reloadServerState().then(() => setPreviewEpoch((n) => n + 1));
   };
 
@@ -485,6 +517,7 @@ export function useIngestionSession({
   const commitBlockedByPerformer = Boolean(activePerformerPreview && !activePerformerPreview.canCommit);
 
   const handleReconcile = async () => {
+    const manifestSeq = ++manifestsSeqRef.current;
     setExecuting({ op: 'reconcile', key: null });
     setMessage(null);
     clearError();
@@ -494,8 +527,10 @@ export function useIngestionSession({
         setError(res.error.message || t('rpcError'));
         return;
       }
-      serverStateSeqRef.current += 1;
-      setManifests(res.value.manifests);
+      if (manifestSeq > lastAppliedManifestSeqRef.current) {
+        lastAppliedManifestSeqRef.current = manifestSeq;
+        setManifests(res.value.manifests);
+      }
       if (res.value.ok) {
         setMessage(
           `Reconciled ${res.value.reconciledCount} manifest(s) (cleanup=${res.value.copiedNotDeletedFixed}, index=${res.value.movedNotIndexedFixed}, missing=${res.value.indexedButMissingMarked})`,
@@ -551,6 +586,7 @@ export function useIngestionSession({
       resetTagPreviewCaches(false);
       performerPreviewTrackerRef.current?.invalidate();
       lastPreviewKeyRef.current = null;
+      loadedPreviewManifestIdRef.current = null;
       setPerformerPreview(null);
       if (res.value.ok) {
         setMessage(`Fetched from ${res.value.provider}: ${res.value.title ?? ''}`);
