@@ -408,6 +408,7 @@ export function MediaLibraryPanel({
             t={t}
             mediaLibrary={mediaLibrary}
             degraded={isDegraded}
+            active={activeTab === 'ingestion'}
             topGroups={search.topGroups}
             refreshToken={tagCatalogRefreshToken}
             onCommitted={handleExternalTagsChanged}
