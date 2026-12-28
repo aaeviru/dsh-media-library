@@ -1,61 +1,39 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { normalizeTagName } from '../domain/normalize.ts';
-import type {
-  MediaDetailItem,
-  MediaSearchItem,
-  MediaSortField,
-  MediaSortOrder,
-  NormalTagPreviewEntry,
-  PerformerAliasPolicy,
-  PerformerCandidateTag,
-  PerformerReviewReason,
-  TagSummary,
-  TopTagGroup,
-} from '../types.ts';
+import type { NormalTagPreviewEntry, TopTagGroup } from '../types.ts';
 import {
-  appendCandidateTagToDraft,
   buildApplyBackfillInput,
   canApplyBackfillDraft,
-  clearAllCandidateTags,
   countPendingPerformers,
   createIdleBackfillDraft,
   createManualBackfillDraft,
   createReadyBackfillDraft,
-  removeCandidateTagsByPredicate,
-  replaceCandidateTagsFromText,
   resolvePerformerDraftItem,
   type BackfillDraftState,
-  type BackfillPerformerDraft,
   type BackfillPerformerResolution,
   type ReadyBackfillDraft,
 } from './backfill-draft.ts';
 import type { MediaLibraryKey } from './locales.ts';
 import type { MediaLibraryNamespace } from './namespace.ts';
+import { PerformerDraftSection } from './PerformerDraftSection.tsx';
 import { isSafeHttpUrl } from './safe-http-url.ts';
 import {
   resolveDraftTagPills,
   resolveUnresolvedTagStatus,
   selectScopedLiveTagPreviewEntries,
-  toPickedTagPreviewEntry,
+  upsertTagPreviewEntry,
 } from './tag-draft-preview.ts';
-import { useLiveTagPreview } from './useLiveTagPreview.ts';
-import { DraftTagEditor } from './ui/DraftTagEditor.tsx';
+import { DraftTagEditor, type DraftTagChange } from './ui/DraftTagEditor.tsx';
 import { MediaSortControls } from './ui/MediaSortControls.tsx';
-import { TagPicker } from './ui/TagPicker.tsx';
 import { cx } from './ui/primitives.ts';
 import css from './ui/styles.module.css';
-import {
-  buildTagVisualTooltip,
-  getTagBadgeMeta,
-  getTagSemanticChipClass,
-} from './ui/tag-visuals.ts';
+import { buildTagVisualTooltip, getTagSemanticChipClass } from './ui/tag-visuals.ts';
+import { useBackfillMediaList, type BackfillFocusRequest } from './useBackfillMediaList.ts';
+import { useLiveTagPreview } from './useLiveTagPreview.ts';
 
 export type TranslateFn = (key: MediaLibraryKey) => string;
 
-export interface MetadataBackfillFocusRequest {
-  readonly mediaId: string;
-  readonly seq: number;
-}
+export type MetadataBackfillFocusRequest = BackfillFocusRequest;
 
 export interface MetadataBackfillPanelProps {
   readonly t: TranslateFn;
@@ -70,279 +48,8 @@ export interface MetadataBackfillPanelProps {
 
 const EMPTY_TAG_NAMES: readonly string[] = [];
 
-function performerReasonLabel(t: TranslateFn, reason: PerformerReviewReason): string {
-  if (reason === 'ambiguous') return t('performerPendingReasonAmbiguous');
-  if (reason === 'archived_target') return t('performerPendingReasonArchived');
-  return t('performerPendingReasonUnknown');
-}
-
-interface PerformerDraftEditorProps {
-  readonly t: TranslateFn;
-  readonly performer: BackfillPerformerDraft;
-  readonly mediaLibrary: MediaLibraryNamespace;
-  readonly disabled: boolean;
-  readonly onResolve: (resolution: BackfillPerformerResolution) => void;
-  readonly onCancelEdit?: (() => void) | undefined;
-}
-
-function getInitialCandidateTags(performer: BackfillPerformerDraft): readonly PerformerCandidateTag[] {
-  if (performer.status === 'pending') return performer.candidateTags;
-  if (performer.status === 'auto') {
-    return [{ id: performer.tagId, name: performer.tagName, kind: 'performer' }];
-  }
-  if (performer.originalCandidates && performer.originalCandidates.length > 0) {
-    return performer.originalCandidates;
-  }
-  if (performer.origin === 'auto' && performer.originalAutoTagId && performer.originalAutoTagName) {
-    return [{ id: performer.originalAutoTagId, name: performer.originalAutoTagName, kind: 'performer' }];
-  }
-  return [];
-}
-
-function getInitialReason(performer: BackfillPerformerDraft): PerformerReviewReason | null {
-  if (performer.status === 'pending') return performer.reason;
-  if (performer.status !== 'auto' && performer.origin === 'pending') {
-    return performer.originalReason ?? 'unknown';
-  }
-  return null;
-}
-
-function PerformerDraftEditor({
-  t,
-  performer,
-  mediaLibrary,
-  disabled,
-  onResolve,
-  onCancelEdit,
-}: PerformerDraftEditorProps) {
-  const candidateTags = useMemo(() => getInitialCandidateTags(performer), [performer]);
-  const reason = getInitialReason(performer);
-
-  const initialSelectedTag = useMemo<{ readonly id: number; readonly name: string } | null>(() => {
-    if (performer.status === 'bound') return { id: performer.tagId, name: performer.tagName };
-    if (performer.status === 'auto') return { id: performer.tagId, name: performer.tagName };
-    if (candidateTags.length > 0) {
-      return { id: candidateTags[0]!.id, name: candidateTags[0]!.name };
-    }
-    return null;
-  }, [performer, candidateTags]);
-
-  const [pickerQuery, setPickerQuery] = useState(initialSelectedTag?.name ?? '');
-  const [tagOptions, setTagOptions] = useState<readonly TagSummary[]>([]);
-  const [selectedTag, setSelectedTag] = useState<{ readonly id: number; readonly name: string } | null>(
-    initialSelectedTag,
-  );
-  const [newTagName, setNewTagName] = useState(
-    performer.status === 'created' ? performer.newTagName : performer.rawName,
-  );
-  const [rememberRule, setRememberRule] = useState<boolean>(
-    performer.status === 'bound' || performer.status === 'created' ? performer.rememberRule : true,
-  );
-  const [rulePolicy, setRulePolicy] = useState<PerformerAliasPolicy>(
-    performer.status === 'bound' || performer.status === 'created'
-      ? performer.rulePolicy
-      : reason === 'ambiguous'
-        ? 'always_ask'
-        : 'auto',
-  );
-
-  useEffect(() => {
-    let active = true;
-    const trimmed = pickerQuery.trim();
-    const timer = setTimeout(() => {
-      void mediaLibrary
-        .listTags({ query: trimmed || undefined, limit: 20 })
-        .then((res) => {
-          if (!active || !res.ok) return;
-          setTagOptions(res.value.tags.filter((tag) => !tag.archived));
-        })
-        .catch(() => undefined);
-    }, 80);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [mediaLibrary, pickerQuery]);
-
-  const normKey = performer.normalizedName;
-
-  return (
-    <div
-      data-testid={`backfill-performer-editor-${normKey}`}
-      className={css.performerPickerCard}
-    >
-      <div className={css.rowBetween}>
-        <span>
-          <strong>{performer.rawName}</strong>
-          {reason ? (
-            <span className={css.warnText}>({performerReasonLabel(t, reason)})</span>
-          ) : null}
-        </span>
-        {onCancelEdit ? (
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={onCancelEdit}
-            className={cx(css.btn, css.btnXs)}
-          >
-            {t('performerCancelEditBtn')}
-          </button>
-        ) : null}
-      </div>
-
-      {candidateTags.length > 0 ? (
-        <div className={css.rowTight}>
-          <span className={css.mutedSm}>{t('backfillPerformerQuickCandidates')}</span>
-          {candidateTags.map((cand) => {
-            const isSelected = selectedTag?.id === cand.id;
-            return (
-              <button
-                key={cand.id}
-                type="button"
-                data-testid={`backfill-perf-candidate-${normKey}-${cand.id}`}
-                disabled={disabled}
-                onClick={() => {
-                  setSelectedTag({ id: cand.id, name: cand.name });
-                  setPickerQuery(cand.name);
-                }}
-                className={cx(css.pillChip, isSelected ? css.pillChipActive : css.pillChipWarn)}
-              >
-                {isSelected ? '✓ ' : ''}#{cand.id} {cand.name}
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
-
-      <div className={css.row}>
-        <TagPicker
-          query={pickerQuery}
-          onQueryChange={(next) => {
-            setPickerQuery(next);
-            if (selectedTag && next.trim() !== selectedTag.name) {
-              setSelectedTag(null);
-            }
-          }}
-          candidates={tagOptions}
-          selectedTagId={selectedTag?.id ?? null}
-          getTagBadge={(tag) => getTagBadgeMeta(tag, t)}
-          onSelectTag={(tag) => {
-            setSelectedTag({ id: tag.id, name: tag.name });
-            setPickerQuery(tag.name);
-          }}
-          placeholder={t('performerSearchTagPlaceholder')}
-          noMatchText={t('performerNoMatchingTags')}
-          disabled={disabled}
-          inputTestId={`backfill-perf-picker-input-${normKey}`}
-          dropdownTestId={`backfill-perf-picker-dropdown-${normKey}`}
-          optionTestIdPrefix={`backfill-perf-picker-option-${normKey}-`}
-          ariaLabel={`${t('performerSearchTagPlaceholder')} (${performer.rawName})`}
-        />
-        <button
-          type="button"
-          data-testid={`backfill-perf-bind-btn-${normKey}`}
-          disabled={disabled || !selectedTag}
-          onClick={() => {
-            if (!selectedTag) return;
-            onResolve({
-              mode: 'bind_existing',
-              tagId: selectedTag.id,
-              tagName: selectedTag.name,
-              rememberRule,
-              rulePolicy,
-            });
-          }}
-          className={cx(css.btn, css.btnPrimary)}
-        >
-          {t('performerBindBtn')}
-        </button>
-      </div>
-
-      <div className={css.row}>
-        <input
-          type="text"
-          aria-label={t('backfillPerformerNewNameLabel')}
-          data-testid={`backfill-perf-new-name-${normKey}`}
-          value={newTagName}
-          disabled={disabled}
-          onChange={(e) => setNewTagName(e.target.value)}
-          placeholder={performer.rawName}
-          className={cx(css.control, css.controlFlex)}
-        />
-        <button
-          type="button"
-          data-testid={`backfill-perf-create-btn-${normKey}`}
-          disabled={disabled || !newTagName.trim()}
-          onClick={() =>
-            onResolve({
-              mode: 'create_performer_tag',
-              newTagName: newTagName.trim(),
-              rememberRule,
-              rulePolicy,
-            })
-          }
-          className={css.btn}
-        >
-          {t('performerCreateBtn')}
-        </button>
-        <button
-          type="button"
-          data-testid={`backfill-perf-skip-btn-${normKey}`}
-          disabled={disabled}
-          onClick={() => onResolve({ mode: 'skip' })}
-          className={css.btn}
-        >
-          {t('performerSkipBtn')}
-        </button>
-      </div>
-
-      <div className={css.row}>
-        <label className={css.checkboxLabel}>
-          <input
-            type="checkbox"
-            data-testid={`backfill-perf-remember-${normKey}`}
-            checked={rememberRule}
-            disabled={disabled}
-            onChange={(e) => setRememberRule(e.target.checked)}
-          />
-          <span>{t('performerRememberRule')}</span>
-        </label>
-
-        {rememberRule ? (
-          <div className={css.rowTight}>
-            <span className={css.mutedSm}>{t('backfillPerformerPolicyLabel')}</span>
-            <div role="group" aria-label={t('backfillPerformerPolicyLabel')} className={css.sortSegmented}>
-              <button
-                type="button"
-                data-testid={`backfill-perf-policy-auto-${normKey}`}
-                aria-pressed={rulePolicy === 'auto'}
-                disabled={disabled}
-                onClick={() => setRulePolicy('auto')}
-                className={cx(css.sortSegBtn, rulePolicy === 'auto' && css.sortSegBtnActive)}
-              >
-                {t('backfillPerformerPolicyAuto')}
-              </button>
-              <button
-                type="button"
-                data-testid={`backfill-perf-policy-always_ask-${normKey}`}
-                aria-pressed={rulePolicy === 'always_ask'}
-                disabled={disabled}
-                onClick={() => setRulePolicy('always_ask')}
-                className={cx(css.sortSegBtn, rulePolicy === 'always_ask' && css.sortSegBtnActive)}
-              >
-                {t('backfillPerformerPolicyAlwaysAsk')}
-              </button>
-            </div>
-          </div>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
 /**
- * Standalone Metadata Backfill workbench (`Issue #66`, Variant A master-detail layout).
- * Strictly read-only during fetch & review; writes only on explicit Apply Backfill confirmation.
+ * Standalone Metadata Backfill workbench; read-only during fetch/review and writes only on explicit Apply.
  */
 export function MetadataBackfillPanel({
   t,
@@ -354,143 +61,17 @@ export function MetadataBackfillPanel({
   onApplied,
   onBlacklistChanged,
 }: MetadataBackfillPanelProps) {
-  const [searchInput, setSearchInput] = useState('');
-  const [appliedSearchText, setAppliedSearchText] = useState('');
-  const [untaggedOnly, setUntaggedOnly] = useState(true);
-  const [sortBy, setSortBy] = useState<MediaSortField>('media_date');
-  const [sortOrder, setSortOrder] = useState<MediaSortOrder>('desc');
-  const [items, setItems] = useState<readonly MediaSearchItem[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [totalMatching, setTotalMatching] = useState(0);
-  const [loadingList, setLoadingList] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [selectedMediaId, setSelectedMediaId] = useState<string | null>(null);
-  const [pinnedItem, setPinnedItem] = useState<MediaSearchItem | null>(null);
-  const [mediaDetailsById, setMediaDetailsById] = useState<Record<string, MediaDetailItem>>({});
   const [draftsByMediaId, setDraftsByMediaId] = useState<Record<string, BackfillDraftState>>({});
-  const [editingPerformerKey, setEditingPerformerKey] = useState<string | null>(null);
-  const [tagsTextInput, setTagsTextInput] = useState('');
-  const lastTagsSyncKeyRef = useRef('');
   const fetchedActressesByMediaIdRef = useRef<
     Record<string, { readonly revision: number; readonly actresses: readonly string[] }>
   >({});
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  const listSeqRef = useRef(0);
   const fetchSeqRef = useRef(0);
-  const lastHandledFocusSeqRef = useRef(0);
 
-  const loadList = useCallback(
-    async (options?: {
-      readonly text?: string;
-      readonly untaggedOnly?: boolean;
-      readonly sortBy?: MediaSortField;
-      readonly sortOrder?: MediaSortOrder;
-      readonly cursor?: string | null;
-      readonly append?: boolean;
-    }) => {
-      const text = (options?.text ?? appliedSearchText).trim();
-      const effectiveUntaggedOnly = options?.untaggedOnly ?? untaggedOnly;
-      const effectiveSortBy = options?.sortBy ?? sortBy;
-      const effectiveSortOrder = options?.sortOrder ?? sortOrder;
-      const isAppend = Boolean(options?.append && options?.cursor);
-
-      const seq = ++listSeqRef.current;
-      if (isAppend) {
-        setLoadingMore(true);
-      } else {
-        setLoadingList(true);
-        setNextCursor(null);
-      }
-      setError(null);
-
-      try {
-        const res = await mediaLibrary.searchMedia({
-          text: text || undefined,
-          untaggedOnly: effectiveUntaggedOnly || undefined,
-          sortBy: effectiveSortBy,
-          sortOrder: effectiveSortOrder,
-          cursor: isAppend ? options?.cursor ?? undefined : undefined,
-          limit: 50,
-        });
-        if (seq !== listSeqRef.current) return;
-        if (!res.ok) {
-          setError(res.error.message || t('rpcError'));
-          return;
-        }
-        setItems((prev) => (isAppend ? [...prev, ...res.value.items] : res.value.items));
-        setNextCursor(res.value.nextCursor);
-        setTotalMatching(res.value.totalMatching);
-      } catch (err) {
-        if (seq === listSeqRef.current) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
-      } finally {
-        if (seq === listSeqRef.current) {
-          setLoadingList(false);
-          setLoadingMore(false);
-        }
-      }
-    },
-    [appliedSearchText, untaggedOnly, sortBy, sortOrder, mediaLibrary, t],
-  );
-  useEffect(() => {
-    void loadList({
-      text: appliedSearchText,
-      untaggedOnly,
-      sortBy,
-      sortOrder,
-    });
-  }, [appliedSearchText, untaggedOnly, sortBy, sortOrder, loadList]);
-  useEffect(() => {
-    const trimmed = searchInput.trim();
-    if (trimmed === appliedSearchText) return;
-    const timer = setTimeout(() => {
-      setAppliedSearchText(trimmed);
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [searchInput, appliedSearchText]);
-  useEffect(() => {
-    if (!focusRequest || focusRequest.seq <= lastHandledFocusSeqRef.current) return;
-    lastHandledFocusSeqRef.current = focusRequest.seq;
-    const targetId = focusRequest.mediaId;
-    setSelectedMediaId(targetId);
-    setEditingPerformerKey(null);
-    setTagsTextInput('');
-    lastTagsSyncKeyRef.current = '';
-    setError(null);
-
-    let cancelled = false;
-    void mediaLibrary
-      .getMedia({ mediaId: targetId })
-      .then((res) => {
-        if (cancelled || !res.ok || !res.value) return;
-        const detail = res.value;
-        setMediaDetailsById((prev) => ({ ...prev, [detail.mediaId]: detail }));
-        setPinnedItem(detail);
-      })
-      .catch(() => undefined);
-
-    return () => {
-      cancelled = true;
-    };
-  }, [focusRequest, mediaLibrary]);
-  const displayList = useMemo(() => {
-    if (!pinnedItem || selectedMediaId !== pinnedItem.mediaId) return items;
-    if (items.some((item) => item.mediaId === pinnedItem.mediaId)) return items;
-    return [pinnedItem, ...items];
-  }, [items, pinnedItem, selectedMediaId]);
-
-  const selectedMedia = useMemo<MediaSearchItem | null>(() => {
-    if (!selectedMediaId) return null;
-    if (mediaDetailsById[selectedMediaId]) return mediaDetailsById[selectedMediaId]!;
-    const fromList = items.find((item) => item.mediaId === selectedMediaId);
-    if (fromList) return fromList;
-    if (pinnedItem && pinnedItem.mediaId === selectedMediaId) return pinnedItem;
-    return null;
-  }, [selectedMediaId, mediaDetailsById, items, pinnedItem]);
+  const list = useBackfillMediaList({ mediaLibrary, t, focusRequest, onError: setError });
+  const { selectedMedia } = list;
 
   const activeDraft = useMemo<BackfillDraftState | null>(() => {
     if (!selectedMedia) return null;
@@ -500,17 +81,15 @@ export function MetadataBackfillPanel({
   const readyDraft: ReadyBackfillDraft | null =
     activeDraft && activeDraft.phase === 'ready' ? activeDraft : null;
 
-  const updateSelectedDraft = useCallback(
-    (updater: (current: BackfillDraftState) => BackfillDraftState) => {
-      if (!selectedMedia) return;
-      const targetId = selectedMedia.mediaId;
-      setDraftsByMediaId((prev) => {
-        const current = prev[targetId] ?? createIdleBackfillDraft(selectedMedia);
-        return { ...prev, [targetId]: updater(current) };
-      });
-    },
-    [selectedMedia],
-  );
+  const updateSelectedDraft = (updater: (current: BackfillDraftState) => BackfillDraftState) => {
+    if (!selectedMedia) return;
+    const targetId = selectedMedia.mediaId;
+    setDraftsByMediaId((prev) => ({
+      ...prev,
+      [targetId]: updater(prev[targetId] ?? createIdleBackfillDraft(selectedMedia)),
+    }));
+  };
+
   const candidateTagNames = readyDraft?.candidateTagNames ?? EMPTY_TAG_NAMES;
   const { liveState: liveTagPreviewState, requestKey: candidateRequestKey } = useLiveTagPreview({
     mediaLibrary,
@@ -533,47 +112,53 @@ export function MetadataBackfillPanel({
     });
   }, [readyDraft, liveTagPreviewState, candidateRequestKey]);
 
-  const candidateTagsSyncKey = readyDraft
-    ? `${readyDraft.mediaId}\u0001${readyDraft.candidateTagNames.join('\0')}`
-    : '';
-  useEffect(() => {
-    if (!readyDraft) {
-      lastTagsSyncKeyRef.current = '';
-      setTagsTextInput('');
-      return;
-    }
-    if (lastTagsSyncKeyRef.current !== candidateTagsSyncKey) {
-      lastTagsSyncKeyRef.current = candidateTagsSyncKey;
-      setTagsTextInput(readyDraft.candidateTagNames.join(', '));
-    }
-  }, [readyDraft, candidateTagsSyncKey]);
+  const handleCandidateTagsChange = (change: DraftTagChange) => {
+    updateSelectedDraft((cur) => {
+      if (cur.phase !== 'ready') return cur;
+      const activeNorms = new Set(change.tagNames.map((name) => normalizeTagName(name)).filter(Boolean));
+      let nextPicked = cur.pickedTagEntries.filter((entry) =>
+        activeNorms.has(normalizeTagName(entry.rawName)),
+      );
+      if (change.pickedEntry) nextPicked = upsertTagPreviewEntry(nextPicked, change.pickedEntry);
+      return { ...cur, candidateTagNames: change.tagNames, pickedTagEntries: nextPicked };
+    });
+  };
 
-  const handleSelectRow = useCallback((item: MediaSearchItem) => {
-    setPinnedItem((prev) => (prev && prev.mediaId === item.mediaId ? prev : null));
-    setSelectedMediaId(item.mediaId);
-    setEditingPerformerKey(null);
-    setTagsTextInput('');
-    lastTagsSyncKeyRef.current = '';
-    setError(null);
-  }, []);
+  const handleResolvePerformer = (normalizedName: string, resolution: BackfillPerformerResolution) => {
+    updateSelectedDraft((cur) =>
+      cur.phase === 'ready' ? resolvePerformerDraftItem(cur, normalizedName, resolution) : cur,
+    );
+  };
 
-  const handleFetchRemote = useCallback(async () => {
+  const setFetchError = (targetId: string, codeInput: string, requestSeq: number, reason: string) => {
+    setDraftsByMediaId((prev) => {
+      const cur = prev[targetId];
+      if (cur?.phase !== 'fetching' || cur.requestSeq !== requestSeq) return prev;
+      return {
+        ...prev,
+        [targetId]: {
+          phase: 'error',
+          mediaId: targetId,
+          codeInput,
+          category: 'transient_network',
+          reason,
+          sourceUrl: '',
+        },
+      };
+    });
+  };
+
+  const handleFetchRemote = async () => {
     if (!selectedMedia || !activeDraft) return;
     const targetId = selectedMedia.mediaId;
     const codeText = activeDraft.codeInput.trim();
     const requestSeq = ++fetchSeqRef.current;
 
-    setEditingPerformerKey(null);
     setMessage(null);
     setError(null);
     setDraftsByMediaId((prev) => ({
       ...prev,
-      [targetId]: {
-        phase: 'fetching',
-        mediaId: targetId,
-        codeInput: activeDraft.codeInput,
-        requestSeq,
-      },
+      [targetId]: { phase: 'fetching', mediaId: targetId, codeInput: activeDraft.codeInput, requestSeq },
     }));
 
     try {
@@ -582,28 +167,13 @@ export function MetadataBackfillPanel({
         ...(codeText ? { catalogCodeOverride: codeText } : {}),
       });
       if (!res.ok) {
-        setDraftsByMediaId((prev) => {
-          const cur = prev[targetId];
-          if (cur?.phase !== 'fetching' || cur.requestSeq !== requestSeq) return prev;
-          return {
-            ...prev,
-            [targetId]: {
-              phase: 'error',
-              mediaId: targetId,
-              codeInput: activeDraft.codeInput,
-              category: 'transient_network',
-              reason: res.error.message || t('rpcError'),
-              sourceUrl: '',
-            },
-          };
-        });
+        setFetchError(targetId, activeDraft.codeInput, requestSeq, res.error.message || t('rpcError'));
         return;
       }
-
       const payload = res.value;
       if (payload.media) {
         const freshMedia = payload.media;
-        setMediaDetailsById((prev) => ({ ...prev, [freshMedia.mediaId]: freshMedia }));
+        list.recordMediaDetail(freshMedia);
         if (payload.ok && payload.remote && payload.remote.actresses.length > 0) {
           fetchedActressesByMediaIdRef.current[freshMedia.mediaId] = {
             revision: freshMedia.revision,
@@ -611,65 +181,44 @@ export function MetadataBackfillPanel({
           };
         }
       }
-
       const nextDraft = createReadyBackfillDraft(activeDraft.codeInput, payload);
       setDraftsByMediaId((prev) => {
         const cur = prev[targetId];
         if (cur?.phase !== 'fetching' || cur.requestSeq !== requestSeq) return prev;
-        return {
-          ...prev,
-          [targetId]: nextDraft.mediaId ? nextDraft : { ...nextDraft, mediaId: targetId },
-        };
+        return { ...prev, [targetId]: nextDraft.mediaId ? nextDraft : { ...nextDraft, mediaId: targetId } };
       });
     } catch (err) {
-      setDraftsByMediaId((prev) => {
-        const cur = prev[targetId];
-        if (cur?.phase !== 'fetching' || cur.requestSeq !== requestSeq) return prev;
-        return {
-          ...prev,
-          [targetId]: {
-            phase: 'error',
-            mediaId: targetId,
-            codeInput: activeDraft.codeInput,
-            category: 'transient_network',
-            reason: err instanceof Error ? err.message : String(err),
-            sourceUrl: '',
-          },
-        };
-      });
+      setFetchError(
+        targetId,
+        activeDraft.codeInput,
+        requestSeq,
+        err instanceof Error ? err.message : String(err),
+      );
     }
-  }, [selectedMedia, activeDraft, mediaLibrary, t]);
+  };
 
-  const handleCancelDraft = useCallback(() => {
+  const handleCancelDraft = () => {
     if (!selectedMedia) return;
-    setEditingPerformerKey(null);
-    setTagsTextInput('');
-    lastTagsSyncKeyRef.current = '';
     setError(null);
     setDraftsByMediaId((prev) => ({
       ...prev,
       [selectedMedia.mediaId]: createIdleBackfillDraft(selectedMedia),
     }));
-  }, [selectedMedia]);
+  };
 
-  const handleApplyBackfill = useCallback(async () => {
-    if (!selectedMedia || !readyDraft || !canApplyBackfillDraft(readyDraft, degraded, submitting)) {
-      return;
-    }
+  const handleApplyBackfill = async () => {
+    if (!selectedMedia || !readyDraft || !canApplyBackfillDraft(readyDraft, degraded, submitting)) return;
 
     setSubmitting(true);
     setMessage(null);
     setError(null);
-
     try {
       const liveEntries = selectScopedLiveTagPreviewEntries(liveTagPreviewState, candidateRequestKey);
-      const payload = buildApplyBackfillInput(readyDraft, liveEntries);
-      const res = await mediaLibrary.applyMediaBackfill(payload);
+      const res = await mediaLibrary.applyMediaBackfill(buildApplyBackfillInput(readyDraft, liveEntries));
       if (!res.ok) {
         setError(res.error.message || t('rpcError'));
         return;
       }
-
       if (!res.value.ok) {
         if (res.value.code === 'REVISION_CONFLICT') {
           setError(`${t('backfillRevisionConflictHint')} (${res.value.message})`);
@@ -680,17 +229,9 @@ export function MetadataBackfillPanel({
         }
         return;
       }
-
       const updatedMedia = res.value.media;
       delete fetchedActressesByMediaIdRef.current[updatedMedia.mediaId];
-      setMediaDetailsById((prev) => ({ ...prev, [updatedMedia.mediaId]: updatedMedia }));
-      setItems((prev) =>
-        prev.map((item) => (item.mediaId === updatedMedia.mediaId ? updatedMedia : item)),
-      );
-      setPinnedItem((prev) => (prev && prev.mediaId === updatedMedia.mediaId ? updatedMedia : prev));
-      setEditingPerformerKey(null);
-      setTagsTextInput('');
-      lastTagsSyncKeyRef.current = '';
+      list.applyUpdatedMedia(updatedMedia);
       setDraftsByMediaId((prev) => ({
         ...prev,
         [updatedMedia.mediaId]: createIdleBackfillDraft(updatedMedia),
@@ -699,37 +240,17 @@ export function MetadataBackfillPanel({
         `${t('backfillApplySuccessPrefix')} #${updatedMedia.mediaId} ${updatedMedia.filename} (+${res.value.addedTagCount} ${t('backfillTagCountSuffix')}, rev ${res.value.revision})`,
       );
       onApplied();
-      void loadList();
+      list.reloadList();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSubmitting(false);
     }
-  }, [
-    selectedMedia,
-    readyDraft,
-    degraded,
-    submitting,
-    liveTagPreviewState,
-    candidateRequestKey,
-    mediaLibrary,
-    t,
-    onApplied,
-    loadList,
-  ]);
+  };
 
   const pendingPerformersCount = activeDraft ? countPendingPerformers(activeDraft) : 0;
   const applyAllowed = activeDraft ? canApplyBackfillDraft(activeDraft, degraded, submitting) : false;
-
-  const handleSortFieldChange = useCallback((nextSortBy: MediaSortField) => {
-    setPinnedItem(null);
-    setSortBy(nextSortBy);
-  }, []);
-
-  const handleSortOrderToggle = useCallback(() => {
-    setPinnedItem(null);
-    setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
-  }, []);
+  const draftScopeKey = selectedMedia ? `${selectedMedia.mediaId}:${focusRequest?.seq ?? 0}` : '';
 
   return (
     <section data-testid="backfill-panel" className={css.panel}>
@@ -742,40 +263,23 @@ export function MetadataBackfillPanel({
           <button
             type="button"
             data-testid="backfill-refresh-btn"
-            disabled={loadingList}
-            onClick={() => {
-              const trimmed = searchInput.trim();
-              if (trimmed !== appliedSearchText) {
-                setAppliedSearchText(trimmed);
-              } else {
-                void loadList({ text: trimmed });
-              }
-            }}
+            disabled={list.loadingList}
+            onClick={() => list.submitSearch(false)}
             className={css.btn}
           >
             {t('refresh')}
           </button>
         </div>
       </div>
+
       <div className={css.backfillToolbar}>
         <input
           type="text"
           data-testid="backfill-search-input"
-          value={searchInput}
-          onChange={(e) => {
-            setPinnedItem(null);
-            setSearchInput(e.target.value);
-          }}
+          value={list.searchInput}
+          onChange={(e) => list.changeSearchInput(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              setPinnedItem(null);
-              const trimmed = searchInput.trim();
-              if (trimmed !== appliedSearchText) {
-                setAppliedSearchText(trimmed);
-              } else {
-                void loadList({ text: trimmed });
-              }
-            }
+            if (e.key === 'Enter') list.submitSearch(true);
           }}
           placeholder={t('backfillSearchPlaceholder')}
           className={cx(css.control, css.controlFlex)}
@@ -783,31 +287,25 @@ export function MetadataBackfillPanel({
         <button
           type="button"
           data-testid="backfill-untagged-toggle"
-          aria-pressed={untaggedOnly}
-          onClick={() => {
-            setPinnedItem(null);
-            setUntaggedOnly((prev) => !prev);
-          }}
-          className={cx(css.btn, untaggedOnly && css.btnActive)}
+          aria-pressed={list.untaggedOnly}
+          onClick={list.toggleUntaggedOnly}
+          className={cx(css.btn, list.untaggedOnly && css.btnActive)}
         >
           {t('untaggedOnlyToggle')}
         </button>
         <MediaSortControls
           t={t}
-          sortBy={sortBy}
-          sortOrder={sortOrder}
-          onSortByChange={handleSortFieldChange}
-          onSortOrderToggle={handleSortOrderToggle}
-          disabled={loadingList}
+          sortBy={list.sortBy}
+          sortOrder={list.sortOrder}
+          onSortByChange={list.changeSortBy}
+          onSortOrderToggle={list.toggleSortOrder}
+          disabled={list.loadingList}
           testIdPrefix="backfill-"
         />
       </div>
+
       {degraded ? (
-        <div
-          role="alert"
-          data-testid="backfill-degraded-banner"
-          className={cx(css.banner, css.bannerDanger)}
-        >
+        <div role="alert" data-testid="backfill-degraded-banner" className={cx(css.banner, css.bannerDanger)}>
           {t('opsDegradedBanner')}
         </div>
       ) : null}
@@ -823,37 +321,36 @@ export function MetadataBackfillPanel({
           {error}
         </div>
       ) : null}
+
       <div data-testid="backfill-workbench" className={css.ingestionWorkbench}>
         <div className={css.ingestionMasterCol}>
           <div className={css.rowBetween}>
             <span className={css.fieldLabel}>
-              {t('backfillListHeading')} ({items.length} / {totalMatching})
+              {t('backfillListHeading')} ({list.items.length} / {list.totalMatching})
             </span>
           </div>
 
-          {displayList.length === 0 && !loadingList ? (
+          {list.displayList.length === 0 && !list.loadingList ? (
             <div data-testid="backfill-empty-list" className={css.emptyBox}>
               {t('backfillEmptyList')}
             </div>
           ) : (
             <ul data-testid="backfill-list" className={css.ingestionQueueList}>
-              {displayList.map((item) => {
-                const isSelected = selectedMediaId === item.mediaId;
+              {list.displayList.map((item) => {
+                const isSelected = list.selectedMediaId === item.mediaId;
                 const isPinnedOnly =
-                  pinnedItem?.mediaId === item.mediaId &&
-                  !items.some((row) => row.mediaId === item.mediaId);
+                  list.pinnedItem?.mediaId === item.mediaId &&
+                  !list.items.some((row) => row.mediaId === item.mediaId);
                 return (
                   <li key={item.mediaId}>
                     <button
                       type="button"
                       data-testid={`backfill-row-${item.mediaId}`}
                       aria-current={isSelected ? 'true' : undefined}
-                      onClick={() => handleSelectRow(item)}
+                      onClick={() => list.selectRow(item)}
                       className={cx(css.listRowBtn, isSelected && css.listRowBtnSelected)}
                     >
-                      <div className={css.backfillRowTitle}>
-                        <strong>{item.filename}</strong>
-                      </div>
+                      <div className={css.backfillRowTitle}><strong>{item.filename}</strong></div>
                       <div className={css.ingestionQueueMeta}>
                         {isPinnedOnly ? (
                           <span className={cx(css.pillChip, css.pillChipActive, css.pillChipStatic)}>
@@ -866,9 +363,7 @@ export function MetadataBackfillPanel({
                             {t('backfillNoTagsBadge')}
                           </span>
                         ) : (
-                          <span>
-                            {item.tags.length} {t('backfillTagCountSuffix')}
-                          </span>
+                          <span>{item.tags.length} {t('backfillTagCountSuffix')}</span>
                         )}
                         {item.mediaDate ? <span>· {item.mediaDate}</span> : null}
                       </div>
@@ -879,20 +374,21 @@ export function MetadataBackfillPanel({
             </ul>
           )}
 
-          {nextCursor ? (
+          {list.nextCursor ? (
             <div className={css.loadMoreWrap}>
               <button
                 type="button"
                 data-testid="backfill-load-more-btn"
-                disabled={loadingMore || loadingList}
-                onClick={() => void loadList({ cursor: nextCursor, append: true })}
+                disabled={list.loadingMore || list.loadingList}
+                onClick={list.loadMore}
                 className={cx(css.btn, css.btnSm)}
               >
-                {loadingMore ? t('loadingMoreBtn') : t('loadMoreBtn')}
+                {list.loadingMore ? t('loadingMoreBtn') : t('loadMoreBtn')}
               </button>
             </div>
           ) : null}
         </div>
+
         <div data-testid="backfill-detail" className={css.ingestionDetailCard}>
           {!selectedMedia || !activeDraft ? (
             <div className={css.ingestionDetailBody}>
@@ -904,12 +400,8 @@ export function MetadataBackfillPanel({
                 <div className={css.rowBetween}>
                   <div className={css.stackSm}>
                     <div>
-                      <strong>
-                        #{selectedMedia.mediaId} {selectedMedia.filename}
-                      </strong>{' '}
-                      <span className={cx(css.pillChip, css.pillChipStatic)}>
-                        rev {selectedMedia.revision}
-                      </span>
+                      <strong>#{selectedMedia.mediaId} {selectedMedia.filename}</strong>{' '}
+                      <span className={cx(css.pillChip, css.pillChipStatic)}>rev {selectedMedia.revision}</span>
                     </div>
                     <code className={css.pathCode}>{selectedMedia.relativePath}</code>
                   </div>
@@ -937,6 +429,7 @@ export function MetadataBackfillPanel({
                     </div>
                   ) : null}
                 </div>
+
                 <div className={css.stackSm}>
                   <label htmlFor="backfill-code-input-el" className={css.fieldLabel}>
                     {t('backfillCodeLabel')}
@@ -980,13 +473,10 @@ export function MetadataBackfillPanel({
                         data-testid="backfill-manual-edit-btn"
                         disabled={activeDraft.phase === 'fetching' || submitting || degraded}
                         onClick={() => {
-                          setEditingPerformerKey(null);
                           setError(null);
                           const cached = fetchedActressesByMediaIdRef.current[selectedMedia.mediaId];
                           const discardedActresses =
-                            cached && cached.revision === selectedMedia.revision
-                              ? cached.actresses
-                              : undefined;
+                            cached && cached.revision === selectedMedia.revision ? cached.actresses : undefined;
                           setDraftsByMediaId((prev) => ({
                             ...prev,
                             [selectedMedia.mediaId]: createManualBackfillDraft(
@@ -1003,15 +493,11 @@ export function MetadataBackfillPanel({
                     ) : null}
                   </div>
                 </div>
+
                 {activeDraft.phase === 'error' ? (
-                  <div
-                    role="alert"
-                    data-testid="backfill-fetch-error"
-                    className={cx(css.banner, css.bannerWarn, css.stackSm)}
-                  >
+                  <div role="alert" data-testid="backfill-fetch-error" className={cx(css.banner, css.bannerWarn, css.stackSm)}>
                     <div>
-                      <strong>{t('backfillFetchErrorHeading')}</strong>{' '}
-                      <code>[{activeDraft.category}]</code>
+                      <strong>{t('backfillFetchErrorHeading')}</strong> <code>[{activeDraft.category}]</code>
                     </div>
                     <div>{activeDraft.reason}</div>
                     {isSafeHttpUrl(activeDraft.sourceUrl) ? (
@@ -1028,6 +514,7 @@ export function MetadataBackfillPanel({
                     ) : null}
                   </div>
                 ) : null}
+
                 <div data-testid="backfill-existing-tags" className={css.backfillSectionBox}>
                   <span className={css.fieldLabel}>{t('backfillExistingTagsHeading')}</span>
                   {selectedMedia.tags.length === 0 ? (
@@ -1039,19 +526,12 @@ export function MetadataBackfillPanel({
                           key={tag.id}
                           data-testid={`backfill-existing-tag-${tag.id}`}
                           title={buildTagVisualTooltip(tag.name, tag, t)}
-                          className={cx(
-                            css.pillChip,
-                            css.pillChipStatic,
-                            getTagSemanticChipClass(tag),
-                          )}
+                          className={cx(css.pillChip, css.pillChipStatic, getTagSemanticChipClass(tag))}
                         >
                           <span>{tag.name}</span>
                           {(tag.activeDescendantCount ?? 0) > 0 ? (
                             <span className={css.subCountBadge}>
-                              {t('tagDescendantCountHint').replace(
-                                '{count}',
-                                String(tag.activeDescendantCount ?? 0),
-                              )}
+                              {t('tagDescendantCountHint').replace('{count}', String(tag.activeDescendantCount ?? 0))}
                             </span>
                           ) : null}
                         </span>
@@ -1059,6 +539,7 @@ export function MetadataBackfillPanel({
                     </div>
                   )}
                 </div>
+
                 {readyDraft ? (
                   <>
                     <div className={css.backfillMetaGrid3}>
@@ -1071,9 +552,7 @@ export function MetadataBackfillPanel({
                           value={readyDraft.title}
                           onChange={(e) => {
                             const nextTitle = e.target.value;
-                            updateSelectedDraft((cur) =>
-                              cur.phase === 'ready' ? { ...cur, title: nextTitle } : cur,
-                            );
+                            updateSelectedDraft((cur) => (cur.phase === 'ready' ? { ...cur, title: nextTitle } : cur));
                           }}
                           className={css.control}
                         />
@@ -1088,9 +567,7 @@ export function MetadataBackfillPanel({
                           value={readyDraft.mediaDate}
                           onChange={(e) => {
                             const nextDate = e.target.value;
-                            updateSelectedDraft((cur) =>
-                              cur.phase === 'ready' ? { ...cur, mediaDate: nextDate } : cur,
-                            );
+                            updateSelectedDraft((cur) => (cur.phase === 'ready' ? { ...cur, mediaDate: nextDate } : cur));
                           }}
                           className={css.control}
                         />
@@ -1104,228 +581,47 @@ export function MetadataBackfillPanel({
                           value={readyDraft.catalogNumber}
                           onChange={(e) => {
                             const nextCatalog = e.target.value;
-                            updateSelectedDraft((cur) =>
-                              cur.phase === 'ready' ? { ...cur, catalogNumber: nextCatalog } : cur,
-                            );
+                            updateSelectedDraft((cur) => (cur.phase === 'ready' ? { ...cur, catalogNumber: nextCatalog } : cur));
                           }}
                           className={css.control}
                         />
                       </label>
                     </div>
-                    {readyDraft.performers.length > 0 ? (
-                      <div data-testid="backfill-performer-section" className={css.performerCard}>
-                        <strong>{t('backfillPerformerHeading')}</strong>
-                        {readyDraft.performers.some((p) => p.status !== 'pending') ? (
-                          <div className={css.rowTight}>
-                            {readyDraft.performers.map((p) => {
-                              if (p.status === 'pending') return null;
-                              const isEditing = editingPerformerKey === p.normalizedName;
-                              const chipTone =
-                                p.status === 'auto'
-                                  ? css.pillChipSuccess
-                                  : p.status === 'bound' || p.status === 'created'
-                                    ? css.pillChipActive
-                                    : undefined;
-                              const label =
-                                p.status === 'auto'
-                                  ? `✓ ${p.rawName} → #${p.tagId} ${p.tagName} (${t('performerAutoMatched')})`
-                                  : p.status === 'bound'
-                                    ? `✓ ${p.rawName} → #${p.tagId} ${p.tagName} (${t('backfillPerformerBound')})`
-                                    : p.status === 'created'
-                                      ? `+ ${p.rawName} → ${p.newTagName} (${t('backfillPerformerCreated')})`
-                                      : `${t('performerSkipped')}: ${p.rawName}`;
 
-                              return (
-                                <span
-                                  key={p.normalizedName}
-                                  data-testid={`backfill-performer-chip-${p.normalizedName}`}
-                                  data-performer-status={p.status}
-                                  className={cx(css.pillChip, css.pillChipStatic, chipTone)}
-                                >
-                                  <span>{label}</span>
-                                  {!submitting && !degraded ? (
-                                    <>
-                                      <button
-                                        type="button"
-                                        data-testid={`backfill-performer-edit-${p.normalizedName}`}
-                                        onClick={() =>
-                                          setEditingPerformerKey(isEditing ? null : p.normalizedName)
-                                        }
-                                        className={css.inlineLinkBtn}
-                                      >
-                                        {t('performerEditBtn')}
-                                      </button>
-                                      {p.status !== 'auto' ? (
-                                        <button
-                                          type="button"
-                                          data-testid={`backfill-performer-reset-${p.normalizedName}`}
-                                          onClick={() => {
-                                            setEditingPerformerKey(null);
-                                            updateSelectedDraft((cur) =>
-                                              cur.phase === 'ready'
-                                                ? resolvePerformerDraftItem(cur, p.normalizedName, {
-                                                    mode: 'reset',
-                                                  })
-                                                : cur,
-                                            );
-                                          }}
-                                          className={css.inlineLinkBtn}
-                                        >
-                                          {t('backfillPerformerResetBtn')}
-                                        </button>
-                                      ) : null}
-                                    </>
-                                  ) : null}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        ) : null}
-                        {editingPerformerKey
-                          ? (() => {
-                              const target = readyDraft.performers.find(
-                                (p) => p.normalizedName === editingPerformerKey && p.status !== 'pending',
-                              );
-                              if (!target) return null;
-                              return (
-                                <PerformerDraftEditor
-                                  key={`edit-${target.normalizedName}`}
-                                  t={t}
-                                  performer={target}
-                                  mediaLibrary={mediaLibrary}
-                                  disabled={submitting || degraded}
-                                  onCancelEdit={() => setEditingPerformerKey(null)}
-                                  onResolve={(resolution) => {
-                                    setEditingPerformerKey(null);
-                                    updateSelectedDraft((cur) =>
-                                      cur.phase === 'ready'
-                                        ? resolvePerformerDraftItem(
-                                            cur,
-                                            target.normalizedName,
-                                            resolution,
-                                          )
-                                        : cur,
-                                    );
-                                  }}
-                                />
-                              );
-                            })()
-                          : null}
-                        {readyDraft.performers.map((p) => {
-                          if (p.status !== 'pending') return null;
-                          return (
-                            <PerformerDraftEditor
-                              key={`pending-${p.normalizedName}`}
-                              t={t}
-                              performer={p}
-                              mediaLibrary={mediaLibrary}
-                              disabled={submitting || degraded}
-                              onResolve={(resolution) => {
-                                updateSelectedDraft((cur) =>
-                                  cur.phase === 'ready'
-                                    ? resolvePerformerDraftItem(cur, p.normalizedName, resolution)
-                                    : cur,
-                                );
-                              }}
-                            />
-                          );
-                        })}
-                      </div>
-                    ) : null}
+                    <PerformerDraftSection
+                      t={t}
+                      mediaLibrary={mediaLibrary}
+                      performers={readyDraft.performers}
+                      disabled={submitting || degraded}
+                      scopeKey={draftScopeKey}
+                      onResolve={handleResolvePerformer}
+                    />
+
                     <DraftTagEditor
+                      variant="backfill"
                       t={t}
                       mediaLibrary={mediaLibrary}
                       topGroups={topGroups}
                       refreshToken={refreshToken}
-                      scopeKey={`${selectedMedia.mediaId}:${focusRequest?.seq ?? 0}`}
-                      testIdPrefix="backfill"
-                      containerTestId="backfill-candidate-tags"
-                      heading={t('backfillCandidateTagsHeading')}
-                      emptyText={t('backfillCandidateTagsEmpty')}
+                      scopeKey={draftScopeKey}
                       pills={sortedCandidateTagPills}
                       lockedTags={selectedMedia.tags}
-                      editable={true}
                       disabled={submitting || degraded}
-                      pickerPlaceholder={t('backfillTagPickerPlaceholder')}
-                      tagsText={tagsTextInput}
-                      onTagsTextChange={(nextText) => {
-                        setTagsTextInput(nextText);
-                        updateSelectedDraft((cur) => {
-                          if (cur.phase !== 'ready') return cur;
-                          const nextDraft = replaceCandidateTagsFromText(
-                            cur,
-                            nextText,
-                            selectedMedia.tags,
-                          );
-                          lastTagsSyncKeyRef.current = `${nextDraft.mediaId}\u0001${nextDraft.candidateTagNames.join('\0')}`;
-                          return nextDraft;
-                        });
-                      }}
-                      tagsInputAriaLabel={t('backfillTagsInputLabel')}
-                      tagsInputPlaceholder={t('backfillTagsInputPlaceholder')}
-                      fullWidthInput={true}
-                      onPickTag={(tag) => {
-                        const pickedEntry = toPickedTagPreviewEntry(tag);
-                        updateSelectedDraft((cur) =>
-                          cur.phase === 'ready'
-                            ? appendCandidateTagToDraft(cur, tag.name, selectedMedia.tags, pickedEntry)
-                            : cur,
-                        );
-                      }}
-                      onCreateTag={(trimmedName) => {
-                        updateSelectedDraft((cur) =>
-                          cur.phase === 'ready'
-                            ? appendCandidateTagToDraft(cur, trimmedName, selectedMedia.tags)
-                            : cur,
-                        );
-                      }}
-                      onRemoveIndices={(indices) => {
-                        updateSelectedDraft((cur) =>
-                          cur.phase === 'ready'
-                            ? removeCandidateTagsByPredicate(cur, (_name, idx) => indices.has(idx))
-                            : cur,
-                        );
-                      }}
-                      onClearAll={() => {
-                        updateSelectedDraft((cur) =>
-                          cur.phase === 'ready' ? clearAllCandidateTags(cur) : cur,
-                        );
-                      }}
-                      onBlacklistRemoveTag={(_tagName, norm) => {
-                        const pickedEntry =
-                          readyDraft.pickedTagEntries.find(
-                            (entry) => normalizeTagName(entry.rawName) === norm,
-                          ) ?? null;
-                        updateSelectedDraft((cur) =>
-                          cur.phase === 'ready'
-                            ? removeCandidateTagsByPredicate(cur, (name) => normalizeTagName(name) === norm)
-                            : cur,
-                        );
-                        return pickedEntry;
-                      }}
-                      onBlacklistRestoreTag={(tagName, pickedEntry) => {
-                        updateSelectedDraft((cur) =>
-                          cur.phase === 'ready'
-                            ? appendCandidateTagToDraft(cur, tagName, selectedMedia.tags, pickedEntry)
-                            : cur,
-                        );
-                      }}
+                      onChange={handleCandidateTagsChange}
                       onBlacklistChanged={onBlacklistChanged}
                       onError={setError}
                       onMessage={setMessage}
                     />
+
                     {pendingPerformersCount > 0 ? (
-                      <div
-                        role="status"
-                        data-testid="backfill-pending-gate"
-                        className={cx(css.banner, css.bannerWarn)}
-                      >
+                      <div role="status" data-testid="backfill-pending-gate" className={cx(css.banner, css.bannerWarn)}>
                         ⚠ {t('backfillPendingGateHint')} ({pendingPerformersCount})
                       </div>
                     ) : null}
                   </>
                 ) : null}
               </div>
+
               {readyDraft ? (
                 <div className={css.ingestionDetailFooter}>
                   <span className={css.mutedSm}>{t('backfillFooterSafetyHint')}</span>
